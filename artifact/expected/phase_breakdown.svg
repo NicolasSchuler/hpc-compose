@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="286" viewBox="0 0 360 286" role="img" aria-label="Phase-attributed GPU wall time and whole-job versus eval-only energy per sample">
+  <defs>
+    <pattern id="unattr-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="6" height="6" fill="#EBEBF0"/>
+      <line x1="0" y1="0" x2="0" y2="6" stroke="#6E6E73" stroke-width="1.3"/>
+    </pattern>
+  </defs>
+  <rect x="0" y="0" width="360" height="286" fill="#FFFFFF"/>
+  <text x="12" y="17" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="650" fill="#1D1D1F">Phase-Attributed GPU Wall Time &amp; Efficiency</text>
+  <text x="12" y="29" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="8.5" fill="#515154">Stacked phase means ± 95% CI (n=5); RTX 4090 vLLM + lm_eval</text>
+  <rect x="12.0" y="38.0" width="8" height="8" rx="1.5" fill="#A8DCCB"/>
+  <text x="23.5" y="45.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="8.0" fill="#1D1D1F">model_load (decl. idle)</text>
+  <rect x="146.0" y="38.0" width="8" height="8" rx="1.5" fill="#0072B2"/>
+  <text x="157.5" y="45.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="8.0" fill="#1D1D1F">warmup</text>
+  <rect x="250.0" y="38.0" width="8" height="8" rx="1.5" fill="#007A59"/>
+  <text x="261.5" y="45.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="8.0" fill="#1D1D1F">eval (active)</text>
+  <rect x="12.0" y="51.0" width="8" height="8" rx="1.5" fill="#E69F00"/>
+  <text x="23.5" y="58.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="8.0" fill="#1D1D1F">eval (undecl. idle)</text>
+  <rect x="146.0" y="51.0" width="8" height="8" rx="1.5" fill="#515154"/>
+  <text x="157.5" y="58.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="8.0" fill="#1D1D1F">teardown</text>
+  <rect x="250.0" y="51.0" width="8" height="8" rx="1.5" fill="url(#unattr-hatch)" stroke="#515154" stroke-width="0.6"/>
+  <text x="261.5" y="58.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="8.0" fill="#1D1D1F">(unattributed)</text>
+  <line x1="44.0" y1="198.0" x2="348.0" y2="198.0" stroke="#515154" stroke-width="1.0"/>
+  <text x="38.0" y="201.0" text-anchor="end" font-family="ui-monospace, 'SF Mono', 'DejaVu Sans Mono', monospace" font-size="8.0" fill="#515154">0</text>
+  <line x1="44.0" y1="171.6" x2="348.0" y2="171.6" stroke="#E2E2E7" stroke-width="0.7"/>
+  <text x="38.0" y="174.6" text-anchor="end" font-family="ui-monospace, 'SF Mono', 'DejaVu Sans Mono', monospace" font-size="8.0" fill="#515154">50</text>
+  <line x1="44.0" y1="145.2" x2="348.0" y2="145.2" stroke="#E2E2E7" stroke-width="0.7"/>
+  <text x="38.0" y="148.2" text-anchor="end" font-family="ui-monospace, 'SF Mono', 'DejaVu Sans Mono', monospace" font-size="8.0" fill="#515154">100</text>
+  <line x1="44.0" y1="118.8" x2="348.0" y2="118.8" stroke="#E2E2E7" stroke-width="0.7"/>
+  <text x="38.0" y="121.8" text-anchor="end" font-family="ui-monospace, 'SF Mono', 'DejaVu Sans Mono', monospace" font-size="8.0" fill="#515154">150</text>
+  <line x1="44.0" y1="92.4" x2="348.0" y2="92.4" stroke="#E2E2E7" stroke-width="0.7"/>
+  <text x="38.0" y="95.4" text-anchor="end" font-family="ui-monospace, 'SF Mono', 'DejaVu Sans Mono', monospace" font-size="8.0" fill="#515154">200</text>
+  <line x1="44.0" y1="66.0" x2="348.0" y2="66.0" stroke="#E2E2E7" stroke-width="0.7"/>
+  <text x="38.0" y="69.0" text-anchor="end" font-family="ui-monospace, 'SF Mono', 'DejaVu Sans Mono', monospace" font-size="8.0" fill="#515154">250</text>
+  <text x="12" y="132.0" transform="rotate(-90 12 132.0)" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="8.5" font-weight="600" fill="#515154">GPU Wall Time (s)</text>
+  <rect x="71.0" y="167.2" width="46.0" height="30.8" fill="#A8DCCB"/>
+  <rect x="71.0" y="159.8" width="46.0" height="7.4" fill="#0072B2"/>
+  <rect x="71.0" y="135.5" width="46.0" height="24.3" fill="#007A59"/>
+  <rect x="71.0" y="132.8" width="46.0" height="2.6" fill="#E69F00"/>
+  <rect x="71.0" y="131.2" width="46.0" height="1.7" fill="#515154"/>
+  <text x="94.0" y="127.2" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'DejaVu Sans Mono', monospace" font-size="7.1" font-weight="600" fill="#1D1D1F">126.6±0.7s</text>
+  <text x="94.0" y="209.5" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="8.0" fill="#1D1D1F">CUDA-graph</text>
+  <rect x="129.0" y="188.0" width="46.0" height="10.0" fill="#A8DCCB"/>
+  <rect x="129.0" y="180.6" width="46.0" height="7.4" fill="#0072B2"/>
+  <rect x="129.0" y="155.5" width="46.0" height="25.0" fill="#007A59"/>
+  <rect x="129.0" y="152.9" width="46.0" height="2.6" fill="#E69F00"/>
+  <rect x="129.0" y="151.3" width="46.0" height="1.6" fill="#515154"/>
+  <text x="152.0" y="147.3" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'DejaVu Sans Mono', monospace" font-size="7.1" font-weight="600" fill="#1D1D1F">88.4±0.7s</text>
+  <text x="152.0" y="209.5" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="8.0" fill="#1D1D1F">Eager</text>
+  <rect x="217.0" y="167.3" width="46.0" height="30.7" fill="#A8DCCB"/>
+  <rect x="217.0" y="159.9" width="46.0" height="7.4" fill="#0072B2"/>
+  <rect x="217.0" y="85.0" width="46.0" height="74.9" fill="#007A59"/>
+  <rect x="217.0" y="82.1" width="46.0" height="3.0" fill="#E69F00"/>
+  <rect x="217.0" y="80.4" width="46.0" height="1.7" fill="#515154"/>
+  <text x="240.0" y="76.4" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'DejaVu Sans Mono', monospace" font-size="7.1" font-weight="600" fill="#1D1D1F">222.8±1.6s</text>
+  <text x="240.0" y="209.5" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="8.0" fill="#1D1D1F">CUDA-graph</text>
+  <rect x="275.0" y="188.0" width="46.0" height="10.0" fill="#A8DCCB"/>
+  <rect x="275.0" y="180.5" width="46.0" height="7.5" fill="#0072B2"/>
+  <rect x="275.0" y="102.9" width="46.0" height="77.6" fill="#007A59"/>
+  <rect x="275.0" y="100.2" width="46.0" height="2.6" fill="#E69F00"/>
+  <rect x="275.0" y="98.6" width="46.0" height="1.6" fill="#515154"/>
+  <text x="298.0" y="94.6" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'DejaVu Sans Mono', monospace" font-size="7.1" font-weight="600" fill="#1D1D1F">188.2±0.6s</text>
+  <text x="298.0" y="209.5" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="8.0" fill="#1D1D1F">Eager</text>
+  <text x="123.0" y="222.0" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="8.8" font-weight="650" fill="#1D1D1F">Short eval</text>
+  <text x="269.0" y="222.0" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="8.8" font-weight="650" fill="#1D1D1F">Long eval</text>
+  <rect x="12" y="231.0" width="336.0" height="46.0" rx="4" fill="#EBEBF0" stroke="#E2E2E7" stroke-width="0.8"/>
+  <text x="19" y="243.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="7.9" font-weight="650" fill="#AA3377">Whole-job vs. eval-only J/sample (CG vs. Eager; CG = CUDA-graph)</text>
+  <text x="19" y="256.5" font-family="ui-monospace, 'SF Mono', 'DejaVu Sans Mono', monospace" font-size="7.2" fill="#1D1D1F">Short: all 884±2 vs 724±4 (Eager) · eval 568±1 vs 581±3 (CG)</text>
+  <text x="19" y="269.0" font-family="ui-monospace, 'SF Mono', 'DejaVu Sans Mono', monospace" font-size="7.2" fill="#1D1D1F">Long : all 643±5 vs 606±2 (Eager) · eval 546±5 vs 561±2 (CG)</text>
+</svg>

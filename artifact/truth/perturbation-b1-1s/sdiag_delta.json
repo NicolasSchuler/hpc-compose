@@ -1,0 +1,64 @@
+{
+  "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+  "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+  "counter_reset_detected": false,
+  "negative_delta_rpcs": [],
+  "runner_squeue_polls": 59,
+  "total_rpc_count_delta": 825,
+  "net_rpc_count_delta": 766,
+  "total_rpc_time_us_delta": 27818,
+  "step_create_delta": 2,
+  "step_info_delta": 318,
+  "job_info_delta": 1,
+  "sampler_step_rpcs_delta": 320,
+  "rpcs": {
+    "MESSAGE_EPILOG_COMPLETE": {
+      "count_delta": 1,
+      "total_time_us_delta": 79
+    },
+    "REQUEST_COMPLETE_BATCH_SCRIPT": {
+      "count_delta": 1,
+      "total_time_us_delta": 148
+    },
+    "REQUEST_FED_INFO": {
+      "count_delta": 378,
+      "total_time_us_delta": 10588
+    },
+    "REQUEST_HET_JOB_ALLOC_INFO": {
+      "count_delta": 2,
+      "total_time_us_delta": 943
+    },
+    "REQUEST_JOB_INFO": {
+      "count_delta": 1,
+      "total_time_us_delta": 38
+    },
+    "REQUEST_JOB_INFO_SINGLE": {
+      "count_delta": 59,
+      "total_time_us_delta": 2082
+    },
+    "REQUEST_JOB_STEP_CREATE": {
+      "count_delta": 2,
+      "total_time_us_delta": 505
+    },
+    "REQUEST_JOB_STEP_INFO": {
+      "count_delta": 318,
+      "total_time_us_delta": 11096
+    },
+    "REQUEST_PARTITION_INFO": {
+      "count_delta": 59,
+      "total_time_us_delta": 1567
+    },
+    "REQUEST_STATS_INFO": {
+      "count_delta": 1,
+      "total_time_us_delta": 76
+    },
+    "REQUEST_STEP_COMPLETE": {
+      "count_delta": 2,
+      "total_time_us_delta": 229
+    },
+    "REQUEST_SUBMIT_BATCH_JOB": {
+      "count_delta": 1,
+      "total_time_us_delta": 467
+    }
+  }
+}

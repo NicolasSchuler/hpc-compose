@@ -1301,3 +1301,1001 @@ fn page_and_rust_agree_on_three_level_confounders_lower_bound_energy_and_missing
         9
     );
 }
+
+#[test]
+fn undersampled_30s_runs_block_energy_comparison_with_js_parity_and_allow_bursty_5s_runs() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let proj = tmp.path();
+    let compose = write_compose(
+        proj,
+        "compose.yaml",
+        "name: fidelity\nservices:\n  app:\n    image: busybox\n",
+    );
+
+    let write_fidelity_run = |job_id: &str,
+                              tp_size: &str,
+                              interval: u64,
+                              wall_s: u64,
+                              bursty: bool,
+                              power_w: u32| {
+        let mut gpu = String::new();
+        let mut coverage = String::new();
+        for (idx, step) in (0..=wall_s).step_by(interval as usize).enumerate() {
+            let at = utc_iso(T0 + step);
+            let util = if bursty {
+                if idx % 2 == 0 { 95 } else { 5 }
+            } else {
+                40
+            };
+            let sample = json!({
+                "sampled_at": at, "node": "node-a", "index": "0", "uuid": "GPU-0",
+                "utilization_gpu": util.to_string(), "memory_used_mib": "4096",
+                "memory_total_mib": "24564", "power_draw_w": format!("{power_w}.0"),
+                "power_limit_w": "450.0"
+            });
+            gpu.push_str(&format!("{sample}\n"));
+            let tick = json!({
+                "sampled_at": at, "ts": T0 + step, "collector": "gpu", "scope": "allocation",
+                "expected_nodes": 1, "observed_nodes": 1, "degraded": false
+            });
+            coverage.push_str(&format!("{tick}\n"));
+        }
+        let config = format!(
+            "name: fidelity\nservices:\n  app:\n    image: busybox\n    environment:\n      TP_SIZE: \"{tp_size}\"\n"
+        );
+        write_tracked_job_files(
+            proj,
+            &compose,
+            &TrackedJobFiles {
+                job_id,
+                started_at: T0,
+                finished_at: T0 + wall_s,
+                completed: true,
+                config_snapshot_yaml: &config,
+                gpu_jsonl: &gpu,
+                coverage_jsonl: &coverage,
+                sampler_meta: Some(json!({
+                    "interval_seconds": interval,
+                    "collectors": [{
+                        "name": "gpu", "enabled": true, "available": true,
+                        "coverage": {
+                            "scope": "allocation", "expected_nodes": 1, "observed_nodes": 1,
+                            "degraded": false, "notes": []
+                        }
+                    }]
+                })),
+                host: Some(json!({
+                    "schema_version": 1,
+                    "captured_at_unix": T0,
+                    "nodelist": "node-a",
+                    "node_count": 1,
+                    "primary_node": "node-a",
+                    "kernel": "6.8.0",
+                    "arch": "x86_64",
+                    "slurm_version": "25.11.2",
+                    "runtime_backend": "pyxis",
+                    "runtime_version": "enroot 4.2.0",
+                    "gpus": [{
+                        "vendor": "nvidia", "name": "NVIDIA GeForce RTX 4090",
+                        "driver_version": DRIVER, "memory_total_mib": 24564
+                    }]
+                })),
+            },
+        );
+    };
+
+    // 1. Two 30s runs with 6 samples each (0, 30, 60, 90, 120, 150 -> 6 samples).
+    write_fidelity_run("70178", "1", 30, 150, false, 180);
+    write_fidelity_run("70180", "2", 30, 150, false, 260);
+
+    // 2. Two bursty 5s runs with 27 samples each (0..=130 step 5 -> 27 samples,
+    //    alternating 95% / 5% -> rapid_burst_aliasing = true, too_few_samples = false).
+    write_fidelity_run("70175", "1", 5, 130, true, 180);
+    write_fidelity_run("70182", "2", 5, 130, true, 260);
+
+    // `stats --summary --format json` exposes `sampling_adequacy` additively.
+    let stats_30s = run_cli(
+        proj,
+        &[
+            "--offline",
+            "stats",
+            "--archive-root",
+            proj.to_str().unwrap(),
+            "--job-id",
+            "70178",
+            "--summary",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&stats_30s);
+    let stats_30s_json: Value = serde_json::from_str(&stdout_text(&stats_30s)).expect("stats json");
+    assert_eq!(stats_30s_json["schema_version"], 1);
+    assert_eq!(stats_30s_json["sampling_adequacy"]["tier"], "coarse");
+    assert_eq!(stats_30s_json["sampling_adequacy"]["sample_count"], 6);
+    assert_eq!(stats_30s_json["sampling_adequacy"]["interval_seconds"], 30);
+    assert_eq!(stats_30s_json["sampling_adequacy"]["too_few_samples"], true);
+    assert_eq!(
+        stats_30s_json["sampling_adequacy"]["rapid_burst_aliasing"],
+        false
+    );
+    assert!(
+        stats_30s_json["sampling_adequacy"]["warning"]
+            .as_str()
+            .is_some_and(|w| w.contains("Only 6 samples"))
+    );
+
+    let stats_5s = run_cli(
+        proj,
+        &[
+            "--offline",
+            "stats",
+            "--archive-root",
+            proj.to_str().unwrap(),
+            "--job-id",
+            "70175",
+            "--summary",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&stats_5s);
+    let stats_5s_json: Value = serde_json::from_str(&stdout_text(&stats_5s)).expect("stats json");
+    assert_eq!(stats_5s_json["sampling_adequacy"]["tier"], "coarse");
+    assert_eq!(stats_5s_json["sampling_adequacy"]["sample_count"], 27);
+    assert_eq!(stats_5s_json["sampling_adequacy"]["interval_seconds"], 5);
+    assert_eq!(stats_5s_json["sampling_adequacy"]["too_few_samples"], false);
+    assert_eq!(
+        stats_5s_json["sampling_adequacy"]["rapid_burst_aliasing"],
+        true
+    );
+
+    // Pairwise `diff` JSON blocks energy/util/idle on 30s 6-sample runs while keeping wall_seconds.
+    let diff_30s = run_cli(
+        proj,
+        &[
+            "--offline",
+            "diff",
+            "--archive-root",
+            proj.to_str().unwrap(),
+            "70178",
+            "70180",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&diff_30s);
+    let diff_30s_json: Value = serde_json::from_str(&stdout_text(&diff_30s)).expect("diff json");
+    let expected_reason =
+        "too few telemetry samples (6 samples, every 30s): energy and idle time are not comparable";
+    assert!(
+        diff_30s_json["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str() == Some(expected_reason)),
+        "expected undersampled note: {}",
+        diff_30s_json["notes"]
+    );
+    let metric_of = |doc: &Value, id: &str| {
+        doc["metric_changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["metric"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("missing metric {id}"))
+    };
+    assert_eq!(
+        metric_of(&diff_30s_json, "wall_seconds")["delta"],
+        json!(0.0)
+    );
+    assert!(metric_of(&diff_30s_json, "wall_seconds")["not_comparable_reason"].is_null());
+    for blocked in ["gpu_energy_wh", "gpu_util_mean_pct", "idle_gpu_seconds"] {
+        let m = metric_of(&diff_30s_json, blocked);
+        assert!(
+            m["delta"].is_null(),
+            "{blocked} delta must be withheld: {m}"
+        );
+        assert_eq!(m["not_comparable_reason"], expected_reason);
+    }
+
+    // Matrix `diff --jobs --format json` also surfaces the undersampled note.
+    let matrix_30s = run_cli(
+        proj,
+        &[
+            "--offline",
+            "diff",
+            "--archive-root",
+            proj.to_str().unwrap(),
+            "--jobs",
+            "70178,70180",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&matrix_30s);
+    let matrix_30s_json: Value =
+        serde_json::from_str(&stdout_text(&matrix_30s)).expect("matrix json");
+    assert!(
+        matrix_30s_json["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str() == Some(expected_reason)),
+        "matrix notes missing undersampled warning: {}",
+        matrix_30s_json["notes"]
+    );
+
+    // HTML comparison for 30s runs blocks sampling-sensitive metrics in both Rust and JS.
+    let html_30s_path = proj.join("coarse-30s.html");
+    let out_30s = run_cli(
+        proj,
+        &[
+            "--offline",
+            "diff",
+            "--jobs",
+            "70178,70180",
+            "--archive-root",
+            proj.to_str().unwrap(),
+            "--factor",
+            FACTOR,
+            "--html",
+            html_30s_path.to_str().unwrap(),
+        ],
+    );
+    assert_success(&out_30s);
+    let page_30s = fs::read_to_string(&html_30s_path).expect("30s html");
+    let model_30s = model_of(&page_30s);
+    assert_eq!(model_30s["sampling_interval_warning"], expected_reason);
+    assert_eq!(model_30s["tolerances"]["min_comparable_samples"], 11);
+    assert_eq!(
+        model_30s["tolerances"]["max_comparable_interval_wall_ratio"],
+        0.15
+    );
+    assert!(
+        model_30s["contrasts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["metric"] == "wall_seconds")
+    );
+    for withheld in ["gpu_energy_wh", "gpu_util_mean_pct", "idle_gpu_seconds"] {
+        assert!(
+            !model_30s["contrasts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["metric"] == withheld),
+            "30s comparison must withhold {withheld} contrast"
+        );
+        for group_label in ["all included runs", "factor=1", "factor=2"] {
+            let agg = model_30s["aggregates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["metric"] == withheld && a["group_label"] == group_label)
+                .unwrap_or_else(|| panic!("missing {withheld} / {group_label}"));
+            assert_eq!(agg["comparable"], false);
+            assert_eq!(agg["summary_kind"], "not_comparable");
+            assert_eq!(agg["not_comparable_reason"], expected_reason);
+        }
+    }
+
+    // HTML comparison for bursty 5s 27-sample runs allows energy/util/idle in both Rust and JS.
+    let html_5s_path = proj.join("bursty-5s.html");
+    let out_5s = run_cli(
+        proj,
+        &[
+            "--offline",
+            "diff",
+            "--jobs",
+            "70175,70182",
+            "--archive-root",
+            proj.to_str().unwrap(),
+            "--factor",
+            FACTOR,
+            "--html",
+            html_5s_path.to_str().unwrap(),
+        ],
+    );
+    assert_success(&out_5s);
+    let page_5s = fs::read_to_string(&html_5s_path).expect("5s html");
+    let model_5s = model_of(&page_5s);
+    assert!(model_5s["sampling_interval_warning"].is_null());
+    for metric in [
+        "wall_seconds",
+        "gpu_energy_wh",
+        "gpu_util_mean_pct",
+        "idle_gpu_seconds",
+    ] {
+        assert!(
+            model_5s["contrasts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["metric"] == metric),
+            "bursty 5s 27-sample comparison must allow {metric} contrast"
+        );
+    }
+
+    // Node.js parity check for BOTH 30s blocked and 5s allowed comparison models.
+    let script = format!(
+        "const m30 = {model_30s};\n\
+         const sel30 = m30.run_inclusions.map(r => r.included_by_default === true);\n\
+         const a30 = globalThis.__hpcAnalyzeComparison(m30, sel30);\n\
+         const diff30 = globalThis.__hpcAnalysisDifferences(m30, a30);\n\
+         const m5 = {model_5s};\n\
+         const sel5 = m5.run_inclusions.map(r => r.included_by_default === true);\n\
+         const a5 = globalThis.__hpcAnalyzeComparison(m5, sel5);\n\
+         const diff5 = globalThis.__hpcAnalysisDifferences(m5, a5);\n\
+         console.log(JSON.stringify({{ diff30, diff5, warn30: a30.sampling_interval_warning, warn5: a5.sampling_interval_warning }}));"
+    );
+    let Some(js) = run_in_node(
+        "report_comparison::undersampled_30s_runs_block_energy_comparison_with_js_parity_and_allow_bursty_5s_runs",
+        proj,
+        "undersampled-parity",
+        tag_body(&page_30s, "hpc-report-app"),
+        &script,
+    ) else {
+        return;
+    };
+    assert_eq!(js["diff30"], json!([]), "Rust vs JS mismatch on 30s runs");
+    assert_eq!(js["diff5"], json!([]), "Rust vs JS mismatch on 5s runs");
+    assert_eq!(js["warn30"], expected_reason);
+    assert!(js["warn5"].is_null());
+}
+
+/// Short CPU-only / GPU-less runs must never emit false GPU-energy undersampling
+/// warnings or "withheld" KPI tile labels in `diff`, `diff --jobs`, `diff --html`,
+/// or browser JS (`ports.js`).
+#[test]
+fn short_cpu_only_runs_emit_no_false_gpu_undersampling_warning_or_withheld_tiles() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let proj = tmp.path();
+    let compose = write_compose(
+        proj,
+        "compose.yaml",
+        "name: cpu-sweep\nservices:\n  app:\n    image: busybox\n",
+    );
+
+    for (job_id, tp_size, wall_s) in [("71001", "1", 15_u64), ("71002", "2", 10_u64)] {
+        let mut cpu = String::new();
+        let mut coverage = String::new();
+        for step in (0..=wall_s).step_by(5) {
+            let at = utc_iso(T0 + step);
+            cpu.push_str(&format!(
+                "{}\n",
+                json!({
+                    "sampled_at": at, "node": "cpu-a", "cpu_util_pct": 55.0, "core_count": 8
+                })
+            ));
+            coverage.push_str(&format!(
+                "{}\n",
+                json!({
+                    "sampled_at": at, "ts": T0 + step, "collector": "cpu", "scope": "allocation",
+                    "expected_nodes": 1, "observed_nodes": 1, "degraded": false
+                })
+            ));
+        }
+        let config = format!(
+            "name: cpu-sweep\nservices:\n  app:\n    image: busybox\n    environment:\n      TP_SIZE: \"{tp_size}\"\n"
+        );
+        write_tracked_job_files(
+            proj,
+            &compose,
+            &TrackedJobFiles {
+                job_id,
+                started_at: T0,
+                finished_at: T0 + wall_s,
+                completed: true,
+                config_snapshot_yaml: &config,
+                gpu_jsonl: "",
+                coverage_jsonl: &coverage,
+                sampler_meta: Some(json!({
+                    "interval_seconds": 5,
+                    "collectors": [{
+                        "name": "cpu", "enabled": true, "available": true,
+                        "coverage": {
+                            "scope": "allocation", "expected_nodes": 1, "observed_nodes": 1,
+                            "degraded": false, "notes": []
+                        }
+                    }]
+                })),
+                host: Some(json!({
+                    "schema_version": 1,
+                    "captured_at_unix": T0,
+                    "nodelist": "cpu-a",
+                    "node_count": 1,
+                    "primary_node": "cpu-a",
+                    "kernel": "6.8.0",
+                    "arch": "x86_64",
+                    "slurm_version": "25.11.2",
+                    "gpus": []
+                })),
+            },
+        );
+        fs::write(
+            proj.join(".hpc-compose")
+                .join(job_id)
+                .join("metrics/cpu.jsonl"),
+            cpu,
+        )
+        .expect("cpu.jsonl");
+    }
+
+    let pair_out = run_cli(
+        proj,
+        &[
+            "--offline",
+            "diff",
+            "--archive-root",
+            proj.to_str().unwrap(),
+            "71001",
+            "71002",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&pair_out);
+    let pair_json: Value = serde_json::from_str(&stdout_text(&pair_out)).expect("pair json");
+    assert!(
+        !pair_json["notes"].as_array().unwrap().iter().any(|n| {
+            let s = n.as_str().unwrap_or_default();
+            s.contains("too few telemetry samples") || s.contains("different sampling")
+        }),
+        "CPU-only pairwise diff emitted false sampling note: {}",
+        pair_json["notes"]
+    );
+
+    let matrix_out = run_cli(
+        proj,
+        &[
+            "--offline",
+            "diff",
+            "--archive-root",
+            proj.to_str().unwrap(),
+            "--jobs",
+            "71001,71002",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&matrix_out);
+    let matrix_json: Value = serde_json::from_str(&stdout_text(&matrix_out)).expect("matrix json");
+    assert!(
+        !matrix_json["notes"].as_array().unwrap().iter().any(|n| {
+            let s = n.as_str().unwrap_or_default();
+            s.contains("too few telemetry samples") || s.contains("different sampling")
+        }),
+        "CPU-only matrix diff emitted false sampling note: {}",
+        matrix_json["notes"]
+    );
+
+    let html_path = proj.join("cpu-only.html");
+    let html_out = run_cli(
+        proj,
+        &[
+            "--offline",
+            "diff",
+            "--jobs",
+            "71001,71002",
+            "--archive-root",
+            proj.to_str().unwrap(),
+            "--factor",
+            FACTOR,
+            "--html",
+            html_path.to_str().unwrap(),
+        ],
+    );
+    assert_success(&html_out);
+    let page = fs::read_to_string(&html_path).expect("cpu html");
+    let model = model_of(&page);
+    assert!(model["sampling_interval_warning"].is_null());
+    assert!(
+        !model["verdict"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("were withheld")
+    );
+
+    let script = format!(
+        "const model = {model};\n\
+         const sel = model.run_inclusions.map(r => r.included_by_default === true);\n\
+         const analysis = globalThis.__hpcAnalyzeComparison(model, sel);\n\
+         const diffs = globalThis.__hpcAnalysisDifferences(model, analysis);\n\
+         const energySpec = model.metric_specs.find(s => s.metric === 'gpu_energy_wh');\n\
+         const utilSpec = model.metric_specs.find(s => s.metric === 'gpu_util_mean_pct');\n\
+         const energyWithheld = globalThis.__hpcTileSamplingWithheldReason(energySpec, model.run_inclusions, sel, '1', '2', model.selected_factor, model.tolerances);\n\
+         const utilWithheld = globalThis.__hpcTileSamplingWithheldReason(utilSpec, model.run_inclusions, sel, '1', '2', model.selected_factor, model.tolerances);\n\
+         console.log(JSON.stringify({{ diffs, warn: analysis.sampling_interval_warning, energyWithheld, utilWithheld }}));"
+    );
+    let Some(js) = run_in_node(
+        "report_comparison::short_cpu_only_runs_emit_no_false_gpu_undersampling_warning_or_withheld_tiles",
+        proj,
+        "cpu-only",
+        tag_body(&page, "hpc-report-app"),
+        &script,
+    ) else {
+        return;
+    };
+    assert_eq!(js["diffs"], json!([]));
+    assert!(js["warn"].is_null());
+    assert!(js["energyWithheld"].is_null());
+    assert!(js["utilWithheld"].is_null());
+}
+
+/// In a 3-level comparison where only TP=4 is undersampled (TP=1: 31 samples,
+/// TP=2: 25 samples, TP=4: 7 samples), the TP=2 vs TP=1 verdict and KPI tiles
+/// are NOT contradicted by TP=4, while switching to TP=4 vs TP=1 withholds
+/// GPU metrics with matching Rust/JS verdict context and tile labels.
+#[test]
+fn three_level_partial_undersampling_keeps_clean_pair_verdict_and_tiles_consistent_in_rust_and_js()
+{
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let proj = tmp.path();
+    let runs = [
+        // TP=1: wall 150s at 5s -> 31 samples.
+        SweepRun::new("72001", "1", 150, 0, 55, 220),
+        SweepRun::new("72002", "1", 155, 0, 56, 225),
+        SweepRun::new("72003", "1", 145, 0, 54, 215),
+        // TP=2: wall 120s at 5s -> 25 samples.
+        SweepRun::new("72004", "2", 120, 0, 78, 280),
+        SweepRun::new("72005", "2", 125, 0, 79, 285),
+        SweepRun::new("72006", "2", 115, 0, 77, 275),
+        // TP=4: wall 30s at 5s -> 7 samples (< 11 -> undersampled).
+        SweepRun::new("72007", "4", 30, 0, 90, 320),
+    ];
+    write_sweep(proj, &runs);
+    let page = render_comparison(proj, &runs, "partial-3level");
+    let model = model_of(&page);
+
+    let expected_global =
+        "too few telemetry samples (7 samples, every 5s): energy and idle time are not comparable";
+    assert_eq!(model["sampling_interval_warning"], expected_global);
+    // Default verdict is TP=2 vs TP=1, which is fully sampled and significant.
+    assert_eq!(model["verdict"]["id"], "significant");
+    let detail_12 = model["verdict"]["detail"].as_str().unwrap();
+    assert!(
+        !detail_12.contains("were withheld") && !detail_12.contains("7 samples"),
+        "TP=2 vs TP=1 verdict must not be contradicted by TP=4: {detail_12}"
+    );
+    assert!(
+        model["contrasts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["metric"] == "gpu_energy_wh" && c["treatment_level"] == "2")
+    );
+    assert!(
+        !model["contrasts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["metric"] == "gpu_energy_wh" && c["treatment_level"] == "4")
+    );
+
+    let script = format!(
+        "const model = {model};\n\
+         const sel = model.run_inclusions.map(r => r.included_by_default === true);\n\
+         const a12 = globalThis.__hpcAnalyzeComparison(model, sel);\n\
+         const diffs = globalThis.__hpcAnalysisDifferences(model, a12);\n\
+         const a14 = globalThis.__hpcAnalyzeComparison(model, sel, '4');\n\
+         const energySpec = model.metric_specs.find(s => s.metric === 'gpu_energy_wh');\n\
+         const tile12 = globalThis.__hpcTileSamplingWithheldReason(energySpec, model.run_inclusions, sel, '1', '2', model.selected_factor, model.tolerances);\n\
+         const tile14 = globalThis.__hpcTileSamplingWithheldReason(energySpec, model.run_inclusions, sel, '1', '4', model.selected_factor, model.tolerances);\n\
+         console.log(JSON.stringify({{ diffs, detail12: a12.verdict.detail, detail14: a14.verdict.detail, tile12, tile14 }}));"
+    );
+    let Some(js) = run_in_node(
+        "report_comparison::three_level_partial_undersampling_keeps_clean_pair_verdict_and_tiles_consistent_in_rust_and_js",
+        proj,
+        "partial-3level",
+        tag_body(&page, "hpc-report-app"),
+        &script,
+    ) else {
+        return;
+    };
+    assert_eq!(js["diffs"], json!([]));
+    assert!(!js["detail12"].as_str().unwrap().contains("were withheld"));
+    assert!(
+        js["detail14"]
+            .as_str()
+            .unwrap()
+            .contains("Too few telemetry samples (7 samples, every 5s)")
+            && js["detail14"].as_str().unwrap().contains("were withheld"),
+        "TP=4 vs TP=1 verdict detail must report withheld GPU metrics: {}",
+        js["detail14"]
+    );
+    assert!(js["tile12"].is_null());
+    assert_eq!(js["tile14"], expected_global);
+}
+
+/// Verifies `ports.js` backward compatibility with legacy models and edge cases:
+/// absent `sample_count`, absent sampling tolerance keys, `sample_count: 0` / `1`,
+/// `wall_seconds: 0` / `null`, `sampler_interval_seconds: null`, ratio-only
+/// blocking (`15` samples at `30s`/`180s`), mixed-interval precedence (`5s/27`
+/// vs `30s/6`), 1 adequate vs 1 undersampled at the same interval,
+/// `computePhaseDeltas` withholding, and exploratory checkbox toggling.
+#[test]
+fn ports_js_handles_sampling_backward_compatibility_edge_cases_phase_deltas_and_exploratory_toggling()
+ {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let proj = tmp.path();
+    let runs = short_sweep();
+    write_sweep(proj, &runs);
+    let page = render_comparison(proj, &runs, "js-edge-cases");
+    let base_model = model_of(&page);
+
+    let script = format!(
+        r#"
+        const base = {base_model};
+        const specs = base.metric_specs;
+        const verdictMetrics = base.verdict_metrics;
+        function mkRun(id, tp, wall, ev, opts) {{
+          const o = opts || {{}};
+          return {{
+            job_id: id,
+            factor_value: tp,
+            included_by_default: true,
+            exclusion_reasons: [],
+            coverage_ratio: 1.0,
+            supports_allocation_conclusions: true,
+            expected_nodes: 1,
+            observed_nodes: 1,
+            scheduler_state: "COMPLETED",
+            gpu_energy_evidence: "complete",
+            idle_gpu_evidence: "complete",
+            gpu_energy_wh: o.noGpu ? null : (tp === "1" ? 10.0 : 14.0),
+            gpu_util_mean_pct: o.noGpu ? null : (tp === "1" ? 50.0 : 75.0),
+            idle_gpu_seconds: o.noGpu ? null : 5.0,
+            wall_seconds: wall,
+            time_to_ready_s: 1.0,
+            peak_vram_gib: o.noGpu ? null : 12.0,
+            evidence: Object.assign({{ telemetry_uptime_ratio: 1.0, collectors: [] }}, ev)
+          }};
+        }}
+        function mkModel(inclusions, tol) {{
+          return {{
+            selected_factor: "services.app.environment.TP_SIZE",
+            candidate_factors: ["services.app.environment.TP_SIZE"],
+            metric_specs: specs,
+            verdict_metrics: verdictMetrics,
+            tolerances: tol === undefined ? base.tolerances : tol,
+            factor_rows: [{{
+              section: "config",
+              path: "services.app.environment.TP_SIZE",
+              label: "TP_SIZE",
+              values: inclusions.map(r => r.factor_value)
+            }}],
+            run_inclusions: inclusions
+          }};
+        }}
+        const run = (inclusions, tol, sel) => {{
+          const m = mkModel(inclusions, tol);
+          const s = sel || inclusions.map(() => true);
+          return globalThis.__hpcAnalyzeComparison(m, s);
+        }};
+
+        // 1. Absent sample_count (legacy serialized report): adequate ratio -> comparable; coarse ratio -> withheld.
+        const legacyOk = run([
+          mkRun("a", "1", 600, {{ sampler_interval_seconds: 5, wall_seconds: 600 }}),
+          mkRun("b", "2", 500, {{ sampler_interval_seconds: 5, wall_seconds: 500 }})
+        ]);
+        const legacyCoarse = run([
+          mkRun("a", "1", 180, {{ sampler_interval_seconds: 30, wall_seconds: 180 }}),
+          mkRun("b", "2", 180, {{ sampler_interval_seconds: 30, wall_seconds: 180 }})
+        ]);
+
+        // 2. Absent tolerances.min_comparable_samples / max_comparable_interval_wall_ratio.
+        const oldTol = {{ min_runs_per_level_for_ci: 3, telemetry_uptime_spread: 0.05 }};
+        const legacyTolBlocked = run([
+          mkRun("a", "1", 150, {{ sampler_interval_seconds: 30, wall_seconds: 150, sample_count: 6 }}),
+          mkRun("b", "2", 150, {{ sampler_interval_seconds: 30, wall_seconds: 150, sample_count: 6 }})
+        ], oldTol);
+
+        // 3. sample_count: 0 and sample_count: 1 (plural vs singular wording).
+        const countZero = run([
+          mkRun("a", "1", 600, {{ sampler_interval_seconds: 5, wall_seconds: 600, sample_count: 0 }}),
+          mkRun("b", "2", 600, {{ sampler_interval_seconds: 5, wall_seconds: 600, sample_count: 25 }})
+        ]);
+        const countOne = run([
+          mkRun("a", "1", 600, {{ sampler_interval_seconds: 5, wall_seconds: 600, sample_count: 1 }}),
+          mkRun("b", "2", 600, {{ sampler_interval_seconds: 5, wall_seconds: 600, sample_count: 25 }})
+        ]);
+
+        // 4. wall_seconds: 0 and wall_seconds: null (with >= 11 samples -> no division by zero).
+        const wallZero = run([
+          mkRun("a", "1", 0, {{ sampler_interval_seconds: 5, wall_seconds: 0, sample_count: 20 }}),
+          mkRun("b", "2", 0, {{ sampler_interval_seconds: 5, wall_seconds: null, sample_count: 20 }})
+        ]);
+
+        // 5. sampler_interval_seconds: null with sample_count < 11.
+        const dtNull = run([
+          mkRun("a", "1", 120, {{ sampler_interval_seconds: null, wall_seconds: 120, sample_count: 6 }}),
+          mkRun("b", "2", 120, {{ sampler_interval_seconds: null, wall_seconds: 120, sample_count: 6 }})
+        ]);
+
+        // 6. Ratio-only blocking: 15 samples (>= 11) at 30s / 180s (ratio 0.1667 >= 0.15).
+        const ratioOnly = run([
+          mkRun("a", "1", 180, {{ sampler_interval_seconds: 30, wall_seconds: 180, sample_count: 15 }}),
+          mkRun("b", "2", 180, {{ sampler_interval_seconds: 30, wall_seconds: 180, sample_count: 15 }})
+        ]);
+
+        // 7. Mixed-interval precedence (5s/27 vs 30s/6) & 1 adequate vs 1 undersampled at same interval.
+        const mixedPrec = run([
+          mkRun("a", "1", 135, {{ sampler_interval_seconds: 5, wall_seconds: 135, sample_count: 27 }}),
+          mkRun("b", "2", 150, {{ sampler_interval_seconds: 30, wall_seconds: 150, sample_count: 6 }})
+        ]);
+        const oneUndersampled = run([
+          mkRun("a", "1", 135, {{ sampler_interval_seconds: 5, wall_seconds: 135, sample_count: 27 }}),
+          mkRun("b", "2", 25, {{ sampler_interval_seconds: 5, wall_seconds: 25, sample_count: 6 }})
+        ]);
+
+        // 8. computePhaseDeltas withholding + exploratory checkbox toggling.
+        const toggleInclusions = [
+          mkRun("t1", "1", 150, {{ sampler_interval_seconds: 5, wall_seconds: 150, sample_count: 31 }}),
+          mkRun("t2", "1", 30, {{ sampler_interval_seconds: 5, wall_seconds: 30, sample_count: 6 }}),
+          mkRun("t3", "2", 120, {{ sampler_interval_seconds: 5, wall_seconds: 120, sample_count: 25 }})
+        ];
+        const phaseRuns = [
+          {{ phase_bands: [{{ track: "main", name: "active_run", start_unix: 100, duration_seconds: 140, gpu_energy_wh: 9.0 }}] }},
+          {{ phase_bands: [{{ track: "main", name: "active_run", start_unix: 100, duration_seconds: 25, gpu_energy_wh: 2.0 }}] }},
+          {{ phase_bands: [{{ track: "main", name: "active_run", start_unix: 100, duration_seconds: 110, gpu_energy_wh: 12.0 }}] }}
+        ];
+        const toggleAll = run(toggleInclusions, base.tolerances, [true, true, true]);
+        const toggleClean = run(toggleInclusions, base.tolerances, [true, false, true]);
+        const phaseBlocked = globalThis.__hpcComputePhaseDeltas(phaseRuns, toggleInclusions, [true, true, true], "services.app.environment.TP_SIZE", base.tolerances);
+        const phaseClean = globalThis.__hpcComputePhaseDeltas(phaseRuns, toggleInclusions, [true, false, true], "services.app.environment.TP_SIZE", base.tolerances);
+
+        console.log(JSON.stringify({{
+          legacyOkWarn: legacyOk.sampling_interval_warning,
+          legacyOkHasEnergy: legacyOk.contrasts.some(c => c.metric === "gpu_energy_wh"),
+          legacyCoarseWarn: legacyCoarse.sampling_interval_warning,
+          legacyTolBlockedWarn: legacyTolBlocked.sampling_interval_warning,
+          countZeroWarn: countZero.sampling_interval_warning,
+          countOneWarn: countOne.sampling_interval_warning,
+          wallZeroWarn: wallZero.sampling_interval_warning,
+          wallZeroHasEnergy: wallZero.contrasts.some(c => c.metric === "gpu_energy_wh"),
+          dtNullWarn: dtNull.sampling_interval_warning,
+          ratioOnlyWarn: ratioOnly.sampling_interval_warning,
+          ratioOnlyHasEnergy: ratioOnly.contrasts.some(c => c.metric === "gpu_energy_wh"),
+          mixedPrecWarn: mixedPrec.sampling_interval_warning,
+          oneUndersampledWarn: oneUndersampled.sampling_interval_warning,
+          toggleAllWarn: toggleAll.sampling_interval_warning,
+          toggleAllHasEnergy: toggleAll.contrasts.some(c => c.metric === "gpu_energy_wh"),
+          toggleCleanWarn: toggleClean.sampling_interval_warning,
+          toggleCleanHasEnergy: toggleClean.contrasts.some(c => c.metric === "gpu_energy_wh"),
+          phaseBlockedEnergy: phaseBlocked[0].energy_delta_wh,
+          phaseBlockedDur: phaseBlocked[0].delta_s,
+          phaseCleanEnergy: phaseClean[0].energy_delta_wh,
+          phaseCleanDur: phaseClean[0].delta_s
+        }}));
+        "#
+    );
+    let Some(js) = run_in_node(
+        "report_comparison::ports_js_handles_sampling_backward_compatibility_edge_cases_phase_deltas_and_exploratory_toggling",
+        proj,
+        "js-edge-cases",
+        tag_body(&page, "hpc-report-app"),
+        &script,
+    ) else {
+        return;
+    };
+    assert!(js["legacyOkWarn"].is_null());
+    assert_eq!(js["legacyOkHasEnergy"], true);
+    assert_eq!(
+        js["legacyCoarseWarn"],
+        "too few telemetry samples (every 30s): energy and idle time are not comparable"
+    );
+    assert_eq!(
+        js["legacyTolBlockedWarn"],
+        "too few telemetry samples (6 samples, every 30s): energy and idle time are not comparable"
+    );
+    assert_eq!(
+        js["countZeroWarn"],
+        "too few telemetry samples (0 samples, every 5s): energy and idle time are not comparable"
+    );
+    assert_eq!(
+        js["countOneWarn"],
+        "too few telemetry samples (1 sample, every 5s): energy and idle time are not comparable"
+    );
+    assert!(js["wallZeroWarn"].is_null());
+    assert_eq!(js["wallZeroHasEnergy"], true);
+    assert_eq!(
+        js["dtNullWarn"],
+        "too few telemetry samples (6 samples): energy and idle time are not comparable"
+    );
+    assert_eq!(
+        js["ratioOnlyWarn"],
+        "too few telemetry samples (15 samples, every 30s): energy and idle time are not comparable"
+    );
+    assert_eq!(js["ratioOnlyHasEnergy"], false);
+    assert_eq!(
+        js["mixedPrecWarn"],
+        "measured with different sampling (5s vs 30s): energy and idle time are not comparable"
+    );
+    assert_eq!(
+        js["oneUndersampledWarn"],
+        "too few telemetry samples (6 samples, every 5s): energy and idle time are not comparable"
+    );
+    assert_eq!(
+        js["toggleAllWarn"],
+        "too few telemetry samples (6 samples, every 5s): energy and idle time are not comparable"
+    );
+    assert_eq!(js["toggleAllHasEnergy"], false);
+    assert!(js["toggleCleanWarn"].is_null());
+    assert_eq!(js["toggleCleanHasEnergy"], true);
+    assert!(js["phaseBlockedEnergy"].is_null());
+    assert_eq!(js["phaseBlockedDur"], 27.5);
+    assert_eq!(js["phaseCleanEnergy"], 3.0);
+    assert_eq!(js["phaseCleanDur"], -30.0);
+}
+
+/// Verifies `stats --format json` `sampling_adequacy` contract across:
+/// - `tier: "good"` (omits `warning`),
+/// - `tier: "insufficient"` (0 samples),
+/// - `summary: None` (omits `sampling_adequacy`).
+#[test]
+fn stats_json_sampling_adequacy_covers_good_insufficient_and_omitted_summary_cases() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let proj = tmp.path();
+    let compose = write_compose(
+        proj,
+        "compose.yaml",
+        "name: adequacy-json\nservices:\n  app:\n    image: busybox\n",
+    );
+
+    // 1. Good tier: 25 steady 5s samples over 120s -> tier "good", warning omitted.
+    let good_run = [SweepRun::new("73001", "1", 120, 0, 82, 240)];
+    write_sweep(proj, &good_run);
+    let good_out = run_cli(
+        proj,
+        &[
+            "--offline",
+            "stats",
+            "--archive-root",
+            proj.to_str().unwrap(),
+            "--job-id",
+            "73001",
+            "--summary",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&good_out);
+    let good_json: Value = serde_json::from_str(&stdout_text(&good_out)).expect("good json");
+    assert_eq!(good_json["sampling_adequacy"]["tier"], "good");
+    assert_eq!(good_json["sampling_adequacy"]["sample_count"], 25);
+    assert_eq!(good_json["sampling_adequacy"]["interval_seconds"], 5);
+    assert_eq!(good_json["sampling_adequacy"]["too_few_samples"], false);
+    assert_eq!(
+        good_json["sampling_adequacy"]["rapid_burst_aliasing"],
+        false
+    );
+    assert!(
+        good_json["sampling_adequacy"]
+            .as_object()
+            .unwrap()
+            .get("warning")
+            .is_none(),
+        "tier: good must omit warning key: {}",
+        good_json["sampling_adequacy"]
+    );
+
+    // 2. Insufficient tier: 0 samples recorded (meta + finished wall time, empty gpu.jsonl).
+    write_tracked_job_files(
+        proj,
+        &compose,
+        &TrackedJobFiles {
+            job_id: "73002",
+            started_at: T0,
+            finished_at: T0 + 90,
+            completed: true,
+            config_snapshot_yaml: "name: adequacy-json\nservices:\n  app:\n    image: busybox\n",
+            gpu_jsonl: "",
+            coverage_jsonl: "",
+            sampler_meta: Some(json!({
+                "interval_seconds": 5,
+                "collectors": [{
+                    "name": "gpu", "enabled": true, "available": true,
+                    "coverage": {
+                        "scope": "allocation", "expected_nodes": 1, "observed_nodes": 0,
+                        "degraded": true, "notes": []
+                    }
+                }]
+            })),
+            host: None,
+        },
+    );
+    let insuff_out = run_cli(
+        proj,
+        &[
+            "--offline",
+            "stats",
+            "--archive-root",
+            proj.to_str().unwrap(),
+            "--job-id",
+            "73002",
+            "--summary",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&insuff_out);
+    let insuff_json: Value = serde_json::from_str(&stdout_text(&insuff_out)).expect("insuff json");
+    assert_eq!(insuff_json["sampling_adequacy"]["tier"], "insufficient");
+    assert_eq!(insuff_json["sampling_adequacy"]["sample_count"], 0);
+    assert_eq!(insuff_json["sampling_adequacy"]["too_few_samples"], true);
+    assert!(
+        insuff_json["sampling_adequacy"]["warning"]
+            .as_str()
+            .is_some_and(|w| w.contains("No telemetry samples"))
+    );
+
+    // 3. No summary (live/non-terminal job without --summary): omits `sampling_adequacy`.
+    let job_id_open = "73003";
+    write_tracked_job_files(
+        proj,
+        &compose,
+        &TrackedJobFiles {
+            job_id: job_id_open,
+            started_at: T0,
+            finished_at: T0 + 60,
+            completed: false,
+            config_snapshot_yaml: "name: adequacy-json\nservices:\n  app:\n    image: busybox\n",
+            gpu_jsonl: "",
+            coverage_jsonl: "",
+            sampler_meta: None,
+            host: None,
+        },
+    );
+    // Replace state.json with a running (non-terminal) service so default `stats`
+    // does not auto-promote to `--summary`.
+    fs::write(
+        proj.join(".hpc-compose")
+            .join(job_id_open)
+            .join("state.json"),
+        serde_json::to_string_pretty(&json!({
+            "schema_version": 1,
+            "job_id": job_id_open,
+            "job_started_at": T0,
+            "job_finished_at": null,
+            "services": [{
+                "service_name": "app",
+                "status": "running",
+                "started_at": T0,
+                "finished_at": null
+            }]
+        }))
+        .unwrap(),
+    )
+    .expect("open state.json");
+    let no_summary_out = run_cli(
+        proj,
+        &[
+            "--offline",
+            "stats",
+            "--archive-root",
+            proj.to_str().unwrap(),
+            "--job-id",
+            job_id_open,
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&no_summary_out);
+    let no_summary_json: Value =
+        serde_json::from_str(&stdout_text(&no_summary_out)).expect("no-summary json");
+    assert!(
+        no_summary_json.get("summary").is_none() || no_summary_json["summary"].is_null(),
+        "expected no summary on non-terminal default stats: {no_summary_json}"
+    );
+    assert!(
+        no_summary_json
+            .as_object()
+            .unwrap()
+            .get("sampling_adequacy")
+            .is_none(),
+        "summary: None must omit sampling_adequacy: {no_summary_json}"
+    );
+}

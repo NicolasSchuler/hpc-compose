@@ -29,6 +29,136 @@ use super::telemetry::{
 /// interval counts toward `idle_gpu_seconds`.
 pub const DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT: f64 = 5.0;
 
+/// Minimum distinct telemetry samples required before energy, utilization, and
+/// idle-GPU comparisons are considered comparable (`<= 10` samples is too few).
+pub(crate) const MIN_COMPARABLE_SAMPLE_COUNT: usize = 11;
+
+/// Maximum ratio of sampler interval to wall time (`dt / wall`) allowed before
+/// a run is considered too coarsely sampled for energy and idle-time comparisons.
+pub(crate) const MAX_COMPARABLE_INTERVAL_TO_WALL_RATIO: f64 = 0.15;
+
+/// Returns `true` when a run has too few telemetry samples or too coarse a
+/// sampling interval relative to its wall time for energy and idle-time
+/// comparisons.
+#[must_use]
+pub(crate) fn is_undersampled_for_energy(
+    sample_count: usize,
+    interval_seconds: u64,
+    wall_seconds: Option<u64>,
+) -> bool {
+    sample_count < MIN_COMPARABLE_SAMPLE_COUNT
+        || wall_seconds.filter(|&w| w > 0).is_some_and(|w| {
+            (interval_seconds as f64 / w as f64) >= MAX_COMPARABLE_INTERVAL_TO_WALL_RATIO
+        })
+}
+
+/// Returns `true` when optional run measurement evidence `(sample_count,
+/// interval_seconds, wall_seconds)` indicates too few samples or too coarse a
+/// sampling interval relative to wall time for energy and idle-time comparisons.
+#[must_use]
+fn evidence_is_undersampled(
+    sample_count: Option<usize>,
+    interval_seconds: Option<u64>,
+    wall_seconds: Option<u64>,
+) -> bool {
+    let low_samples = sample_count.is_some_and(|n| n < MIN_COMPARABLE_SAMPLE_COUNT);
+    let coarse_ratio = interval_seconds
+        .zip(wall_seconds)
+        .is_some_and(|(dt, wall)| {
+            wall > 0 && (dt as f64 / wall as f64) >= MAX_COMPARABLE_INTERVAL_TO_WALL_RATIO
+        });
+    low_samples || coarse_ratio
+}
+
+/// Formats the standard non-comparable reason when any run in `runs`
+/// (`(sample_count, interval_seconds, wall_seconds)`) is undersampled, or
+/// `None` when every run has adequate sampling.
+#[must_use]
+pub(crate) fn undersampled_comparison_reason(
+    runs: impl IntoIterator<Item = (Option<usize>, Option<u64>, Option<u64>)>,
+) -> Option<String> {
+    let mut any_undersampled = false;
+    let mut min_samples: Option<usize> = None;
+    let mut max_dt: Option<u64> = None;
+    for (sample_count, interval_seconds, wall_seconds) in runs {
+        if !evidence_is_undersampled(sample_count, interval_seconds, wall_seconds) {
+            continue;
+        }
+        any_undersampled = true;
+        if let Some(n) = sample_count {
+            min_samples = Some(min_samples.map_or(n, |cur| cur.min(n)));
+        }
+        if let Some(dt) = interval_seconds {
+            max_dt = Some(max_dt.map_or(dt, |cur| cur.max(dt)));
+        }
+    }
+    if !any_undersampled {
+        return None;
+    }
+    Some(match (min_samples, max_dt) {
+        (Some(n), Some(dt)) => format!(
+            "too few telemetry samples ({n} sample{}, every {dt}s): energy and idle time are not comparable",
+            if n == 1 { "" } else { "s" }
+        ),
+        (Some(n), None) => format!(
+            "too few telemetry samples ({n} sample{}): energy and idle time are not comparable",
+            if n == 1 { "" } else { "s" }
+        ),
+        (None, Some(dt)) => format!(
+            "too few telemetry samples (every {dt}s): energy and idle time are not comparable"
+        ),
+        (None, None) => {
+            "too few telemetry samples: energy and idle time are not comparable".to_string()
+        }
+    })
+}
+
+/// Counts distinct sample timestamps of the primary collector (GPU, else CPU).
+///
+/// When rows carry non-empty node names (after trimming), counts distinct
+/// timestamps per named node and returns the minimum per-node count so
+/// staggered multi-node clocks cannot inflate sample density. Falls back to
+/// the global distinct timestamp count when node names are absent.
+#[must_use]
+pub(crate) fn primary_collector_sample_count(
+    gpu_rows: &[GpuDeviceSampleRow],
+    cpu_rows: &[CpuSampleRow],
+) -> usize {
+    fn count_rows<'a>(rows: impl Iterator<Item = (Option<&'a str>, Option<u64>)>) -> usize {
+        let mut by_node: BTreeMap<&str, BTreeSet<u64>> = BTreeMap::new();
+        let mut global: BTreeSet<u64> = BTreeSet::new();
+        for (node, ts) in rows {
+            let Some(ts) = ts else {
+                continue;
+            };
+            global.insert(ts);
+            if let Some(trimmed) = node.map(str::trim).filter(|s| !s.is_empty()) {
+                by_node.entry(trimmed).or_default().insert(ts);
+            }
+        }
+        if by_node.is_empty() {
+            global.len()
+        } else {
+            by_node.values().map(BTreeSet::len).min().unwrap_or(0)
+        }
+    }
+
+    let gpu_count = count_rows(
+        gpu_rows
+            .iter()
+            .map(|row| (row.node.as_deref(), parse_rfc3339_utc_unix(&row.sampled_at))),
+    );
+    if gpu_count > 0 {
+        return gpu_count;
+    }
+    count_rows(cpu_rows.iter().map(|row| {
+        (
+            row.node.as_deref(),
+            row.sampled_at.as_deref().and_then(parse_rfc3339_utc_unix),
+        )
+    }))
+}
+
 /// Time-weighted utilization percentiles across observed intervals.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
@@ -3659,5 +3789,95 @@ mod tests {
             .power_denominator_note()
             .expect("gapped multi-GPU run must report paired wall-seconds shortfall");
         assert!(note.contains("20s") && note.contains("30s"), "{note}");
+    }
+
+    #[test]
+    fn primary_collector_sample_count_uses_min_per_node_on_staggered_multinode_runs() {
+        // 4 nodes × 8 staggered timestamps = 32 global distinct timestamps,
+        // but each node only recorded 8 samples (< 11 -> undersampled).
+        let mut staggered_gpu = Vec::new();
+        for node_idx in 0..4_u64 {
+            for tick in 0..8_u64 {
+                let offset = tick * 30 + node_idx;
+                let ts = format!("2026-04-10T10:{:02}:{:02}Z", offset / 60, offset % 60);
+                staggered_gpu.push(
+                    serde_json::from_value::<GpuDeviceSampleRow>(serde_json::json!({
+                        "sampled_at": ts,
+                        "node": format!("gpu-{node_idx:02}"),
+                        "index": "0",
+                        "uuid": format!("GPU-{node_idx}"),
+                        "utilization_gpu": "80",
+                        "power_draw_w": "200.0"
+                    }))
+                    .expect("gpu row"),
+                );
+            }
+        }
+        assert_eq!(primary_collector_sample_count(&staggered_gpu, &[]), 8);
+        assert!(is_undersampled_for_energy(8, 30, Some(240)));
+
+        // Asymmetric per-node counts take the conservative minimum (5 on gpu-01 vs 12 on gpu-00).
+        let mut asymmetric_gpu = Vec::new();
+        for tick in 0..12_u64 {
+            let ts = format!(
+                "2026-04-10T10:{:02}:{:02}Z",
+                (tick * 5) / 60,
+                (tick * 5) % 60
+            );
+            asymmetric_gpu.push(
+                serde_json::from_value::<GpuDeviceSampleRow>(serde_json::json!({
+                    "sampled_at": ts,
+                    "node": "gpu-00",
+                    "index": "0",
+                    "utilization_gpu": "70"
+                }))
+                .expect("gpu-00 row"),
+            );
+            if tick < 5 {
+                asymmetric_gpu.push(
+                    serde_json::from_value::<GpuDeviceSampleRow>(serde_json::json!({
+                        "sampled_at": ts,
+                        "node": "gpu-01",
+                        "index": "0",
+                        "utilization_gpu": "70"
+                    }))
+                    .expect("gpu-01 row"),
+                );
+            }
+        }
+        assert_eq!(primary_collector_sample_count(&asymmetric_gpu, &[]), 5);
+
+        // Legacy rows without non-empty node names fall back to global distinct count.
+        let nameless_gpu: Vec<GpuDeviceSampleRow> = (0..6_u64)
+            .map(|tick| {
+                let ts = format!("2026-04-10T10:00:{:02}Z", tick * 5);
+                serde_json::from_value(serde_json::json!({
+                    "sampled_at": ts,
+                    "node": if tick % 2 == 0 { None } else { Some("   ") },
+                    "index": "0",
+                    "utilization_gpu": "50"
+                }))
+                .expect("nameless gpu row")
+            })
+            .collect();
+        assert_eq!(primary_collector_sample_count(&nameless_gpu, &[]), 6);
+
+        // CPU-only fallback also uses minimum per-node distinct timestamps.
+        let mut staggered_cpu = Vec::new();
+        for node_idx in 0..4_u64 {
+            for tick in 0..8_u64 {
+                let offset = tick * 30 + node_idx;
+                let ts = format!("2026-04-10T10:{:02}:{:02}Z", offset / 60, offset % 60);
+                staggered_cpu.push(
+                    serde_json::from_value::<CpuSampleRow>(serde_json::json!({
+                        "sampled_at": ts,
+                        "node": format!("cpu-{node_idx:02}"),
+                        "cpu_util_pct": 42.0
+                    }))
+                    .expect("cpu row"),
+                );
+            }
+        }
+        assert_eq!(primary_collector_sample_count(&[], &staggered_cpu), 8);
     }
 }

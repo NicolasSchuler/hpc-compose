@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """Seeded randomized-block benchmark campaign runner for hpc-compose (v0.5.0).
 
-Executes randomized complete blocks across five evaluation scenarios:
+Executes randomized complete blocks across evaluation scenarios:
   - perturbation : open-loop vLLM serving overhead across sampling intervals + off + manual loop
   - fidelity     : steady and bursty GPU compute vs. 1 Hz NVML cumulative energy truth
   - blackout     : synchronized host+sampler nvidia-smi blackout during active->idle load transition
   - phase-eval   : coupled vLLM (CUDA-graph vs. eager) + lm-eval across short and long tiers
-  - portability  : Pyxis vs. Apptainer execution of the phase-eval workload
+  - breakeven    : 500-sample GSM8K coupled vLLM (CUDA-graph vs. eager) in alternating blocks
+  - portability  : Pyxis vs. Apptainer execution of the phase-eval workload in alternating blocks
 
 Post-trial processing copies `/hpc-compose/job/results/*` into `truth/<trial>/results/`, computes
 job-window-aligned edge-interpolated NVML truth energy, scores paired 1 Hz `manual.csv` baselines
 with `TZ=UTC` and their true 1 s cadence, exports all jobs in one unified `hpc-compose jobs export`
-call, verifies the bundle and RO-Crate 0.5 metadata, and seals `truth/SHA256SUMS` + top-level
-`campaign_SHA256SUMS`.
+call, verifies the bundle and RO-Crate 1.1 (Process Run Crate 0.5) metadata, and seals
+`truth/SHA256SUMS` + top-level `campaign_SHA256SUMS`.
 """
 
 from __future__ import annotations
@@ -221,13 +222,56 @@ def build_trial_schedule(
                     }
                 )
 
-    if "portability" in scenarios:
-        n_blocks = 1 if pilot else 2
+    if "breakeven" in scenarios:
+        n_blocks = 1 if pilot else 3
+        limit = "40" if pilot else "500"
         for blk in range(1, n_blocks + 1):
-            for backend, spec_name in (
-                ("pyxis", "vllm-phase-eval.yaml"),
-                ("apptainer", "apptainer-overlay.yaml"),
-            ):
+            # Alternate serving mode order across blocks to prevent run-order / thermal confound:
+            # b1: cuda_graph -> enforce_eager; b2: enforce_eager -> cuda_graph; b3: cuda_graph -> enforce_eager.
+            modes = (
+                ("cuda_graph", "enforce_eager")
+                if blk % 2 == 1
+                else ("enforce_eager", "cuda_graph")
+            )
+            for mode in modes:
+                trials.append(
+                    {
+                        "trial_id": f"breakeven-b{blk}-{mode}",
+                        "scenario": "breakeven",
+                        "block": blk,
+                        "arm": f"breakeven_{mode}",
+                        "duration_tier": "breakeven",
+                        "serving_mode": mode,
+                        "eval_samples": int(limit),
+                        "spec_files": [str(SPECS_DIR / "vllm-phase-eval.yaml")],
+                        "metrics_enabled": True,
+                        "interval_s": 5,
+                        "run_nvml_ref": True,
+                        "run_manual_loop": False,
+                        "run_sdiag": False,
+                        "run_rapl": True,
+                        "inject_blackout_s": None,
+                        "env": {
+                            "TASKS": "gsm8k",
+                            "VLLM_SERVING_MODE": mode,
+                            "LM_EVAL_LIMIT": limit,
+                            "LM_EVAL_CONCURRENT": "1",
+                            "WARMUP_MIN_S": "12",
+                        },
+                    }
+                )
+
+    if "portability" in scenarios:
+        n_blocks = 1 if pilot else 3
+        for blk in range(1, n_blocks + 1):
+            # Alternate backend order across blocks to eliminate run-order / cache-warming confound:
+            # b1: pyxis -> apptainer; b2: apptainer -> pyxis; b3: pyxis -> apptainer.
+            order = (
+                (("pyxis", "vllm-phase-eval.yaml"), ("apptainer", "apptainer-overlay.yaml"))
+                if blk % 2 == 1
+                else (("apptainer", "apptainer-overlay.yaml"), ("pyxis", "vllm-phase-eval.yaml"))
+            )
+            for backend, spec_name in order:
                 trials.append(
                     {
                         "trial_id": f"portability-b{blk}-{backend}",
@@ -310,7 +354,7 @@ def _wait_for_slurm_job(
     job_id: str,
     *,
     poll_s: float = 3.0,
-    timeout_s: float = 2400.0,
+    timeout_s: float = 2700.0,
 ) -> tuple[str, int]:
     """Waits until `job_id` reaches a confirmed terminal `sacct` state; cancels on timeout.
 
@@ -431,15 +475,20 @@ def collect_and_score_trial_outputs(
     copied_results: list[str] = []
 
     if job_metadata_dir is not None:
+        payload_dir = job_metadata_dir / "artifacts" / "payload"
         for candidate_dir in (
             job_metadata_dir / "results",
-            job_metadata_dir / "artifacts" / "payload",
+            payload_dir,
         ):
             if candidate_dir.is_dir():
                 for src in sorted(candidate_dir.rglob("*")):
                     if not src.is_file():
                         continue
                     rel = src.relative_to(candidate_dir)
+                    if candidate_dir == payload_dir and rel.parts and rel.parts[0] == "results":
+                        rel = Path(*rel.parts[1:])
+                    if not rel.parts:
+                        continue
                     dst = results_dst / rel
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     if not dst.exists():
@@ -719,12 +768,48 @@ def run_trial_live(
     }
 
 
+_DEFAULT_ALL_SCENARIOS = ("perturbation", "fidelity", "blackout", "phase-eval", "portability")
+_VALID_SCENARIOS = (*_DEFAULT_ALL_SCENARIOS, "breakeven", "all")
+
+
+def _resolve_scenarios(scenario_arg: str | None, scenarios_arg: Sequence[str] | None) -> tuple[str, ...]:
+    """Resolves `--scenario` and/or `--scenarios` into a deduplicated ordered scenario tuple."""
+    raw_tokens: list[str] = []
+    if scenarios_arg:
+        for item in scenarios_arg:
+            for part in item.split(","):
+                tok = part.strip()
+                if tok:
+                    raw_tokens.append(tok)
+    if scenario_arg is not None:
+        raw_tokens.append(scenario_arg)
+    if not raw_tokens:
+        return _DEFAULT_ALL_SCENARIOS
+
+    resolved: list[str] = []
+    for tok in raw_tokens:
+        if tok not in _VALID_SCENARIOS:
+            raise ValueError(f"unknown scenario {tok!r}; expected one of {', '.join(_VALID_SCENARIOS)}")
+        expanded = _DEFAULT_ALL_SCENARIOS if tok == "all" else (tok,)
+        for name in expanded:
+            if name not in resolved:
+                resolved.append(name)
+    return tuple(resolved)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Seeded randomized-block benchmark campaign runner")
     parser.add_argument(
         "--scenario",
-        choices=("perturbation", "fidelity", "blackout", "phase-eval", "portability", "all"),
-        default="all",
+        choices=_VALID_SCENARIOS,
+        default=None,
+        help="Single scenario to run (default: all base scenarios unless --scenarios is given)",
+    )
+    parser.add_argument(
+        "--scenarios",
+        nargs="+",
+        default=None,
+        help="One or more scenario names (space- or comma-separated, e.g. --scenarios breakeven portability)",
     )
     parser.add_argument("--pilot", action="store_true", help="Run 1 rep per arm/cell")
     parser.add_argument("--dry-run", action="store_true", help="Write randomized manifest without Slurm submission")
@@ -741,12 +826,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = _build_parser().parse_args(argv)
-    scenarios = (
-        ("perturbation", "fidelity", "blackout", "phase-eval", "portability")
-        if args.scenario == "all"
-        else (args.scenario,)
-    )
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        scenarios = _resolve_scenarios(args.scenario, args.scenarios)
+    except ValueError as exc:
+        parser.error(str(exc))
     schedule = build_trial_schedule(
         scenarios=scenarios,
         seed=args.seed,

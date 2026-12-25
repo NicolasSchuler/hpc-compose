@@ -30,6 +30,8 @@ globs:
   - "SECURITY.md"
   - "CODE_OF_CONDUCT.md"
   - "dev-cluster/README.md"
+  - "artifact/ARTIFACT_README.md"
+  - "artifact/REDACTION.md"
   - "docs/brand/README.md"
   - "examples/**/*.md"
 ignores:

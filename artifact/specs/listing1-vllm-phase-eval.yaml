@@ -1,0 +1,29 @@
+version: "2"
+name: vllm-phase-eval
+runtime: { backend: pyxis }  # overlay -> apptainer
+slurm:
+  time: "00:30:00"
+  mem: 48G
+  cpus_per_task: 8
+  gpus: 1
+  cache_dir: /var/cache/hpc-compose
+  complete_on: [client]
+  metrics: { enabled: true, interval: 5s, collectors: [gpu, slurm, cpu] }
+  phases:
+    - { name: model_load, enter: vllm:started, exit: vllm:healthy, expect_idle: [gpu] }
+    - { name: warmup, enter: client:started, exit: client:marker, min: 8s }
+    - { name: eval, enter: client:marker, exit: client:exited, min: 10s }
+  extract:
+    - { name: gen_tok_s, service: vllm, unit: tok/s, pattern: 'throughput:\s*(?P<value>[0-9.]+)' }
+services:
+  vllm:
+    image: docker://vllm/vllm-openai:v0.19.1
+    readiness: { type: http, url: http://127.0.0.1:8000/health }
+    wrap: "nsys profile -o /hpc-compose/job/prof --"
+    script: "exec vllm serve Qwen/Qwen2.5-3B-Instruct --port 8000"
+  client:
+    image: docker://python:3.12-slim
+    depends_on: { vllm: { condition: service_healthy } }
+    prepare:
+      commands: ["pip install --no-cache-dir lm-eval[api]==0.4.13"]
+    script: "lm_eval --model local-completions --tasks gsm8k --limit 25"

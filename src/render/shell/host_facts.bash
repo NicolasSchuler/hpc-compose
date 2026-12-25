@@ -50,17 +50,45 @@ write_host_facts() {
   case "$runtime_backend" in
     pyxis)
       if command -v enroot >/dev/null 2>&1; then
-        IFS= read -r runtime_version < <(enroot version 2>/dev/null || true) || true
+        local enroot_out=""
+        if (( has_timeout == 1 )); then
+          enroot_out=$(timeout 10 enroot version 2>/dev/null) || enroot_out=""
+        else
+          enroot_out=$(enroot version 2>/dev/null) || enroot_out=""
+        fi
+        if [[ -n "$enroot_out" ]]; then
+          IFS= read -r runtime_version <<< "$enroot_out" || true
+          trim_whitespace_into runtime_version "$runtime_version"
+          if [[ -n "$runtime_version" && "$runtime_version" != [Ee][Nn][Rr][Oo][Oo][Tt]* ]]; then
+            runtime_version="enroot $runtime_version"
+          fi
+        fi
       fi
       ;;
     apptainer)
       if command -v apptainer >/dev/null 2>&1; then
-        IFS= read -r runtime_version < <(apptainer --version 2>/dev/null || true) || true
+        local apptainer_out=""
+        if (( has_timeout == 1 )); then
+          apptainer_out=$(timeout 10 apptainer --version 2>/dev/null) || apptainer_out=""
+        else
+          apptainer_out=$(apptainer --version 2>/dev/null) || apptainer_out=""
+        fi
+        if [[ -n "$apptainer_out" ]]; then
+          IFS= read -r runtime_version <<< "$apptainer_out" || true
+        fi
       fi
       ;;
     singularity)
       if command -v singularity >/dev/null 2>&1; then
-        IFS= read -r runtime_version < <(singularity --version 2>/dev/null || true) || true
+        local singularity_out=""
+        if (( has_timeout == 1 )); then
+          singularity_out=$(timeout 10 singularity --version 2>/dev/null) || singularity_out=""
+        else
+          singularity_out=$(singularity --version 2>/dev/null) || singularity_out=""
+        fi
+        if [[ -n "$singularity_out" ]]; then
+          IFS= read -r runtime_version <<< "$singularity_out" || true
+        fi
       fi
       ;;
   esac

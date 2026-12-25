@@ -1,0 +1,27 @@
+[
+  {
+    "scenario": "SimGPU 250W-to-25W blackout (analytic)",
+    "tier": "known answer, simgpu",
+    "result": "3/3 outage-excluded; naive diverged >100 J from analytic truth"
+  },
+  {
+    "scenario": "1-of-2-node GPU collector outage",
+    "tier": "known answer, simgpu",
+    "result": "3/3 degraded 1/2-node coverage; unsafe idle alert suppressed"
+  },
+  {
+    "scenario": "Slurm walltime TIMEOUT reconciliation",
+    "tier": "live Slurm dev-cluster",
+    "result": "3/3 reconciled cleanly; zero stale active service states"
+  },
+  {
+    "scenario": "Restart + complete_on + graceful cancel",
+    "tier": "live Slurm dev-cluster",
+    "result": "3/3 server kept warm, clean teardown, partial artifact salvaged"
+  },
+  {
+    "scenario": "Marker+log phases & conservation",
+    "tier": "live Slurm dev-cluster",
+    "result": "3/3 live phase events and --by-phase conserved within tolerance"
+  }
+]

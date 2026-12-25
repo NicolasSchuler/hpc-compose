@@ -1,0 +1,44 @@
+[service vllm ◐ REUSE] base image <cache-dir>/base/ea713ebaf3688dbc-vllm-openai_sha256-c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7.sif
+[service vllm ◐ REUSE] <cache-dir>/base/ea713ebaf3688dbc-vllm-openai_sha256-c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7.sif
+  note service 'vllm': base SIF cache artifact is used directly at runtime
+[service client ◐ REUSE] base image <cache-dir>/base/7f102892f0641325-python_sha256-5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016.sif
+[service client ◐ REUSE] /var/cache/hpc-compose/prepared/f4edabb713ba0318-client.sif
+✓ Job 224 submitted  (2 services)
+  script:  <repo>/scripts/benchmark/specs/hpc-compose.sbatch
+  logs:    <repo>/.hpc-compose/224/logs/
+  cache:   /var/cache/hpc-compose
+  track:   <repo>/scripts/benchmark/specs/.hpc-compose/latest.json
+
+Next:
+  hpc-compose status -f '<repo>/scripts/benchmark/specs/apptainer-overlay.yaml' --job-id 224
+  hpc-compose logs -f '<repo>/scripts/benchmark/specs/apptainer-overlay.yaml' --job-id 224 --follow
+  hpc-compose stats -f '<repo>/scripts/benchmark/specs/apptainer-overlay.yaml' --job-id 224
+  hpc-compose artifacts -f '<repo>/scripts/benchmark/specs/apptainer-overlay.yaml' --job-id 224
+  hpc-compose pull -f '<repo>/scripts/benchmark/specs/apptainer-overlay.yaml' --job-id 224
+  hpc-compose down -f '<repo>/scripts/benchmark/specs/apptainer-overlay.yaml' --job-id 224
+
+preflight → prepare (2 images) → render → submit
+[run] Running preflight checks
+[checked] Running preflight checks (0ms)
+Preflight: ready (10 passed)
+Passed: 10 checks
+Limitations: 2 categories of undetermined comparisons, not counted as passed; use --verbose or --format json for details.
+[run] Preparing runtime artifacts
+    [cached] vllm
+    [cached] client
+[done] Preparing runtime artifacts (0ms)
+[run] Rendering submission script
+[done] Rendering submission script (0ms)
+[run] Recording source provenance
+[done] Recording source provenance (0ms)
+Allocation:
+  partition:  cluster default
+  nodes:      1
+  gpus:       1 total
+  mem:        48G
+  time:       00:30:00
+  backend:    apptainer
+  services:   2 (vllm, client)
+[run] Submitting job to Slurm
+[done] Submitting job to Slurm (50ms)
+Submitted batch job 224

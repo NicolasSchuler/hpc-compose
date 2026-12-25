@@ -1,0 +1,16 @@
+{
+  "mode": "steady",
+  "simulate_only": false,
+  "started_unix": 1797517573.007,
+  "finished_unix": 1797517693.009,
+  "duration_s": 120.001,
+  "intervals": [
+    {
+      "state": "active",
+      "start_unix": 1797517573.007,
+      "end_unix": 1797517693.009,
+      "iters": 138936
+    }
+  ],
+  "blackouts": []
+}

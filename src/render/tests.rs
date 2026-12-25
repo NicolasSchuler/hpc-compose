@@ -5109,6 +5109,148 @@ fn write_host_facts_emits_allowlisted_host_json_without_gpu_uuids() {
 }
 
 #[test]
+fn write_host_facts_labels_pyxis_enroot_version_without_double_prefix() {
+    for (case_id, backend, bin_name, bin_script, expected_backend, expected_version) in [
+        (
+            "78021",
+            RuntimeBackend::Pyxis,
+            "enroot",
+            "#!/usr/bin/env bash\nprintf '%s\\n' '4.2.0'\n",
+            "pyxis",
+            Some("enroot 4.2.0"),
+        ),
+        (
+            "78022",
+            RuntimeBackend::Pyxis,
+            "enroot",
+            "#!/usr/bin/env bash\nprintf '%s\\n' 'enroot 3.5.0'\n",
+            "pyxis",
+            Some("enroot 3.5.0"),
+        ),
+        (
+            "78023",
+            RuntimeBackend::Pyxis,
+            "enroot",
+            "#!/usr/bin/env bash\nprintf '%s\\n' ''\n",
+            "pyxis",
+            None,
+        ),
+        (
+            "78024",
+            RuntimeBackend::Pyxis,
+            "enroot",
+            "#!/usr/bin/env bash\nprintf '%s\\n' 'Enroot 4.2.0'\n",
+            "pyxis",
+            Some("Enroot 4.2.0"),
+        ),
+        (
+            "78025",
+            RuntimeBackend::Pyxis,
+            "enroot",
+            "#!/usr/bin/env bash\nprintf '%s\\n' 'ENROOT 4.2.0'\n",
+            "pyxis",
+            Some("ENROOT 4.2.0"),
+        ),
+        (
+            "78026",
+            RuntimeBackend::Pyxis,
+            "enroot",
+            "#!/usr/bin/env bash\nprintf '%s\\n' '  4.2.0  '\n",
+            "pyxis",
+            Some("enroot 4.2.0"),
+        ),
+        (
+            "78027",
+            RuntimeBackend::Pyxis,
+            "enroot",
+            "#!/usr/bin/env bash\nprintf '%s\\n' '   '\n",
+            "pyxis",
+            None,
+        ),
+        (
+            "78028",
+            RuntimeBackend::Pyxis,
+            "enroot",
+            "#!/usr/bin/env bash\nprintf '%s\\n' 'enroot: fatal error reading config'\nexit 1\n",
+            "pyxis",
+            None,
+        ),
+        (
+            "78029",
+            RuntimeBackend::Apptainer,
+            "apptainer",
+            "#!/usr/bin/env bash\nprintf '%s\\n' 'apptainer version 1.3.4'\n",
+            "apptainer",
+            Some("apptainer version 1.3.4"),
+        ),
+        (
+            "78030",
+            RuntimeBackend::Apptainer,
+            "apptainer",
+            "#!/usr/bin/env bash\nprintf '%s\\n' '1.3.4'\n",
+            "apptainer",
+            Some("1.3.4"),
+        ),
+    ] {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let bin_dir = tmpdir.path().join("bin");
+        fs::create_dir_all(&bin_dir).expect("bin dir");
+        write_executable(&bin_dir.join(bin_name), bin_script);
+        write_executable(&bin_dir.join("srun"), "#!/usr/bin/env bash\nexit 0\n");
+
+        let svc = runtime_service();
+        let plan = RuntimePlan {
+            name: "runtime-host-facts".into(),
+            cache_dir: tmpdir.path().join("cache"),
+            runtime: RuntimeConfig {
+                backend,
+                ..RuntimeConfig::default()
+            },
+            slurm: SlurmConfig::default(),
+            ordered_services: vec![svc],
+        };
+        let script = render_script(&plan).expect("render script");
+        assert_bash_syntax(&script);
+        let script_path = tmpdir.path().join("runtime-host-facts.sbatch");
+        write_executable(&script_path, &script);
+
+        let output = Command::new(bash_executable())
+            .arg(&script_path)
+            .current_dir(tmpdir.path())
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    bin_dir.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
+            .env("SLURM_JOB_ID", case_id)
+            .env("SLURM_JOB_NODELIST", "gpu-node01")
+            .env("SLURM_JOB_NUM_NODES", "1")
+            .output()
+            .expect("run host facts script");
+        assert!(
+            output.status.success(),
+            "host facts script failed for case {case_id}:\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let host_json_path = tmpdir
+            .path()
+            .join(format!(".hpc-compose/{case_id}/host.json"));
+        let raw = fs::read_to_string(&host_json_path).expect("read host.json");
+        let facts: crate::job::HostFacts = serde_json::from_str(&raw).expect("parse HostFacts");
+        assert_eq!(facts.runtime_backend.as_deref(), Some(expected_backend));
+        assert_eq!(
+            facts.runtime_version.as_deref(),
+            expected_version,
+            "unexpected runtime_version for case {case_id}: {raw}"
+        );
+    }
+}
+
+#[test]
 fn metrics_sampler_records_per_interval_coverage_jsonl_and_sticky_degraded_ticks() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let meta = tmpdir.path().join("meta.json");

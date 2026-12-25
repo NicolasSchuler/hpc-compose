@@ -506,6 +506,7 @@ pub(crate) fn stats(
     }
     match resolved_format {
         StatsOutputFormat::Text => {
+            let authoritative_wall_seconds = snapshot.summary.as_ref().and_then(|s| s.wall_seconds);
             let loaded_insight = record_for_insight
                 .as_ref()
                 .filter(|_| snapshot.summary.is_some())
@@ -517,9 +518,9 @@ pub(crate) fn stats(
                     )
                     .ok()
                 });
-            let sampling_adequacy = loaded_insight
-                .as_ref()
-                .map(crate::insight::run_telemetry::LoadedRunTelemetry::sampling_adequacy);
+            let sampling_adequacy = loaded_insight.as_ref().map(|loaded| {
+                loaded.sampling_adequacy_with_wall_seconds(authoritative_wall_seconds)
+            });
             let cpu_only_job = loaded_insight
                 .as_ref()
                 .map(|loaded| loaded.cpu_only_job)
@@ -547,10 +548,30 @@ pub(crate) fn stats(
                 .context("failed to write stats output")?;
         }
         StatsOutputFormat::Json => {
+            let authoritative_wall_seconds = snapshot.summary.as_ref().and_then(|s| s.wall_seconds);
+            let sampling_adequacy = record_for_insight
+                .as_ref()
+                .filter(|_| snapshot.summary.is_some())
+                .and_then(|rec| {
+                    crate::insight::run_telemetry::load_run_telemetry_in_window(
+                        rec,
+                        archive_root.as_deref(),
+                        parsed_window,
+                    )
+                    .ok()
+                })
+                .map(|loaded| {
+                    let adequacy =
+                        loaded.sampling_adequacy_with_wall_seconds(authoritative_wall_seconds);
+                    output::contract::SamplingAdequacyOutput::from(&adequacy)
+                });
             println!(
                 "{}",
-                crate::output::to_pretty_json(&output::contract::StatsOutput::new(snapshot))
-                    .context("failed to serialize stats output")?
+                crate::output::to_pretty_json(
+                    &output::contract::StatsOutput::new(snapshot)
+                        .with_sampling_adequacy(sampling_adequacy)
+                )
+                .context("failed to serialize stats output")?
             );
         }
         StatsOutputFormat::Csv => output::write_stats_snapshot_csv_with_window(

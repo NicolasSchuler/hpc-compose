@@ -1,0 +1,113 @@
+{
+  "mode": "live",
+  "hpc_compose_version": "hpc-compose 0.5.2",
+  "checks": {
+    "persistence_mode": {
+      "pass": true,
+      "raw": [
+        "0, NVIDIA GeForce RTX 4090, 620.85.02, Enabled, 450.00, 210, 405, 41.68, 24564"
+      ],
+      "remediation": null
+    },
+    "rapl_access": {
+      "available": false,
+      "zone": "/sys/class/powercap/intel-rapl:0",
+      "energy_uj": null,
+      "max_energy_range_uj": null,
+      "error": "PermissionError: [Errno 13] Permission denied: '/sys/class/powercap/intel-rapl:0/energy_uj'",
+      "remediation": "Optional: grant read access via udev rule on /sys/class/powercap/intel-rapl:0/energy_uj (runner degrades gracefully if unavailable)"
+    },
+    "acct_gather_energy_gpu": {
+      "plugin_installed": true,
+      "configured_in_slurm": false,
+      "slurm_config_value": "(null)",
+      "available": false,
+      "files": [
+        "slurm-llnl /usr/lib/slurm/acct_gather_energy_gpu.so",
+        "slurm-llnl /usr/lib/slurm/acct_gather_energy_ibmaem.so",
+        "slurm-llnl /usr/lib/slurm/acct_gather_energy_ipmi.so",
+        "slurm-llnl /usr/lib/slurm/acct_gather_energy_pm_counters.so",
+        "slurm-llnl /usr/lib/slurm/acct_gather_energy_rapl.so",
+        "slurm-llnl /usr/lib/slurm/acct_gather_energy_xcc.so"
+      ],
+      "decision": "omit_unconfigured_acct_gather_energy_gpu"
+    },
+    "nvml_1hz_cadence": {
+      "status": "ok",
+      "sources": [
+        "nvml"
+      ],
+      "gpu_count": 1,
+      "sample_count": 15,
+      "window_start_s": 1797508611.245,
+      "window_end_s": 1797508625.245,
+      "span_s": 14.0,
+      "edge_interpolated": false,
+      "clamped": false,
+      "counter_reset": false,
+      "energy_j": 180.47,
+      "energy_wh": 0.0501,
+      "mean_step_s": 1.0,
+      "unique_energy_steps": 14,
+      "max_flat_streak_s": 0.0,
+      "smooth_1hz": true
+    },
+    "sampler_tick_gate": {
+      "samples": 15,
+      "idle_probe_p50_ms": 38.0,
+      "idle_probe_p95_ms": 40.3,
+      "idle_probe_max_ms": 41,
+      "in_job_smoke_p95_dt_s": 5.25,
+      "safe_for_1s_arm": true,
+      "recommended_interval_arms": [
+        "1s",
+        "5s",
+        "30s"
+      ]
+    },
+    "vllm_phase_eval_smoke": {
+      "status": "COMPLETED",
+      "job_id": "123",
+      "final_state": "COMPLETED",
+      "wall_seconds": 84,
+      "coverage_ratio": 0.9642857142857143,
+      "conserved_within_tolerance": true,
+      "phase_names": [
+        "queue",
+        "model_load",
+        "warmup",
+        "eval",
+        "teardown"
+      ],
+      "sub_interval_phases": [
+        "teardown"
+      ],
+      "app_metrics_count": 0,
+      "in_job_gpu_dt_p50_s": 5.0,
+      "in_job_gpu_dt_p95_s": 5.25,
+      "in_job_gpu_dt_max_s": 6.0
+    },
+    "apptainer_portability_smoke": {
+      "status": "COMPLETED",
+      "job_id": "124",
+      "final_state": "COMPLETED",
+      "wall_seconds": 69,
+      "coverage_ratio": 0.9565217391304348,
+      "conserved_within_tolerance": true,
+      "phase_names": [
+        "queue",
+        "model_load",
+        "warmup",
+        "eval",
+        "teardown"
+      ],
+      "sub_interval_phases": [
+        "teardown"
+      ],
+      "app_metrics_count": 0,
+      "in_job_gpu_dt_p50_s": 5.0,
+      "in_job_gpu_dt_p95_s": 5.4,
+      "in_job_gpu_dt_max_s": 6.0
+    }
+  }
+}

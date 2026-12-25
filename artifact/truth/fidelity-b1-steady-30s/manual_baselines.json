@@ -1,0 +1,36 @@
+{
+  "manual_expected_interval_s": 1.0,
+  "window_start_s": 1797516540.0,
+  "window_end_s": 1797516671.0,
+  "manual_naive": {
+    "method": "manual_naive",
+    "observed_nodes": 1,
+    "device_count": 1,
+    "observed_s": 132.02,
+    "uncovered_s": 0.0,
+    "degraded": false,
+    "coverage_proof_sealed": false,
+    "energy_j": 54164.43,
+    "energy_wh": 15.0457,
+    "idle_gpu_s": 12.0,
+    "util_mean_pct": 90.91,
+    "idle_alert_triggered": false
+  },
+  "manual_gap_aware": {
+    "method": "manual_gap_aware",
+    "gap_threshold_s": 2.5,
+    "observed_nodes": 1,
+    "device_count": 1,
+    "observed_s": 132.02,
+    "uncovered_s": 0.0,
+    "gap_count": 0,
+    "degraded": false,
+    "coverage_proof_sealed": false,
+    "energy_j": 54164.43,
+    "energy_wh": 15.0457,
+    "idle_gpu_s": 12.0,
+    "util_mean_pct": 90.91,
+    "idle_alert_triggered": false
+  },
+  "blackout_observed_in_manual_csv": null
+}

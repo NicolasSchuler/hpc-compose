@@ -32,10 +32,15 @@ use crate::job::{
     SubmissionRecord, allocation_totals_evidence, collector_coverage_summaries,
     coverage_event_credited_seconds, format_uptime_pct_floor, history_slot_seconds,
     is_mig_slice_row, load_declared_phases_for_record, load_job_events_bounded,
-    parse_scheduler_timestamp, stats_from_measurement,
+    parse_scheduler_timestamp, primary_collector_sample_count, stats_from_measurement,
 };
 use crate::spec::PhaseIdleResource;
 use crate::time_util::{format_duration_human, parse_rfc3339_utc_unix};
+
+pub(crate) use crate::job::{
+    MAX_COMPARABLE_INTERVAL_TO_WALL_RATIO, MIN_COMPARABLE_SAMPLE_COUNT, is_undersampled_for_energy,
+    undersampled_comparison_reason,
+};
 
 /// Maximum pattern findings retained in a compact telemetry brief (`jobs list --with-status`).
 pub(crate) const STATUS_PATTERN_FINDINGS_MAX: usize = 6;
@@ -547,6 +552,8 @@ pub(crate) struct SamplingAdequacy {
     pub(crate) interval_seconds: u64,
     pub(crate) wall_seconds: Option<u64>,
     pub(crate) interval_to_wall_ratio: Option<f64>,
+    pub(crate) too_few_samples: bool,
+    pub(crate) rapid_burst_aliasing: bool,
     pub(crate) rapid_swing_reversals: usize,
     pub(crate) reversal_rate: f64,
     pub(crate) warning: Option<String>,
@@ -583,6 +590,8 @@ pub(crate) fn assess_sampling_adequacy(
             interval_seconds,
             wall_seconds,
             interval_to_wall_ratio,
+            too_few_samples: true,
+            rapid_burst_aliasing: false,
             rapid_swing_reversals: 0,
             reversal_rate: 0.0,
             warning: Some("No telemetry samples were recorded for this run.".to_string()),
@@ -613,12 +622,11 @@ pub(crate) fn assess_sampling_adequacy(
         0.0
     };
 
-    let too_few_samples = sample_count <= 10;
-    let interval_too_large_for_wall = interval_to_wall_ratio.is_some_and(|ratio| ratio >= 0.15);
+    let too_few_samples = is_undersampled_for_energy(sample_count, interval_seconds, wall_seconds);
     let rapid_burst_aliasing =
         rapid_swing_reversals >= 6 && reversal_rate >= 0.35 && interval_seconds > 1;
 
-    let (tier, warning) = if too_few_samples || interval_too_large_for_wall {
+    let (tier, warning) = if too_few_samples {
         let suggested_interval = if interval_seconds > 5 { "5s" } else { "1s" };
         let wall_phrase = wall_seconds
             .filter(|&w| w > 0)
@@ -648,6 +656,8 @@ pub(crate) fn assess_sampling_adequacy(
         interval_seconds,
         wall_seconds,
         interval_to_wall_ratio,
+        too_few_samples,
+        rapid_burst_aliasing,
         rapid_swing_reversals,
         reversal_rate,
         warning,
@@ -1506,10 +1516,22 @@ impl LoadedRunTelemetry {
     /// Evaluates whether the sampler cadence resolved this run's workload (`ANA-03`).
     #[must_use]
     pub(crate) fn sampling_adequacy(&self) -> SamplingAdequacy {
+        self.sampling_adequacy_with_wall_seconds(None)
+    }
+
+    /// Evaluates sampling adequacy using an authoritative wall-time override
+    /// when supplied (falling back to this loaded snapshot's wall time).
+    #[must_use]
+    pub(crate) fn sampling_adequacy_with_wall_seconds(
+        &self,
+        wall_seconds_override: Option<u64>,
+    ) -> SamplingAdequacy {
+        let wall_seconds = wall_seconds_override
+            .or_else(|| self.snapshot.summary.as_ref().and_then(|s| s.wall_seconds));
         assess_sampling_adequacy(
             &self.telemetry.ticks,
             &self.telemetry.sampling,
-            self.snapshot.summary.as_ref().and_then(|s| s.wall_seconds),
+            wall_seconds,
             Some(self.totals_evidence().0),
         )
     }
@@ -2754,9 +2776,7 @@ fn build_sampling_summary(
     let nominal = interval_seconds.max(1);
     let nominal_f = nominal as f64;
     let mut spacings: Vec<f64> = Vec::new();
-    let mut distinct: BTreeSet<u64> = BTreeSet::new();
     for stamps in per_node.values() {
-        distinct.extend(stamps.iter().copied());
         spacings.extend(
             stamps
                 .iter()
@@ -2776,7 +2796,7 @@ fn build_sampling_summary(
             .map(round2)
             .unwrap_or(0.0),
         max_dt_s: spacings.iter().copied().fold(0.0, f64::max),
-        sample_count: distinct.len(),
+        sample_count: primary_collector_sample_count(gpu_rows, cpu_rows),
         nyquist_period_s: 2.0 * nominal_f,
         telemetry_uptime_pct,
         // When `coverage.jsonl` is present, `coverage_windows` already records
@@ -5151,6 +5171,14 @@ mod tests {
             observed_nodes: 1,
         };
 
+        // Shared undersampling helper boundaries (`MIN_COMPARABLE_SAMPLE_COUNT = 11`,
+        // `MAX_COMPARABLE_INTERVAL_TO_WALL_RATIO = 0.15`).
+        assert!(is_undersampled_for_energy(10, 5, Some(500)));
+        assert!(!is_undersampled_for_energy(11, 5, Some(500)));
+        assert!(is_undersampled_for_energy(20, 15, Some(100)));
+        assert!(!is_undersampled_for_energy(27, 5, Some(135)));
+        assert!(is_undersampled_for_energy(6, 30, Some(132)));
+
         // Short coarse run (5 samples at 5s over 25s -> interval/wall = 20% >= 15%).
         let short_ticks: Vec<AlignedTick> = (0..5).map(|i| mk_tick(i, 5, 80.0)).collect();
         let short = assess_sampling_adequacy(
@@ -5160,22 +5188,38 @@ mod tests {
             Some(AllocationEvidence::Complete),
         );
         assert_eq!(short.tier, SamplingAdequacyTier::Coarse);
+        assert!(short.too_few_samples);
+        assert!(!short.rapid_burst_aliasing);
         assert!(short.warning.is_some());
         assert_eq!(short.totals_quality_label, "complete (no gaps)");
         assert!(!short.totals_quality_label.contains("exact"));
 
-        // Bursty run with rapid alternating utilization swings.
-        let burst_ticks: Vec<AlignedTick> = (0..25)
+        // 30s 6-sample run (e.g., fidelity-*-30s) has too_few_samples = true.
+        let thirty_s_ticks: Vec<AlignedTick> = (0..6).map(|i| mk_tick(i, 30, 50.0)).collect();
+        let thirty_s = assess_sampling_adequacy(
+            &thirty_s_ticks,
+            &mk_sampling(6, 30),
+            Some(132),
+            Some(AllocationEvidence::Complete),
+        );
+        assert_eq!(thirty_s.tier, SamplingAdequacyTier::Coarse);
+        assert!(thirty_s.too_few_samples);
+        assert!(!thirty_s.rapid_burst_aliasing);
+
+        // Bursty 5s 27-sample run has too_few_samples = false, rapid_burst_aliasing = true.
+        let burst_ticks: Vec<AlignedTick> = (0..27)
             .map(|i| mk_tick(i, 5, if i % 2 == 0 { 95.0 } else { 5.0 }))
             .collect();
         let bursty = assess_sampling_adequacy(
             &burst_ticks,
-            &mk_sampling(25, 5),
-            Some(125),
+            &mk_sampling(27, 5),
+            Some(135),
             Some(AllocationEvidence::Complete),
         );
         assert_eq!(bursty.tier, SamplingAdequacyTier::Coarse);
-        assert!(bursty.rapid_swing_reversals >= 3);
+        assert!(!bursty.too_few_samples);
+        assert!(bursty.rapid_burst_aliasing);
+        assert!(bursty.rapid_swing_reversals >= 6);
         assert!(
             bursty
                 .warning
@@ -5194,6 +5238,8 @@ mod tests {
             Some(AllocationEvidence::Complete),
         );
         assert_eq!(good.tier, SamplingAdequacyTier::Good);
+        assert!(!good.too_few_samples);
+        assert!(!good.rapid_burst_aliasing);
         assert_eq!(good.warning, None);
         assert_eq!(good.totals_quality_label, "complete (no gaps)");
 
@@ -5205,6 +5251,8 @@ mod tests {
             Some(AllocationEvidence::LowerBound),
         );
         assert_eq!(empty.tier, SamplingAdequacyTier::Insufficient);
+        assert!(empty.too_few_samples);
+        assert!(!empty.rapid_burst_aliasing);
         assert!(empty.warning.is_some());
         assert_eq!(empty.totals_quality_label, "lower bounds");
 
@@ -5457,5 +5505,85 @@ mod tests {
         assert_eq!(health.tone, RunHealthTone::Healthy);
         assert_eq!(health.glyph, "✓");
         assert!(!health.show_warning_banner);
+    }
+
+    #[test]
+    fn multinode_staggered_timestamps_use_min_per_node_count_and_wall_override_drives_adequacy() {
+        // 4 nodes × 8 staggered timestamps = 32 global distinct timestamps,
+        // but each node only recorded 8 samples (< 11 -> Coarse / too_few_samples).
+        let mut gpu_rows = Vec::new();
+        for node_idx in 0..4_u64 {
+            for tick in 0..8_u64 {
+                gpu_rows.push(gpu_row(
+                    &iso(tick * 30 + node_idx),
+                    &format!("gpu-{node_idx:02}"),
+                    &format!("GPU-{node_idx}"),
+                    "80",
+                ));
+            }
+        }
+        let derived = derive_run_telemetry(&RunTelemetryInput {
+            gpu_rows: &gpu_rows,
+            cpu_rows: &[],
+            coverage_events: &[],
+            t0_unix: T0,
+            t_end_unix: T0 + 213,
+            interval_seconds: 30,
+            sampler_interval_seconds: Some(30),
+            coverage_ratio: Some(1.0),
+            declared_idle_gpu_windows: &[],
+        });
+        assert_eq!(derived.sampling.observed_nodes, 4);
+        assert_eq!(derived.sampling.sample_count, 8);
+        let adequacy = assess_sampling_adequacy(
+            &derived.ticks,
+            &derived.sampling,
+            Some(213),
+            Some(AllocationEvidence::Complete),
+        );
+        assert_eq!(adequacy.tier, SamplingAdequacyTier::Coarse);
+        assert!(adequacy.too_few_samples);
+        assert_eq!(adequacy.sample_count, 8);
+
+        // Live-mode authoritative wall_seconds override: 15 samples every 30s
+        // has sample_count >= 11, so without wall_seconds it would look Good,
+        // whereas overriding wall_seconds to Some(180) (30/180 >= 0.15) flags Coarse.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let job_id = "88401";
+        let mut record = write_run_with_an_outage_and_a_missed_stretch(&root, job_id);
+        record.config_snapshot_yaml =
+            Some("name: live-override\nservices:\n  app:\n    image: app:1\n".into());
+        let job_dir = root.join(".hpc-compose").join(job_id);
+        let metrics_dir = job_dir.join("metrics");
+        let mut live_gpu = String::new();
+        for tick in 0..15_u64 {
+            let total = 20 + tick * 30;
+            let at = format!("2025-12-07T09:{:02}:{:02}Z", 33 + total / 60, total % 60);
+            live_gpu.push_str(&format!(
+                "{{\"sampled_at\":\"{at}\",\"node\":\"gpu-00\",\"index\":\"0\",\"uuid\":\"GPU-0\",\"utilization_gpu\":\"75\",\"memory_used_mib\":\"4096\",\"memory_total_mib\":\"24564\",\"power_draw_w\":\"200.0\",\"power_limit_w\":\"450.0\"}}\n"
+            ));
+        }
+        fs::write(metrics_dir.join("gpu.jsonl"), live_gpu).unwrap();
+        fs::write(metrics_dir.join("coverage.jsonl"), "").unwrap();
+        fs::write(
+            metrics_dir.join("meta.json"),
+            r#"{"interval_seconds":30,"collectors":[{"name":"gpu","enabled":true,"available":true,"coverage":{"scope":"allocation","expected_nodes":1,"observed_nodes":1,"degraded":false}}]}"#,
+        )
+        .unwrap();
+
+        let mut loaded = load_run_telemetry(&record, Some(&root)).unwrap();
+        // Simulate live snapshot where offline state.json lacked wall_seconds.
+        if let Some(summary) = loaded.snapshot.summary.as_mut() {
+            summary.wall_seconds = None;
+        }
+        let without_override = loaded.sampling_adequacy_with_wall_seconds(None);
+        assert_eq!(without_override.tier, SamplingAdequacyTier::Good);
+        assert!(!without_override.too_few_samples);
+
+        let with_override = loaded.sampling_adequacy_with_wall_seconds(Some(180));
+        assert_eq!(with_override.tier, SamplingAdequacyTier::Coarse);
+        assert!(with_override.too_few_samples);
+        assert_eq!(with_override.wall_seconds, Some(180));
     }
 }

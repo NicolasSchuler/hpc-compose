@@ -1,0 +1,19 @@
+{
+  "sources": [
+    "nvml"
+  ],
+  "gpu_count": 1,
+  "sample_count": 221,
+  "window_start_s": 1797521843.0,
+  "window_end_s": 1797522064.0,
+  "span_s": 221.0,
+  "edge_interpolated": true,
+  "clamped": false,
+  "counter_reset": false,
+  "energy_j": 51940.76,
+  "energy_wh": 14.428,
+  "mean_step_s": 1.0,
+  "unique_energy_steps": 220,
+  "max_flat_streak_s": 0.0,
+  "smooth_1hz": true
+}

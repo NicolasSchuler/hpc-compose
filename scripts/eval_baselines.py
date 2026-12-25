@@ -6,8 +6,10 @@ Provides:
    (250 W active / 25 W idle).
 2. Two honest manual baselines over raw `nvidia-smi` CSV or `gpu.jsonl` streams:
    - `analyze_manual_naive`: textbook trapezoid + left-hold idle without coverage awareness.
-   - `analyze_manual_gap_aware`: skips inter-sample gaps exceeding `gap_factor * expected_interval_s`,
-     while honestly disclosing the absence of sealed coverage proof and single-node visibility.
+   - `analyze_manual_gap_aware`: careful gap-aware analyzer that skips inter-sample gaps
+     exceeding `gap_factor * expected_interval_s` and supports the same 95% coverage
+     exclusion rule (`careful_manual_excluded`), while honestly disclosing the absence
+     of sealed coverage proof and single-node visibility.
 3. `nvml-ref`: 1 Hz cumulative NVML energy reference logger (`nvmlDeviceGetTotalEnergyConsumption`)
    with a `--simgpu-claims-dir` fallback for deterministic `dev-cluster` drills.
 4. `compare`: joins analytic truth / NVML reference, manual baselines, and `hpc-compose stats --summary`
@@ -351,6 +353,8 @@ def analyze_manual_gap_aware(
     gap_aware_idle_alert = (
         watchdog_window_s is not None and max_continuous_idle_s >= watchdog_window_s
     )
+    cov_denom = observed_s + uncovered_s
+    coverage_ratio = (observed_s / cov_denom) if cov_denom > 0.0 else 0.0
     return {
         "method": "manual_gap_aware",
         "gap_threshold_s": round(gap_threshold, 2),
@@ -358,6 +362,7 @@ def analyze_manual_gap_aware(
         "device_count": len(by_device),
         "observed_s": round(observed_s, 2),
         "uncovered_s": round(uncovered_s, 2),
+        "coverage_ratio": round(coverage_ratio, 4),
         "gap_count": gap_count,
         "degraded": gap_count > 0 or uncovered_s > 0.0,
         "coverage_proof_sealed": False,
@@ -711,6 +716,35 @@ def extract_report_inclusions(report_html_path: Path | str) -> dict[str, dict[st
     return inclusions
 
 
+def reported_coverage_ratio(reported: dict[str, Any]) -> float | None:
+    """Returns explicit `coverage_ratio`, or derives `observed_s / (observed_s + uncovered_s)`."""
+    cov_ratio = _parse_float(reported.get("coverage_ratio"))
+    if cov_ratio is not None:
+        return cov_ratio
+    rep_observed = _parse_float(reported.get("observed_s"))
+    rep_uncovered = _parse_float(reported.get("uncovered_s"))
+    if rep_observed is not None and rep_uncovered is not None:
+        denom = rep_observed + rep_uncovered
+        return (rep_observed / denom) if denom > 0.0 else 0.0
+    return None
+
+
+def careful_manual_excluded(
+    reported: dict[str, Any],
+    *,
+    uptime_threshold: float = 0.95,
+) -> bool | None:
+    """Evaluates the 95% coverage exclusion rule for a careful gap-aware manual script.
+
+    Returns `True` when `coverage_ratio < uptime_threshold`, `False` when `>= uptime_threshold`,
+    and `None` when coverage cannot be determined from `reported`.
+    """
+    cov_ratio = reported_coverage_ratio(reported)
+    if cov_ratio is None:
+        return None
+    return cov_ratio < uptime_threshold
+
+
 def score_validity_rule(
     *,
     truth_energy_j: float,
@@ -732,15 +766,12 @@ def score_validity_rule(
        `expected_interval_s + sampler_timeout_s + 1.0` (fixed-delay tick + timeout).
     3. `gated_excluded`: observed from the pipeline's actual comparison exclusion gate
        (`excluded_by_pipeline`, parsed from `hpc-compose` `report.html` `run_inclusions`
-       where `DEFAULT_INCLUSION_MIN_COVERAGE = 0.95`), never hardcoded tautologically.
+       where `DEFAULT_INCLUSION_MIN_COVERAGE = 0.95`, or evaluated via the identical 95%
+       coverage rule on a careful manual script), never hardcoded tautologically.
     """
     rep_energy = _parse_float(reported.get("energy_j"))
     rep_uncovered = _parse_float(reported.get("uncovered_s"))
-    rep_observed = _parse_float(reported.get("observed_s"))
-    cov_ratio = _parse_float(reported.get("coverage_ratio"))
-    if cov_ratio is None and rep_observed is not None and rep_uncovered is not None:
-        denom = rep_observed + rep_uncovered
-        cov_ratio = (rep_observed / denom) if denom > 0.0 else 0.0
+    cov_ratio = reported_coverage_ratio(reported)
 
     tol_j = float(energy_tolerance_j) if energy_tolerance_j is not None else float(max_power_w) * float(quantization_s)
     bound_sound = rep_energy is not None and rep_energy <= float(truth_energy_j) + tol_j
@@ -841,7 +872,7 @@ def compare_reports(
                 expected_interval_s=expected_interval_s,
                 energy_tolerance_j=energy_tolerance_j,
                 sampler_timeout_s=sampler_timeout_s,
-                excluded_by_pipeline=False,
+                excluded_by_pipeline=careful_manual_excluded(gap_aware),
             ),
             "hpc_compose": (
                 score_validity_rule(

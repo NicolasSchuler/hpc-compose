@@ -23,7 +23,7 @@ use super::telemetry::{
 };
 use super::telemetry_summary::{
     AllocationEvidence, RunTelemetrySummary, allocation_totals_evidence, format_coverage_ratio,
-    round2, round4,
+    primary_collector_sample_count, round2, round4, undersampled_comparison_reason,
 };
 
 /// Documented tolerance for comparing telemetry uptime across runs (5 pp),
@@ -471,6 +471,8 @@ pub struct JobMatrixRunEvidence {
     pub wall_seconds: Option<u64>,
     /// Sampling interval the sampler was configured with, in seconds.
     pub sampler_interval_seconds: Option<u64>,
+    /// Distinct sample timestamps recorded by the primary collector (GPU, else CPU).
+    pub sample_count: Option<usize>,
     /// Seconds between the last telemetry sample and the end of the job;
     /// zero when the last sample is not older than the end. `None` when the
     /// run has no telemetry summary.
@@ -707,6 +709,45 @@ pub fn build_job_diff_report_with_archive_mode(
     }
 }
 
+fn summary_has_sampling_sensitive_gpu_metric(summary: Option<&RunTelemetrySummary>) -> bool {
+    summary.is_some_and(|s| {
+        s.gpu_energy_wh.is_some()
+            || s.gpu_util_pct.as_ref().and_then(|u| u.mean).is_some()
+            || s.idle_gpu_seconds.is_some()
+    })
+}
+
+fn sampling_comparison_note_for_gpu_runs<'a>(
+    runs: impl IntoIterator<
+        Item = (
+            Option<&'a RunTelemetrySummary>,
+            Option<usize>,
+            Option<u64>,
+            Option<u64>,
+        ),
+    >,
+) -> Option<String> {
+    let gpu_runs: Vec<(Option<usize>, Option<u64>, Option<u64>)> = runs
+        .into_iter()
+        .filter(|(summary, _, _, _)| summary_has_sampling_sensitive_gpu_metric(*summary))
+        .map(|(_, sample_count, interval_seconds, wall_seconds)| {
+            (sample_count, interval_seconds, wall_seconds)
+        })
+        .collect();
+    if gpu_runs.is_empty() {
+        return None;
+    }
+    let distinct_intervals: BTreeSet<u64> = gpu_runs.iter().filter_map(|&(_, dt, _)| dt).collect();
+    if distinct_intervals.len() >= 2 {
+        let listed: Vec<String> = distinct_intervals.iter().map(|s| format!("{s}s")).collect();
+        return Some(format!(
+            "measured with different sampling ({}): energy and idle time are not comparable",
+            listed.join(" vs ")
+        ));
+    }
+    undersampled_comparison_reason(gpu_runs)
+}
+
 fn build_pairwise_metric_changes(
     left: &SubmissionRecord,
     right: &SubmissionRecord,
@@ -717,32 +758,45 @@ fn build_pairwise_metric_changes(
     notes: &mut Vec<String>,
 ) -> Vec<JobDiffMetricChange> {
     let mut out = Vec::new();
-    let (left_cov, left_exp, left_interval) = measured_coverage(left_run);
-    let (right_cov, right_exp, right_interval) = measured_coverage(right_run);
+    let left_cov = measured_coverage(left_run);
+    let right_cov = measured_coverage(right_run);
     let left_gpu_covers = left_cov
+        .collectors
         .iter()
         .find(|c| c.collector == "gpu")
-        .is_none_or(|c| c.coverage.supports_allocation_conclusions(left_exp));
+        .is_none_or(|c| {
+            c.coverage
+                .supports_allocation_conclusions(left_cov.expected_nodes)
+        });
     let right_gpu_covers = right_cov
+        .collectors
         .iter()
         .find(|c| c.collector == "gpu")
-        .is_none_or(|c| c.coverage.supports_allocation_conclusions(right_exp));
+        .is_none_or(|c| {
+            c.coverage
+                .supports_allocation_conclusions(right_cov.expected_nodes)
+        });
     let left_summary = left_run.summary.as_ref();
     let right_summary = right_run.summary.as_ref();
     let (left_energy_ev, left_idle_ev) = allocation_totals_evidence(left_summary, left_gpu_covers);
     let (right_energy_ev, right_idle_ev) =
         allocation_totals_evidence(right_summary, right_gpu_covers);
 
-    let sampling_mismatch_reason = match (left_interval, right_interval) {
-        (Some(a), Some(b)) if a != b => {
-            let msg = format!(
-                "measured with different sampling ({a}s vs {b}s): energy and idle time are not comparable"
-            );
-            notes.push(msg.clone());
-            Some(msg)
-        }
-        _ => None,
-    };
+    let sampling_mismatch_reason = sampling_comparison_note_for_gpu_runs([
+        (
+            left_summary,
+            left_cov.sample_count,
+            left_cov.interval_seconds,
+            left_summary.and_then(|s| s.wall_seconds),
+        ),
+        (
+            right_summary,
+            right_cov.sample_count,
+            right_cov.interval_seconds,
+            right_summary.and_then(|s| s.wall_seconds),
+        ),
+    ])
+    .inspect(|msg| notes.push(msg.clone()));
     let uptime_mismatch_reason = match (
         left_summary.and_then(|s| s.coverage_ratio),
         right_summary.and_then(|s| s.coverage_ratio),
@@ -1100,11 +1154,14 @@ pub(crate) fn build_job_matrix_and_project<T>(
     matrix_config_rows(&configs, &mut rows);
     let gpu_covers_per_run: Vec<bool> = coverage
         .iter()
-        .map(|(collectors, expected, _)| {
-            collectors
+        .map(|cov| {
+            cov.collectors
                 .iter()
                 .find(|c| c.collector == "gpu")
-                .is_none_or(|c| c.coverage.supports_allocation_conclusions(*expected))
+                .is_none_or(|c| {
+                    c.coverage
+                        .supports_allocation_conclusions(cov.expected_nodes)
+                })
         })
         .collect();
     let run_totals_evidence: Vec<(AllocationEvidence, AllocationEvidence)> = summaries
@@ -1462,6 +1519,28 @@ where
     }
 }
 
+fn normalized_runtime_version(facts: &HostFacts) -> Option<String> {
+    let trimmed = facts
+        .runtime_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let is_pyxis = facts
+        .runtime_backend
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|b| b.eq_ignore_ascii_case("pyxis"));
+    if is_pyxis
+        && !trimmed
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("enroot"))
+    {
+        Some(format!("enroot {trimmed}"))
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 fn normalized_host_fields(facts: &HostFacts) -> Vec<(&'static str, Option<String>)> {
     vec![
         (
@@ -1506,7 +1585,7 @@ fn normalized_host_fields(facts: &HostFacts) -> Vec<(&'static str, Option<String
         ("host.kernel", facts.kernel.clone()),
         ("host.slurm_version", facts.slurm_version.clone()),
         ("host.runtime_backend", facts.runtime_backend.clone()),
-        ("host.runtime_version", facts.runtime_version.clone()),
+        ("host.runtime_version", normalized_runtime_version(facts)),
     ]
 }
 
@@ -1656,19 +1735,48 @@ fn matrix_host_rows(
     }
 }
 
-/// Collector coverage of one run, the node count it is judged against, and
-/// the sampling interval of the sampler (`None` without sampler metadata).
-type MatrixCoverage = (Vec<CollectorCoverageSummary>, u32, Option<u64>);
+/// Collector coverage, expected node count, configured sampling interval
+/// (`None` without sampler metadata), and primary sample count (`None` when
+/// no sample series was recorded).
+struct MatrixCoverage {
+    collectors: Vec<CollectorCoverageSummary>,
+    expected_nodes: u32,
+    interval_seconds: Option<u64>,
+    sample_count: Option<usize>,
+}
+
+fn primary_sample_count(run: &MeasuredRun) -> Option<usize> {
+    let count = primary_collector_sample_count(&run.samples.gpu_rows, &run.samples.cpu_rows);
+    if count > 0 {
+        return Some(count);
+    }
+    run.summary
+        .as_ref()
+        .filter(|s| {
+            s.gpu_energy_wh.is_some()
+                || s.gpu_util_pct.is_some()
+                || s.idle_gpu_seconds.is_some()
+                || s.cpu_util_pct.is_some()
+        })
+        .map(|_| 0)
+}
 
 fn measured_coverage(run: &MeasuredRun) -> MatrixCoverage {
+    let sample_count = primary_sample_count(run);
     let Some(meta) = &run.samples.meta else {
-        return (Vec::new(), run.expected_nodes, None);
+        return MatrixCoverage {
+            collectors: Vec::new(),
+            expected_nodes: run.expected_nodes,
+            interval_seconds: None,
+            sample_count,
+        };
     };
-    (
-        collector_coverage_summaries(&meta.collectors, run.expected_nodes),
-        run.expected_nodes,
-        (meta.interval_seconds > 0).then_some(meta.interval_seconds),
-    )
+    MatrixCoverage {
+        collectors: collector_coverage_summaries(&meta.collectors, run.expected_nodes),
+        expected_nodes: run.expected_nodes,
+        interval_seconds: (meta.interval_seconds > 0).then_some(meta.interval_seconds),
+        sample_count,
+    }
 }
 
 /// Appends the `evidence` rows and their notes, and returns the numbers the
@@ -1685,7 +1793,7 @@ fn matrix_evidence_rows(
         .iter()
         .zip(summaries)
         .enumerate()
-        .map(|(idx, ((collectors, expected, interval), summary))| {
+        .map(|(idx, (cov, summary))| {
             let summary = summary.as_ref();
             let (gpu_energy_evidence, idle_gpu_evidence) =
                 match (summary, run_totals_evidence.get(idx)) {
@@ -1695,7 +1803,8 @@ fn matrix_evidence_rows(
             JobMatrixRunEvidence {
                 telemetry_uptime_ratio: summary.and_then(|m| m.coverage_ratio),
                 wall_seconds: summary.and_then(|m| m.wall_seconds),
-                sampler_interval_seconds: *interval,
+                sampler_interval_seconds: cov.interval_seconds,
+                sample_count: cov.sample_count,
                 // An absent tail means "no tail" only when the summary knew the
                 // job end and the last sample; otherwise it stays unknown, which
                 // the comparison's tolerance rules never accept.
@@ -1705,12 +1814,13 @@ fn matrix_evidence_rows(
                 }),
                 parsed_jsonl_lines: summary.map(|m| m.parsed_jsonl_lines as u64),
                 skipped_jsonl_lines: summary.map(|m| m.skipped_jsonl_lines as u64),
-                collectors: collectors
+                collectors: cov
+                    .collectors
                     .iter()
                     .map(|c| JobMatrixCollectorEvidence {
                         collector: c.collector.clone(),
                         scope: c.coverage.scope.as_str().to_string(),
-                        expected_nodes: c.coverage.expected_nodes.max(*expected).max(1),
+                        expected_nodes: c.coverage.expected_nodes.max(cov.expected_nodes).max(1),
                         observed_nodes: c.coverage.observed_nodes,
                         degraded: c.coverage.degraded,
                         degraded_ticks: c.coverage.degraded_ticks,
@@ -1723,7 +1833,7 @@ fn matrix_evidence_rows(
         .collect();
     let coverages: Vec<(Vec<CollectorCoverageSummary>, u32)> = loaded
         .into_iter()
-        .map(|(list, expected, _)| (list, expected))
+        .map(|cov| (cov.collectors, cov.expected_nodes))
         .collect();
     let has_any_summary = summaries.iter().any(Option::is_some);
     let has_any_coverage = coverages.iter().any(|(list, _)| !list.is_empty());
@@ -1891,16 +2001,17 @@ fn matrix_evidence_rows(
             notes.push(UNEQUAL_TELEMETRY_NOTE.to_string());
         }
     }
-    let distinct_intervals: BTreeSet<u64> = evidence
-        .iter()
-        .filter_map(|e| e.sampler_interval_seconds)
-        .collect();
-    if distinct_intervals.len() >= 2 {
-        let listed: Vec<String> = distinct_intervals.iter().map(|s| format!("{s}s")).collect();
-        notes.push(format!(
-            "measured with different sampling ({}): energy and idle time are not comparable",
-            listed.join(" vs ")
-        ));
+    if let Some(msg) = sampling_comparison_note_for_gpu_runs(
+        summaries.iter().zip(evidence.iter()).map(|(summary, ev)| {
+            (
+                summary.as_ref(),
+                ev.sample_count,
+                ev.sampler_interval_seconds,
+                ev.wall_seconds,
+            )
+        }),
+    ) {
+        notes.push(msg);
     }
     evidence
 }
@@ -4680,5 +4791,280 @@ mod tests {
             phase_idle.values,
             vec![Some("5.00".to_string()), Some("≥4.00".to_string()), None]
         );
+    }
+
+    #[test]
+    fn cpu_only_short_runs_do_not_emit_false_gpu_undersampling_notes() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let write_cpu_run = |job_id: &str, interval: u64, wall_s: u64| {
+            let rec = local_diff_record(
+                tmpdir.path(),
+                job_id,
+                "name: cpu-bench\nservices:\n  app:\n    image: python:3.11\n",
+            );
+            let root = super::super::record::runtime_job_root_for_record(&rec);
+            let metrics = root.join("metrics");
+            std::fs::create_dir_all(&metrics).expect("metrics dir");
+            let mut cpu_lines = String::new();
+            let mut cov_lines = String::new();
+            let t0: u64 = 1_765_100_000;
+            for step in (0..=wall_s).step_by(interval as usize) {
+                let at = format!(
+                    "2025-12-07T09:{:02}:{:02}Z",
+                    33 + (20 + step) / 60,
+                    (20 + step) % 60
+                );
+                cpu_lines.push_str(&format!(
+                    "{{\"sampled_at\":\"{at}\",\"node\":\"cpu01\",\"cpu_util_pct\":45.0,\"core_count\":8}}\n"
+                ));
+                cov_lines.push_str(&format!(
+                    "{{\"sampled_at\":\"{at}\",\"ts\":{},\"collector\":\"cpu\",\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}}\n",
+                    t0 + step
+                ));
+            }
+            std::fs::write(metrics.join("cpu.jsonl"), cpu_lines).expect("cpu.jsonl");
+            std::fs::write(metrics.join("coverage.jsonl"), cov_lines).expect("coverage.jsonl");
+            std::fs::write(
+                metrics.join("meta.json"),
+                format!(
+                    "{{\"interval_seconds\":{interval},\"collectors\":[{{\"name\":\"cpu\",\"enabled\":true,\"available\":true,\"coverage\":{{\"scope\":\"allocation\",\"expected_nodes\":1,\"observed_nodes\":1,\"degraded\":false}}}}]}}"
+                ),
+            )
+            .expect("meta.json");
+            std::fs::write(
+                root.join("state.json"),
+                format!(
+                    "{{\"schema_version\":1,\"job_id\":\"{job_id}\",\"job_started_at\":{t0},\"job_finished_at\":{},\"services\":[]}}",
+                    t0 + wall_s
+                ),
+            )
+            .expect("state.json");
+            rec
+        };
+
+        // Short 15s CPU-only runs with 4 samples every 5s (< 11 samples, ratio 5/15 >= 0.15).
+        let left = write_cpu_run("81001", 5, 15);
+        let right = write_cpu_run("81002", 5, 15);
+        let pair = build_job_diff_report_with_archive_mode(
+            &left,
+            &right,
+            &SchedulerOptions::default(),
+            true,
+        );
+        assert!(
+            !pair.notes.iter().any(
+                |n| n.contains("too few telemetry samples") || n.contains("different sampling")
+            ),
+            "CPU-only runs must not emit GPU undersampling notes in pairwise diff: {:?}",
+            pair.notes
+        );
+
+        let matrix = build_job_matrix_report_with_archive_mode(
+            &[left, right],
+            &SchedulerOptions::default(),
+            true,
+        );
+        assert!(
+            !matrix.notes.iter().any(
+                |n| n.contains("too few telemetry samples") || n.contains("different sampling")
+            ),
+            "CPU-only runs must not emit GPU undersampling notes in matrix diff: {:?}",
+            matrix.notes
+        );
+    }
+
+    #[test]
+    fn mixed_interval_precedence_same_interval_single_undersampled_and_multinode_staggered_diff() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let write_gpu_run = |job_id: &str,
+                             interval: u64,
+                             samples_per_node: u64,
+                             nodes: u64,
+                             stagger: bool| {
+            let rec = local_diff_record(
+                tmpdir.path(),
+                job_id,
+                &format!(
+                    "name: gpu-bench\nslurm:\n  nodes: {nodes}\nservices:\n  app:\n    image: app:1\n"
+                ),
+            );
+            let root = super::super::record::runtime_job_root_for_record(&rec);
+            let metrics = root.join("metrics");
+            std::fs::create_dir_all(&metrics).expect("metrics dir");
+            let t0: u64 = 1_765_100_000;
+            let wall_s = samples_per_node.saturating_sub(1) * interval;
+            let mut gpu_lines = String::new();
+            let mut cov_lines = String::new();
+            for tick in 0..samples_per_node {
+                let base_step = tick * interval;
+                let base_at = format!(
+                    "2025-12-07T09:{:02}:{:02}Z",
+                    33 + (20 + base_step) / 60,
+                    (20 + base_step) % 60
+                );
+                cov_lines.push_str(&format!(
+                    "{{\"sampled_at\":\"{base_at}\",\"ts\":{},\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":{nodes},\"observed_nodes\":{nodes},\"degraded\":false}}\n",
+                    t0 + base_step
+                ));
+                for node_idx in 0..nodes {
+                    let step = base_step + if stagger { node_idx } else { 0 };
+                    let at = format!(
+                        "2025-12-07T09:{:02}:{:02}Z",
+                        33 + (20 + step) / 60,
+                        (20 + step) % 60
+                    );
+                    gpu_lines.push_str(&format!(
+                        "{{\"sampled_at\":\"{at}\",\"node\":\"gpu-{node_idx:02}\",\"index\":\"0\",\"uuid\":\"GPU-{node_idx}\",\"utilization_gpu\":\"75\",\"memory_used_mib\":\"4096\",\"memory_total_mib\":\"24564\",\"power_draw_w\":\"220.0\",\"power_limit_w\":\"450.0\"}}\n"
+                    ));
+                }
+            }
+            std::fs::write(metrics.join("gpu.jsonl"), gpu_lines).expect("gpu.jsonl");
+            std::fs::write(metrics.join("coverage.jsonl"), cov_lines).expect("coverage.jsonl");
+            std::fs::write(
+                metrics.join("meta.json"),
+                format!(
+                    "{{\"interval_seconds\":{interval},\"collectors\":[{{\"name\":\"gpu\",\"enabled\":true,\"available\":true,\"coverage\":{{\"scope\":\"allocation\",\"expected_nodes\":{nodes},\"observed_nodes\":{nodes},\"degraded\":false}}}}]}}"
+                ),
+            )
+            .expect("meta.json");
+            std::fs::write(
+                root.join("state.json"),
+                format!(
+                    "{{\"schema_version\":1,\"job_id\":\"{job_id}\",\"job_started_at\":{t0},\"job_finished_at\":{},\"services\":[]}}",
+                    t0 + wall_s
+                ),
+            )
+            .expect("state.json");
+            rec
+        };
+
+        let fine_5s = write_gpu_run("82001", 5, 27, 1, false);
+        let coarse_30s = write_gpu_run("82002", 30, 6, 1, false);
+        let short_5s = write_gpu_run("82003", 5, 6, 1, false);
+        let staggered_4n = write_gpu_run("82004", 30, 8, 4, true);
+        let staggered_4n_b = write_gpu_run("82005", 30, 8, 4, true);
+
+        // 1. Mixed-interval (5s/27 vs 30s/6) emits the different-sampling reason (precedence over undersampling).
+        let mixed = build_job_diff_report_with_archive_mode(
+            &fine_5s,
+            &coarse_30s,
+            &SchedulerOptions::default(),
+            true,
+        );
+        assert!(
+            mixed.notes.iter().any(|n| n == "measured with different sampling (5s vs 30s): energy and idle time are not comparable"),
+            "expected mixed-interval precedence note: {:?}",
+            mixed.notes
+        );
+
+        // 2. 1 adequate (5s/27) vs 1 undersampled (5s/6) at the same interval emits undersampling note.
+        let one_short = build_job_diff_report_with_archive_mode(
+            &fine_5s,
+            &short_5s,
+            &SchedulerOptions::default(),
+            true,
+        );
+        assert!(
+            one_short.notes.iter().any(|n| n == "too few telemetry samples (6 samples, every 5s): energy and idle time are not comparable"),
+            "expected undersampling note for 1 adequate vs 1 short at same interval: {:?}",
+            one_short.notes
+        );
+
+        // 3. Multi-node staggered timestamps: 4 nodes × 8 staggered samples => min_per_node = 8 < 11.
+        let multi = build_job_matrix_report_with_archive_mode(
+            &[staggered_4n, staggered_4n_b],
+            &SchedulerOptions::default(),
+            true,
+        );
+        assert_eq!(multi.evidence[0].sample_count, Some(8));
+        assert_eq!(multi.evidence[1].sample_count, Some(8));
+        assert!(
+            multi.notes.iter().any(|n| n == "too few telemetry samples (8 samples, every 30s): energy and idle time are not comparable"),
+            "expected staggered 4x8 multi-node undersampling note: {:?}",
+            multi.notes
+        );
+    }
+
+    #[test]
+    fn legacy_bare_pyxis_runtime_version_normalizes_to_enroot_without_false_confounder() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let write_host_run = |job_id: &str, backend: &str, version: &str| {
+            let rec = local_diff_record(
+                tmpdir.path(),
+                job_id,
+                "name: runtime-compat\nservices:\n  app:\n    image: app:1\n",
+            );
+            let root = super::super::record::runtime_job_root_for_record(&rec);
+            std::fs::create_dir_all(&root).expect("job root");
+            std::fs::write(
+                root.join("host.json"),
+                format!(
+                    "{{\"schema_version\":1,\"node_count\":1,\"nodelist\":\"gpu01\",\"arch\":\"x86_64\",\"runtime_backend\":\"{backend}\",\"runtime_version\":\"{version}\",\"gpus\":[{{\"vendor\":\"nvidia\",\"name\":\"NVIDIA H100\",\"driver_version\":\"570.124.06\",\"memory_total_mib\":81920}}]}}"
+                ),
+            )
+            .expect("host.json");
+            rec
+        };
+
+        // Pre-fix v0.5.2 bare Pyxis `"4.2.0"` vs post-fix `"enroot 4.2.0"` must match identically.
+        let legacy = write_host_run("83001", "pyxis", "4.2.0");
+        let modern = write_host_run("83002", "pyxis", "enroot 4.2.0");
+        let pair = build_job_diff_report_with_archive_mode(
+            &legacy,
+            &modern,
+            &SchedulerOptions::default(),
+            true,
+        );
+        assert!(
+            !pair
+                .host_changes
+                .iter()
+                .any(|c| c.path == "host.runtime_version"),
+            "legacy bare pyxis runtime_version must normalize to enroot 4.2.0: {:?}",
+            pair.host_changes
+        );
+        let matrix = build_job_matrix_report_with_archive_mode(
+            &[legacy.clone(), modern],
+            &SchedulerOptions::default(),
+            true,
+        );
+        assert!(
+            !matrix.rows.iter().any(|r| r.path == "host.runtime_version"),
+            "matrix must not emit host.runtime_version confounder for 4.2.0 vs enroot 4.2.0: {:?}",
+            matrix.rows
+        );
+
+        // Actual version upgrade (`"4.2.0"` vs `"enroot 4.3.0"`) is still detected cleanly.
+        let upgraded = write_host_run("83003", "pyxis", "enroot 4.3.0");
+        let upgrade_pair = build_job_diff_report_with_archive_mode(
+            &legacy,
+            &upgraded,
+            &SchedulerOptions::default(),
+            true,
+        );
+        let rt_change = upgrade_pair
+            .host_changes
+            .iter()
+            .find(|c| c.path == "host.runtime_version")
+            .expect("version upgrade must still be reported");
+        assert_eq!(rt_change.left.as_deref(), Some("enroot 4.2.0"));
+        assert_eq!(rt_change.right.as_deref(), Some("enroot 4.3.0"));
+
+        // Non-pyxis backend (apptainer) is never prefixed with "enroot ".
+        let apptainer_a = write_host_run("83004", "apptainer", "1.3.4");
+        let apptainer_b = write_host_run("83005", "apptainer", "enroot 1.3.4");
+        let apptainer_pair = build_job_diff_report_with_archive_mode(
+            &apptainer_a,
+            &apptainer_b,
+            &SchedulerOptions::default(),
+            true,
+        );
+        let app_change = apptainer_pair
+            .host_changes
+            .iter()
+            .find(|c| c.path == "host.runtime_version")
+            .expect("apptainer bare version must not gain enroot prefix");
+        assert_eq!(app_change.left.as_deref(), Some("1.3.4"));
+        assert_eq!(app_change.right.as_deref(), Some("enroot 1.3.4"));
     }
 }

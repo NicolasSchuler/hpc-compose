@@ -1,0 +1,6203 @@
+{
+  "schema_version": 2,
+  "mode": "live",
+  "pilot": false,
+  "seed": 2027,
+  "fast_interval": "1s",
+  "scenarios": [
+    "perturbation",
+    "fidelity",
+    "blackout",
+    "phase-eval",
+    "portability"
+  ],
+  "trial_count": 77,
+  "trials": [
+    {
+      "trial_id": "perturbation-b1-manual_loop",
+      "scenario": "perturbation",
+      "block": 1,
+      "arm": "manual_loop",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-metrics-off.yaml"
+      ],
+      "metrics_enabled": false,
+      "interval_s": null,
+      "run_nvml_ref": false,
+      "run_manual_loop": true,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2028"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": null,
+      "gpu_window_end_s": null,
+      "measured_interval_mean_s": null,
+      "measured_interval_p95_s": null,
+      "latency_p50_ms": 534.177,
+      "latency_p99_ms": 585.5,
+      "schedule_lag_p99_ms": 0.412,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 174.04,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 25165.23,
+        "energy_wh": 6.9903,
+        "idle_gpu_s": 90.02,
+        "util_mean_pct": 40.46,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 174.04,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 25165.23,
+        "energy_wh": 6.9903,
+        "idle_gpu_s": 90.02,
+        "util_mean_pct": 40.46,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "148",
+      "truth_subdir": "perturbation-b1-manual_loop",
+      "runner_squeue_polls": 59,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 59,
+        "total_rpc_count_delta": 195,
+        "net_rpc_count_delta": 136,
+        "total_rpc_time_us_delta": 14817,
+        "step_create_delta": 2,
+        "step_info_delta": 2,
+        "job_info_delta": 2,
+        "sampler_step_rpcs_delta": 4,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 91
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 508
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 62,
+            "total_time_us_delta": 1856
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 685
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 108
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 59,
+            "total_time_us_delta": 2368
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 603
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 56
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 60,
+            "total_time_us_delta": 1676
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 32
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 247
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 6587
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b1-30s",
+      "scenario": "perturbation",
+      "block": 1,
+      "arm": "30s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-overhead.yaml",
+        "<repo>/scripts/benchmark/specs/interval-30s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 30,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2028"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": 1797511507.0,
+      "gpu_window_end_s": 1797511676.0,
+      "measured_interval_mean_s": 28.167,
+      "measured_interval_p95_s": 30.0,
+      "latency_p50_ms": 533.416,
+      "latency_p99_ms": 585.873,
+      "schedule_lag_p99_ms": 0.4,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "149",
+      "truth_subdir": "perturbation-b1-30s",
+      "runner_squeue_polls": 60,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 60,
+        "total_rpc_count_delta": 224,
+        "net_rpc_count_delta": 164,
+        "total_rpc_time_us_delta": 10687,
+        "step_create_delta": 2,
+        "step_info_delta": 16,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 18,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 78
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 166
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 77,
+            "total_time_us_delta": 2964
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 880
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 31
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 60,
+            "total_time_us_delta": 2500
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 833
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 16,
+            "total_time_us_delta": 540
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 60,
+            "total_time_us_delta": 1769
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 49
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 167
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 710
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b1-1s",
+      "scenario": "perturbation",
+      "block": 1,
+      "arm": "1s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-overhead.yaml",
+        "<repo>/scripts/benchmark/specs/interval-1s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 1,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2028"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": 1797511694.0,
+      "gpu_window_end_s": 1797511863.0,
+      "measured_interval_mean_s": 1.076,
+      "measured_interval_p95_s": 2.0,
+      "latency_p50_ms": 534.255,
+      "latency_p99_ms": 586.44,
+      "schedule_lag_p99_ms": 0.388,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "150",
+      "truth_subdir": "perturbation-b1-1s",
+      "runner_squeue_polls": 59,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 59,
+        "total_rpc_count_delta": 825,
+        "net_rpc_count_delta": 766,
+        "total_rpc_time_us_delta": 27818,
+        "step_create_delta": 2,
+        "step_info_delta": 318,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 320,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 79
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 148
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 378,
+            "total_time_us_delta": 10588
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 943
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 38
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 59,
+            "total_time_us_delta": 2082
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 505
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 318,
+            "total_time_us_delta": 11096
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 59,
+            "total_time_us_delta": 1567
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 76
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 229
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 467
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b1-5s",
+      "scenario": "perturbation",
+      "block": 1,
+      "arm": "5s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-overhead.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2028"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": 1797511880.0,
+      "gpu_window_end_s": 1797512050.0,
+      "measured_interval_mean_s": 5.0,
+      "measured_interval_p95_s": 5.35,
+      "latency_p50_ms": 533.526,
+      "latency_p99_ms": 588.042,
+      "schedule_lag_p99_ms": 0.417,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "151",
+      "truth_subdir": "perturbation-b1-5s",
+      "runner_squeue_polls": 60,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 60,
+        "total_rpc_count_delta": 336,
+        "net_rpc_count_delta": 276,
+        "total_rpc_time_us_delta": 13546,
+        "step_create_delta": 2,
+        "step_info_delta": 72,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 74,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 86
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 191
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 133,
+            "total_time_us_delta": 4171
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 951
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 44
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 60,
+            "total_time_us_delta": 2215
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 486
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 72,
+            "total_time_us_delta": 2674
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 60,
+            "total_time_us_delta": 1809
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 30
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 221
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 668
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b1-off",
+      "scenario": "perturbation",
+      "block": 1,
+      "arm": "off",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-metrics-off.yaml"
+      ],
+      "metrics_enabled": false,
+      "interval_s": null,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2028"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": null,
+      "gpu_window_end_s": null,
+      "measured_interval_mean_s": null,
+      "measured_interval_p95_s": null,
+      "latency_p50_ms": 533.803,
+      "latency_p99_ms": 584.824,
+      "schedule_lag_p99_ms": 0.385,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "152",
+      "truth_subdir": "perturbation-b1-off",
+      "runner_squeue_polls": 59,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 59,
+        "total_rpc_count_delta": 193,
+        "net_rpc_count_delta": 134,
+        "total_rpc_time_us_delta": 9287,
+        "step_create_delta": 2,
+        "step_info_delta": 2,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 4,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 92
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 225
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 62,
+            "total_time_us_delta": 2014
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 929
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 36
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 59,
+            "total_time_us_delta": 2386
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 858
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 64
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 59,
+            "total_time_us_delta": 1748
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 39
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 219
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 677
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b2-manual_loop",
+      "scenario": "perturbation",
+      "block": 2,
+      "arm": "manual_loop",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-metrics-off.yaml"
+      ],
+      "metrics_enabled": false,
+      "interval_s": null,
+      "run_nvml_ref": false,
+      "run_manual_loop": true,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2029"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": null,
+      "gpu_window_end_s": null,
+      "measured_interval_mean_s": null,
+      "measured_interval_p95_s": null,
+      "latency_p50_ms": 546.095,
+      "latency_p99_ms": 588.178,
+      "schedule_lag_p99_ms": 0.419,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 174.04,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 26138.86,
+        "energy_wh": 7.2608,
+        "idle_gpu_s": 87.02,
+        "util_mean_pct": 42.11,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 174.04,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 26138.86,
+        "energy_wh": 7.2608,
+        "idle_gpu_s": 87.02,
+        "util_mean_pct": 42.11,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "153",
+      "truth_subdir": "perturbation-b2-manual_loop",
+      "runner_squeue_polls": 59,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 59,
+        "total_rpc_count_delta": 193,
+        "net_rpc_count_delta": 134,
+        "total_rpc_time_us_delta": 15375,
+        "step_create_delta": 2,
+        "step_info_delta": 2,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 4,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 90
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 197
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 62,
+            "total_time_us_delta": 2262
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 988
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 42
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 59,
+            "total_time_us_delta": 2438
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 721
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 71
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 59,
+            "total_time_us_delta": 1982
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 33
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 216
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 6335
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b2-off",
+      "scenario": "perturbation",
+      "block": 2,
+      "arm": "off",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-metrics-off.yaml"
+      ],
+      "metrics_enabled": false,
+      "interval_s": null,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2029"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": null,
+      "gpu_window_end_s": null,
+      "measured_interval_mean_s": null,
+      "measured_interval_p95_s": null,
+      "latency_p50_ms": 546.462,
+      "latency_p99_ms": 587.597,
+      "schedule_lag_p99_ms": 0.447,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "154",
+      "truth_subdir": "perturbation-b2-off",
+      "runner_squeue_polls": 59,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 59,
+        "total_rpc_count_delta": 195,
+        "net_rpc_count_delta": 136,
+        "total_rpc_time_us_delta": 8879,
+        "step_create_delta": 2,
+        "step_info_delta": 2,
+        "job_info_delta": 2,
+        "sampler_step_rpcs_delta": 4,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 104
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 185
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 62,
+            "total_time_us_delta": 1903
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 880
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 79
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 59,
+            "total_time_us_delta": 2299
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 495
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 69
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 60,
+            "total_time_us_delta": 1911
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 42
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 227
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 685
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b2-1s",
+      "scenario": "perturbation",
+      "block": 2,
+      "arm": "1s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-overhead.yaml",
+        "<repo>/scripts/benchmark/specs/interval-1s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 1,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2029"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": 1797512620.0,
+      "gpu_window_end_s": 1797512789.0,
+      "measured_interval_mean_s": 1.076,
+      "measured_interval_p95_s": 2.0,
+      "latency_p50_ms": 545.937,
+      "latency_p99_ms": 588.612,
+      "schedule_lag_p99_ms": 0.392,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "155",
+      "truth_subdir": "perturbation-b2-1s",
+      "runner_squeue_polls": 59,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 59,
+        "total_rpc_count_delta": 826,
+        "net_rpc_count_delta": 767,
+        "total_rpc_time_us_delta": 28731,
+        "step_create_delta": 2,
+        "step_info_delta": 318,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 320,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 80
+          },
+          "MESSAGE_NODE_REGISTRATION_STATUS": {
+            "count_delta": 1,
+            "total_time_us_delta": 41
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 561
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 378,
+            "total_time_us_delta": 10662
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 1088
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 24
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 59,
+            "total_time_us_delta": 2089
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 378
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 318,
+            "total_time_us_delta": 11156
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 59,
+            "total_time_us_delta": 1732
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 35
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 198
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 687
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b2-5s",
+      "scenario": "perturbation",
+      "block": 2,
+      "arm": "5s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-overhead.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2029"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": 1797512804.0,
+      "gpu_window_end_s": 1797512973.0,
+      "measured_interval_mean_s": 4.971,
+      "measured_interval_p95_s": 5.35,
+      "latency_p50_ms": 548.572,
+      "latency_p99_ms": 588.151,
+      "schedule_lag_p99_ms": 0.427,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "156",
+      "truth_subdir": "perturbation-b2-5s",
+      "runner_squeue_polls": 59,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 59,
+        "total_rpc_count_delta": 333,
+        "net_rpc_count_delta": 274,
+        "total_rpc_time_us_delta": 13380,
+        "step_create_delta": 2,
+        "step_info_delta": 72,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 74,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 90
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 188
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 132,
+            "total_time_us_delta": 4056
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 928
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 32
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 59,
+            "total_time_us_delta": 2323
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 604
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 72,
+            "total_time_us_delta": 2509
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 59,
+            "total_time_us_delta": 1747
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 45
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 179
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 679
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b2-30s",
+      "scenario": "perturbation",
+      "block": 2,
+      "arm": "30s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-overhead.yaml",
+        "<repo>/scripts/benchmark/specs/interval-30s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 30,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2029"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": 1797512989.0,
+      "gpu_window_end_s": 1797513158.0,
+      "measured_interval_mean_s": 28.167,
+      "measured_interval_p95_s": 30.0,
+      "latency_p50_ms": 549.216,
+      "latency_p99_ms": 588.789,
+      "schedule_lag_p99_ms": 0.404,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "157",
+      "truth_subdir": "perturbation-b2-30s",
+      "runner_squeue_polls": 60,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 60,
+        "total_rpc_count_delta": 226,
+        "net_rpc_count_delta": 166,
+        "total_rpc_time_us_delta": 9941,
+        "step_create_delta": 2,
+        "step_info_delta": 16,
+        "job_info_delta": 2,
+        "sampler_step_rpcs_delta": 18,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 91
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 208
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 77,
+            "total_time_us_delta": 2574
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 748
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 46
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 60,
+            "total_time_us_delta": 2333
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 651
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 16,
+            "total_time_us_delta": 559
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 61,
+            "total_time_us_delta": 1805
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 35
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 220
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 671
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b3-30s",
+      "scenario": "perturbation",
+      "block": 3,
+      "arm": "30s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-overhead.yaml",
+        "<repo>/scripts/benchmark/specs/interval-30s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 30,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2030"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": 1797513176.0,
+      "gpu_window_end_s": 1797513345.0,
+      "measured_interval_mean_s": 28.167,
+      "measured_interval_p95_s": 30.0,
+      "latency_p50_ms": 541.996,
+      "latency_p99_ms": 586.123,
+      "schedule_lag_p99_ms": 0.405,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "158",
+      "truth_subdir": "perturbation-b3-30s",
+      "runner_squeue_polls": 60,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 60,
+        "total_rpc_count_delta": 224,
+        "net_rpc_count_delta": 164,
+        "total_rpc_time_us_delta": 16984,
+        "step_create_delta": 2,
+        "step_info_delta": 16,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 18,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 79
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 220
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 77,
+            "total_time_us_delta": 2638
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 1123
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 46
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 60,
+            "total_time_us_delta": 2544
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 505
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 16,
+            "total_time_us_delta": 579
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 60,
+            "total_time_us_delta": 1843
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 36
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 187
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 7184
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b3-off",
+      "scenario": "perturbation",
+      "block": 3,
+      "arm": "off",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-metrics-off.yaml"
+      ],
+      "metrics_enabled": false,
+      "interval_s": null,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2030"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": null,
+      "gpu_window_end_s": null,
+      "measured_interval_mean_s": null,
+      "measured_interval_p95_s": null,
+      "latency_p50_ms": 543.657,
+      "latency_p99_ms": 587.727,
+      "schedule_lag_p99_ms": 0.443,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "159",
+      "truth_subdir": "perturbation-b3-off",
+      "runner_squeue_polls": 59,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 59,
+        "total_rpc_count_delta": 193,
+        "net_rpc_count_delta": 134,
+        "total_rpc_time_us_delta": 10005,
+        "step_create_delta": 2,
+        "step_info_delta": 2,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 4,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 87
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 201
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 62,
+            "total_time_us_delta": 2519
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 729
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 29
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 59,
+            "total_time_us_delta": 2571
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 977
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 64
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 59,
+            "total_time_us_delta": 1881
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 47
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 243
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 657
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b3-1s",
+      "scenario": "perturbation",
+      "block": 3,
+      "arm": "1s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-overhead.yaml",
+        "<repo>/scripts/benchmark/specs/interval-1s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 1,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2030"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": 1797513548.0,
+      "gpu_window_end_s": 1797513718.0,
+      "measured_interval_mean_s": 1.083,
+      "measured_interval_p95_s": 2.0,
+      "latency_p50_ms": 542.539,
+      "latency_p99_ms": 585.36,
+      "schedule_lag_p99_ms": 0.379,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "160",
+      "truth_subdir": "perturbation-b3-1s",
+      "runner_squeue_polls": 60,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 60,
+        "total_rpc_count_delta": 832,
+        "net_rpc_count_delta": 772,
+        "total_rpc_time_us_delta": 28151,
+        "step_create_delta": 2,
+        "step_info_delta": 320,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 322,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 91
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 158
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 381,
+            "total_time_us_delta": 10829
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 848
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 29
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 60,
+            "total_time_us_delta": 2155
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 637
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 320,
+            "total_time_us_delta": 10961
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 60,
+            "total_time_us_delta": 1671
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 28
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 195
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 549
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b3-manual_loop",
+      "scenario": "perturbation",
+      "block": 3,
+      "arm": "manual_loop",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-metrics-off.yaml"
+      ],
+      "metrics_enabled": false,
+      "interval_s": null,
+      "run_nvml_ref": false,
+      "run_manual_loop": true,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2030"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": null,
+      "gpu_window_end_s": null,
+      "measured_interval_mean_s": null,
+      "measured_interval_p95_s": null,
+      "latency_p50_ms": 542.048,
+      "latency_p99_ms": 584.261,
+      "schedule_lag_p99_ms": 0.408,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 174.04,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 23904.12,
+        "energy_wh": 6.64,
+        "idle_gpu_s": 106.03,
+        "util_mean_pct": 31.29,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 174.04,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 23904.12,
+        "energy_wh": 6.64,
+        "idle_gpu_s": 106.03,
+        "util_mean_pct": 31.29,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "161",
+      "truth_subdir": "perturbation-b3-manual_loop",
+      "runner_squeue_polls": 59,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 59,
+        "total_rpc_count_delta": 193,
+        "net_rpc_count_delta": 134,
+        "total_rpc_time_us_delta": 9646,
+        "step_create_delta": 2,
+        "step_info_delta": 2,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 4,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 91
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 189
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 62,
+            "total_time_us_delta": 2497
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 1099
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 34
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 59,
+            "total_time_us_delta": 2506
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 520
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 55
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 59,
+            "total_time_us_delta": 1798
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 63
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 216
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 578
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b3-5s",
+      "scenario": "perturbation",
+      "block": 3,
+      "arm": "5s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-overhead.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2030"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": 1797513920.0,
+      "gpu_window_end_s": 1797514090.0,
+      "measured_interval_mean_s": 5.0,
+      "measured_interval_p95_s": 5.35,
+      "latency_p50_ms": 543.375,
+      "latency_p99_ms": 584.419,
+      "schedule_lag_p99_ms": 0.383,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "162",
+      "truth_subdir": "perturbation-b3-5s",
+      "runner_squeue_polls": 59,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 59,
+        "total_rpc_count_delta": 333,
+        "net_rpc_count_delta": 274,
+        "total_rpc_time_us_delta": 13289,
+        "step_create_delta": 2,
+        "step_info_delta": 72,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 74,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 92
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 441
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 132,
+            "total_time_us_delta": 3914
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 1020
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 31
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 59,
+            "total_time_us_delta": 2137
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 507
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 72,
+            "total_time_us_delta": 2566
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 59,
+            "total_time_us_delta": 1709
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 41
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 197
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 634
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b4-manual_loop",
+      "scenario": "perturbation",
+      "block": 4,
+      "arm": "manual_loop",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-metrics-off.yaml"
+      ],
+      "metrics_enabled": false,
+      "interval_s": null,
+      "run_nvml_ref": false,
+      "run_manual_loop": true,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2031"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": null,
+      "gpu_window_end_s": null,
+      "measured_interval_mean_s": null,
+      "measured_interval_p95_s": null,
+      "latency_p50_ms": 550.271,
+      "latency_p99_ms": 589.837,
+      "schedule_lag_p99_ms": 0.418,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 174.04,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 25139.3,
+        "energy_wh": 6.9831,
+        "idle_gpu_s": 88.02,
+        "util_mean_pct": 40.12,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 174.04,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 25139.3,
+        "energy_wh": 6.9831,
+        "idle_gpu_s": 88.02,
+        "util_mean_pct": 40.12,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "163",
+      "truth_subdir": "perturbation-b4-manual_loop",
+      "runner_squeue_polls": 59,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 59,
+        "total_rpc_count_delta": 193,
+        "net_rpc_count_delta": 134,
+        "total_rpc_time_us_delta": 17474,
+        "step_create_delta": 2,
+        "step_info_delta": 2,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 4,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 90
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 196
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 62,
+            "total_time_us_delta": 2311
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 1056
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 34
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 59,
+            "total_time_us_delta": 2475
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 693
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 58
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 59,
+            "total_time_us_delta": 1859
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 42
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 215
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 8445
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b4-off",
+      "scenario": "perturbation",
+      "block": 4,
+      "arm": "off",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-metrics-off.yaml"
+      ],
+      "metrics_enabled": false,
+      "interval_s": null,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2031"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": null,
+      "gpu_window_end_s": null,
+      "measured_interval_mean_s": null,
+      "measured_interval_p95_s": null,
+      "latency_p50_ms": 549.064,
+      "latency_p99_ms": 586.749,
+      "schedule_lag_p99_ms": 0.414,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "164",
+      "truth_subdir": "perturbation-b4-off",
+      "runner_squeue_polls": 59,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 59,
+        "total_rpc_count_delta": 193,
+        "net_rpc_count_delta": 134,
+        "total_rpc_time_us_delta": 9801,
+        "step_create_delta": 2,
+        "step_info_delta": 2,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 4,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 85
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 145
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 62,
+            "total_time_us_delta": 2421
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 1075
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 40
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 59,
+            "total_time_us_delta": 2455
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 843
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 52
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 59,
+            "total_time_us_delta": 1866
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 64
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 218
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 537
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b4-5s",
+      "scenario": "perturbation",
+      "block": 4,
+      "arm": "5s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-overhead.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2031"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": 1797514474.0,
+      "gpu_window_end_s": 1797514644.0,
+      "measured_interval_mean_s": 5.0,
+      "measured_interval_p95_s": 5.35,
+      "latency_p50_ms": 547.375,
+      "latency_p99_ms": 587.525,
+      "schedule_lag_p99_ms": 0.41,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "165",
+      "truth_subdir": "perturbation-b4-5s",
+      "runner_squeue_polls": 60,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 60,
+        "total_rpc_count_delta": 338,
+        "net_rpc_count_delta": 278,
+        "total_rpc_time_us_delta": 13157,
+        "step_create_delta": 2,
+        "step_info_delta": 72,
+        "job_info_delta": 2,
+        "sampler_step_rpcs_delta": 74,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 82
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 157
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 133,
+            "total_time_us_delta": 3970
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 914
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 65
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 60,
+            "total_time_us_delta": 2255
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 568
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 72,
+            "total_time_us_delta": 2459
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 61,
+            "total_time_us_delta": 1726
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 45
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 215
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 701
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b4-1s",
+      "scenario": "perturbation",
+      "block": 4,
+      "arm": "1s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-overhead.yaml",
+        "<repo>/scripts/benchmark/specs/interval-1s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 1,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2031"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": 1797514661.0,
+      "gpu_window_end_s": 1797514831.0,
+      "measured_interval_mean_s": 1.083,
+      "measured_interval_p95_s": 2.0,
+      "latency_p50_ms": 546.957,
+      "latency_p99_ms": 586.597,
+      "schedule_lag_p99_ms": 0.426,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "166",
+      "truth_subdir": "perturbation-b4-1s",
+      "runner_squeue_polls": 59,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 59,
+        "total_rpc_count_delta": 830,
+        "net_rpc_count_delta": 771,
+        "total_rpc_time_us_delta": 27108,
+        "step_create_delta": 2,
+        "step_info_delta": 320,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 322,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 77
+          },
+          "MESSAGE_NODE_REGISTRATION_STATUS": {
+            "count_delta": 1,
+            "total_time_us_delta": 57
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 157
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 380,
+            "total_time_us_delta": 10098
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 1031
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 27
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 59,
+            "total_time_us_delta": 2175
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 775
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 320,
+            "total_time_us_delta": 10190
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 59,
+            "total_time_us_delta": 1483
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 51
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 211
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 776
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b4-30s",
+      "scenario": "perturbation",
+      "block": 4,
+      "arm": "30s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-overhead.yaml",
+        "<repo>/scripts/benchmark/specs/interval-30s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 30,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2031"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": 1797514846.0,
+      "gpu_window_end_s": 1797515015.0,
+      "measured_interval_mean_s": 28.167,
+      "measured_interval_p95_s": 30.0,
+      "latency_p50_ms": 547.354,
+      "latency_p99_ms": 587.886,
+      "schedule_lag_p99_ms": 0.392,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "167",
+      "truth_subdir": "perturbation-b4-30s",
+      "runner_squeue_polls": 60,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 60,
+        "total_rpc_count_delta": 224,
+        "net_rpc_count_delta": 164,
+        "total_rpc_time_us_delta": 9888,
+        "step_create_delta": 2,
+        "step_info_delta": 16,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 18,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 77
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 153
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 77,
+            "total_time_us_delta": 2732
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 833
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 37
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 60,
+            "total_time_us_delta": 2325
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 748
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 16,
+            "total_time_us_delta": 473
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 60,
+            "total_time_us_delta": 1678
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 71
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 216
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 545
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b5-5s",
+      "scenario": "perturbation",
+      "block": 5,
+      "arm": "5s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-overhead.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2032"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": 1797515033.0,
+      "gpu_window_end_s": 1797515203.0,
+      "measured_interval_mean_s": 5.0,
+      "measured_interval_p95_s": 5.35,
+      "latency_p50_ms": 551.094,
+      "latency_p99_ms": 591.421,
+      "schedule_lag_p99_ms": 0.431,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "168",
+      "truth_subdir": "perturbation-b5-5s",
+      "runner_squeue_polls": 59,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 59,
+        "total_rpc_count_delta": 333,
+        "net_rpc_count_delta": 274,
+        "total_rpc_time_us_delta": 21719,
+        "step_create_delta": 2,
+        "step_info_delta": 72,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 74,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 92
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 206
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 132,
+            "total_time_us_delta": 4405
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 946
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 38
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 59,
+            "total_time_us_delta": 2304
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 626
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 72,
+            "total_time_us_delta": 2497
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 59,
+            "total_time_us_delta": 1708
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 31
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 245
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 8621
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b5-manual_loop",
+      "scenario": "perturbation",
+      "block": 5,
+      "arm": "manual_loop",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-metrics-off.yaml"
+      ],
+      "metrics_enabled": false,
+      "interval_s": null,
+      "run_nvml_ref": false,
+      "run_manual_loop": true,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2032"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": null,
+      "gpu_window_end_s": null,
+      "measured_interval_mean_s": null,
+      "measured_interval_p95_s": null,
+      "latency_p50_ms": 551.466,
+      "latency_p99_ms": 589.127,
+      "schedule_lag_p99_ms": 0.402,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 174.04,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 24869.83,
+        "energy_wh": 6.9083,
+        "idle_gpu_s": 89.02,
+        "util_mean_pct": 39.12,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 174.04,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 24869.83,
+        "energy_wh": 6.9083,
+        "idle_gpu_s": 89.02,
+        "util_mean_pct": 39.12,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "169",
+      "truth_subdir": "perturbation-b5-manual_loop",
+      "runner_squeue_polls": 59,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 59,
+        "total_rpc_count_delta": 193,
+        "net_rpc_count_delta": 134,
+        "total_rpc_time_us_delta": 10089,
+        "step_create_delta": 2,
+        "step_info_delta": 2,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 4,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 77
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 476
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 62,
+            "total_time_us_delta": 2263
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 1089
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 43
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 59,
+            "total_time_us_delta": 2531
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 693
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 83
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 59,
+            "total_time_us_delta": 1917
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 64
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 225
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 628
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b5-off",
+      "scenario": "perturbation",
+      "block": 5,
+      "arm": "off",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-metrics-off.yaml"
+      ],
+      "metrics_enabled": false,
+      "interval_s": null,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2032"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": null,
+      "gpu_window_end_s": null,
+      "measured_interval_mean_s": null,
+      "measured_interval_p95_s": null,
+      "latency_p50_ms": 551.593,
+      "latency_p99_ms": 590.502,
+      "schedule_lag_p99_ms": 0.408,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "170",
+      "truth_subdir": "perturbation-b5-off",
+      "runner_squeue_polls": 59,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 59,
+        "total_rpc_count_delta": 193,
+        "net_rpc_count_delta": 134,
+        "total_rpc_time_us_delta": 9300,
+        "step_create_delta": 2,
+        "step_info_delta": 2,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 4,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 90
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 169
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 62,
+            "total_time_us_delta": 2270
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 942
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 52
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 59,
+            "total_time_us_delta": 2338
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 661
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 66
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 59,
+            "total_time_us_delta": 1757
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 46
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 223
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 686
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b5-1s",
+      "scenario": "perturbation",
+      "block": 5,
+      "arm": "1s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-overhead.yaml",
+        "<repo>/scripts/benchmark/specs/interval-1s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 1,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2032"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": 1797515587.0,
+      "gpu_window_end_s": 1797515757.0,
+      "measured_interval_mean_s": 1.076,
+      "measured_interval_p95_s": 2.0,
+      "latency_p50_ms": 553.565,
+      "latency_p99_ms": 591.029,
+      "schedule_lag_p99_ms": 0.376,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "171",
+      "truth_subdir": "perturbation-b5-1s",
+      "runner_squeue_polls": 60,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 60,
+        "total_rpc_count_delta": 832,
+        "net_rpc_count_delta": 772,
+        "total_rpc_time_us_delta": 27789,
+        "step_create_delta": 2,
+        "step_info_delta": 320,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 322,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 90
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 189
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 381,
+            "total_time_us_delta": 10730
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 989
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 38
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 60,
+            "total_time_us_delta": 2159
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 641
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 320,
+            "total_time_us_delta": 10524
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 60,
+            "total_time_us_delta": 1571
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 52
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 217
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 589
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "perturbation-b5-30s",
+      "scenario": "perturbation",
+      "block": 5,
+      "arm": "30s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/perturbation-overhead.yaml",
+        "<repo>/scripts/benchmark/specs/interval-30s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 30,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": true,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "WARMUP_S": "20",
+        "MEASURE_S": "90",
+        "RUN_SEED": "2032"
+      },
+      "copied_results": [
+        "latency_summary.json",
+        "requests.jsonl",
+        "results/latency_summary.json",
+        "results/requests.jsonl"
+      ],
+      "gpu_window_start_s": 1797515774.0,
+      "gpu_window_end_s": 1797515943.0,
+      "measured_interval_mean_s": 28.167,
+      "measured_interval_p95_s": 30.0,
+      "latency_p50_ms": 550.99,
+      "latency_p99_ms": 588.659,
+      "schedule_lag_p99_ms": 0.386,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "172",
+      "truth_subdir": "perturbation-b5-30s",
+      "runner_squeue_polls": 59,
+      "sdiag_delta": {
+        "data_since_before": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "data_since_after": "Thu Dec 17 01:00:00 2026 (1797465600)",
+        "counter_reset_detected": false,
+        "negative_delta_rpcs": [],
+        "runner_squeue_polls": 59,
+        "total_rpc_count_delta": 221,
+        "net_rpc_count_delta": 162,
+        "total_rpc_time_us_delta": 10174,
+        "step_create_delta": 2,
+        "step_info_delta": 16,
+        "job_info_delta": 1,
+        "sampler_step_rpcs_delta": 18,
+        "rpcs": {
+          "MESSAGE_EPILOG_COMPLETE": {
+            "count_delta": 1,
+            "total_time_us_delta": 80
+          },
+          "REQUEST_COMPLETE_BATCH_SCRIPT": {
+            "count_delta": 1,
+            "total_time_us_delta": 169
+          },
+          "REQUEST_FED_INFO": {
+            "count_delta": 76,
+            "total_time_us_delta": 2899
+          },
+          "REQUEST_HET_JOB_ALLOC_INFO": {
+            "count_delta": 2,
+            "total_time_us_delta": 783
+          },
+          "REQUEST_JOB_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 22
+          },
+          "REQUEST_JOB_INFO_SINGLE": {
+            "count_delta": 59,
+            "total_time_us_delta": 2298
+          },
+          "REQUEST_JOB_STEP_CREATE": {
+            "count_delta": 2,
+            "total_time_us_delta": 622
+          },
+          "REQUEST_JOB_STEP_INFO": {
+            "count_delta": 16,
+            "total_time_us_delta": 496
+          },
+          "REQUEST_PARTITION_INFO": {
+            "count_delta": 59,
+            "total_time_us_delta": 1803
+          },
+          "REQUEST_STATS_INFO": {
+            "count_delta": 1,
+            "total_time_us_delta": 58
+          },
+          "REQUEST_STEP_COMPLETE": {
+            "count_delta": 2,
+            "total_time_us_delta": 203
+          },
+          "REQUEST_SUBMIT_BATCH_JOB": {
+            "count_delta": 1,
+            "total_time_us_delta": 741
+          }
+        }
+      },
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b1-steady-5s",
+      "scenario": "fidelity",
+      "block": 1,
+      "arm": "steady_5s",
+      "load_mode": "steady",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "steady",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797515960.0,
+      "gpu_window_end_s": 1797516091.0,
+      "measured_interval_mean_s": 5.038,
+      "measured_interval_p95_s": 5.75,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 53685.31,
+      "truth_energy_j": 53685.31,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.02,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54039.68,
+        "energy_wh": 15.011,
+        "idle_gpu_s": 12.0,
+        "util_mean_pct": 90.91,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.02,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54039.68,
+        "energy_wh": 15.011,
+        "idle_gpu_s": 12.0,
+        "util_mean_pct": 90.91,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "173",
+      "truth_subdir": "fidelity-b1-steady-5s",
+      "runner_squeue_polls": 46,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b1-steady-1s",
+      "scenario": "fidelity",
+      "block": 1,
+      "arm": "steady_1s",
+      "load_mode": "steady",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml",
+        "<repo>/scripts/benchmark/specs/interval-1s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 1,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "steady",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797516105.0,
+      "gpu_window_end_s": 1797516236.0,
+      "measured_interval_mean_s": 1.083,
+      "measured_interval_p95_s": 2.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 53652.02,
+      "truth_energy_j": 53652.02,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.02,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54245.57,
+        "energy_wh": 15.0682,
+        "idle_gpu_s": 12.0,
+        "util_mean_pct": 90.91,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.02,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54245.57,
+        "energy_wh": 15.0682,
+        "idle_gpu_s": 12.0,
+        "util_mean_pct": 90.91,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "174",
+      "truth_subdir": "fidelity-b1-steady-1s",
+      "runner_squeue_polls": 46,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b1-bursty-5s",
+      "scenario": "fidelity",
+      "block": 1,
+      "arm": "bursty_5s",
+      "load_mode": "bursty",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "bursty",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797516251.0,
+      "gpu_window_end_s": 1797516381.0,
+      "measured_interval_mean_s": 5.0,
+      "measured_interval_p95_s": 5.75,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 33297.2,
+      "truth_energy_j": 33297.2,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 131.03,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 34168.62,
+        "energy_wh": 9.4913,
+        "idle_gpu_s": 56.02,
+        "util_mean_pct": 50.48,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 131.03,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 34168.62,
+        "energy_wh": 9.4913,
+        "idle_gpu_s": 56.02,
+        "util_mean_pct": 50.48,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "175",
+      "truth_subdir": "fidelity-b1-bursty-5s",
+      "runner_squeue_polls": 46,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b1-bursty-1s",
+      "scenario": "fidelity",
+      "block": 1,
+      "arm": "bursty_1s",
+      "load_mode": "bursty",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml",
+        "<repo>/scripts/benchmark/specs/interval-1s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 1,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "bursty",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797516397.0,
+      "gpu_window_end_s": 1797516527.0,
+      "measured_interval_mean_s": 1.083,
+      "measured_interval_p95_s": 2.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 33373.85,
+      "truth_energy_j": 33373.85,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 131.03,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 32771.6,
+        "energy_wh": 9.1032,
+        "idle_gpu_s": 65.02,
+        "util_mean_pct": 50.38,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 131.03,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 32771.6,
+        "energy_wh": 9.1032,
+        "idle_gpu_s": 65.02,
+        "util_mean_pct": 50.38,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "176",
+      "truth_subdir": "fidelity-b1-bursty-1s",
+      "runner_squeue_polls": 45,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b1-steady-30s",
+      "scenario": "fidelity",
+      "block": 1,
+      "arm": "steady_30s",
+      "load_mode": "steady",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml",
+        "<repo>/scripts/benchmark/specs/interval-30s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 30,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "steady",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797516540.0,
+      "gpu_window_end_s": 1797516671.0,
+      "measured_interval_mean_s": 26.2,
+      "measured_interval_p95_s": 30.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 53656.6,
+      "truth_energy_j": 53656.6,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.02,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54164.43,
+        "energy_wh": 15.0457,
+        "idle_gpu_s": 12.0,
+        "util_mean_pct": 90.91,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.02,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54164.43,
+        "energy_wh": 15.0457,
+        "idle_gpu_s": 12.0,
+        "util_mean_pct": 90.91,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "177",
+      "truth_subdir": "fidelity-b1-steady-30s",
+      "runner_squeue_polls": 46,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b1-bursty-30s",
+      "scenario": "fidelity",
+      "block": 1,
+      "arm": "bursty_30s",
+      "load_mode": "bursty",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml",
+        "<repo>/scripts/benchmark/specs/interval-30s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 30,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "bursty",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797516686.0,
+      "gpu_window_end_s": 1797516817.0,
+      "measured_interval_mean_s": 26.2,
+      "measured_interval_p95_s": 30.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 33552.13,
+      "truth_energy_j": 33552.13,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.03,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 33623.78,
+        "energy_wh": 9.3399,
+        "idle_gpu_s": 60.02,
+        "util_mean_pct": 50.23,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.03,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 33623.78,
+        "energy_wh": 9.3399,
+        "idle_gpu_s": 60.02,
+        "util_mean_pct": 50.23,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "178",
+      "truth_subdir": "fidelity-b1-bursty-30s",
+      "runner_squeue_polls": 46,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b2-bursty-1s",
+      "scenario": "fidelity",
+      "block": 2,
+      "arm": "bursty_1s",
+      "load_mode": "bursty",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml",
+        "<repo>/scripts/benchmark/specs/interval-1s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 1,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "bursty",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797516832.0,
+      "gpu_window_end_s": 1797516963.0,
+      "measured_interval_mean_s": 1.083,
+      "measured_interval_p95_s": 2.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 33381.0,
+      "truth_energy_j": 33381.0,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.03,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 33295.81,
+        "energy_wh": 9.2488,
+        "idle_gpu_s": 61.02,
+        "util_mean_pct": 50.24,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.03,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 33295.81,
+        "energy_wh": 9.2488,
+        "idle_gpu_s": 61.02,
+        "util_mean_pct": 50.24,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "179",
+      "truth_subdir": "fidelity-b2-bursty-1s",
+      "runner_squeue_polls": 46,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b2-bursty-30s",
+      "scenario": "fidelity",
+      "block": 2,
+      "arm": "bursty_30s",
+      "load_mode": "bursty",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml",
+        "<repo>/scripts/benchmark/specs/interval-30s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 30,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "bursty",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797516980.0,
+      "gpu_window_end_s": 1797517110.0,
+      "measured_interval_mean_s": 26.0,
+      "measured_interval_p95_s": 30.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 33447.98,
+      "truth_energy_j": 33447.98,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 131.03,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 33544.41,
+        "energy_wh": 9.3179,
+        "idle_gpu_s": 65.02,
+        "util_mean_pct": 50.38,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 131.03,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 33544.41,
+        "energy_wh": 9.3179,
+        "idle_gpu_s": 65.02,
+        "util_mean_pct": 50.38,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "180",
+      "truth_subdir": "fidelity-b2-bursty-30s",
+      "runner_squeue_polls": 46,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b2-steady-1s",
+      "scenario": "fidelity",
+      "block": 2,
+      "arm": "steady_1s",
+      "load_mode": "steady",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml",
+        "<repo>/scripts/benchmark/specs/interval-1s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 1,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "steady",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797517125.0,
+      "gpu_window_end_s": 1797517256.0,
+      "measured_interval_mean_s": 1.083,
+      "measured_interval_p95_s": 2.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 53628.11,
+      "truth_energy_j": 53628.11,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.02,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54191.57,
+        "energy_wh": 15.0532,
+        "idle_gpu_s": 12.0,
+        "util_mean_pct": 90.91,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.02,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54191.57,
+        "energy_wh": 15.0532,
+        "idle_gpu_s": 12.0,
+        "util_mean_pct": 90.91,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "181",
+      "truth_subdir": "fidelity-b2-steady-1s",
+      "runner_squeue_polls": 46,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b2-bursty-5s",
+      "scenario": "fidelity",
+      "block": 2,
+      "arm": "bursty_5s",
+      "load_mode": "bursty",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "bursty",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797517271.0,
+      "gpu_window_end_s": 1797517402.0,
+      "measured_interval_mean_s": 5.038,
+      "measured_interval_p95_s": 5.75,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 33466.15,
+      "truth_energy_j": 33466.15,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.03,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 34252.79,
+        "energy_wh": 9.5147,
+        "idle_gpu_s": 66.02,
+        "util_mean_pct": 50.0,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.03,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 34252.79,
+        "energy_wh": 9.5147,
+        "idle_gpu_s": 66.02,
+        "util_mean_pct": 50.0,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "182",
+      "truth_subdir": "fidelity-b2-bursty-5s",
+      "runner_squeue_polls": 46,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b2-steady-30s",
+      "scenario": "fidelity",
+      "block": 2,
+      "arm": "steady_30s",
+      "load_mode": "steady",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml",
+        "<repo>/scripts/benchmark/specs/interval-30s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 30,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "steady",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797517417.0,
+      "gpu_window_end_s": 1797517547.0,
+      "measured_interval_mean_s": 26.0,
+      "measured_interval_p95_s": 30.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 53623.36,
+      "truth_energy_j": 53623.36,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 131.02,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54260.09,
+        "energy_wh": 15.0722,
+        "idle_gpu_s": 10.0,
+        "util_mean_pct": 91.91,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 131.02,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54260.09,
+        "energy_wh": 15.0722,
+        "idle_gpu_s": 10.0,
+        "util_mean_pct": 91.91,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "183",
+      "truth_subdir": "fidelity-b2-steady-30s",
+      "runner_squeue_polls": 46,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b2-steady-5s",
+      "scenario": "fidelity",
+      "block": 2,
+      "arm": "steady_5s",
+      "load_mode": "steady",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "steady",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797517563.0,
+      "gpu_window_end_s": 1797517695.0,
+      "measured_interval_mean_s": 5.077,
+      "measured_interval_p95_s": 5.75,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 53657.56,
+      "truth_energy_j": 53657.56,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 133.02,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54271.19,
+        "energy_wh": 15.0753,
+        "idle_gpu_s": 12.0,
+        "util_mean_pct": 90.28,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 133.02,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54271.19,
+        "energy_wh": 15.0753,
+        "idle_gpu_s": 12.0,
+        "util_mean_pct": 90.28,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "184",
+      "truth_subdir": "fidelity-b2-steady-5s",
+      "runner_squeue_polls": 46,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b3-steady-1s",
+      "scenario": "fidelity",
+      "block": 3,
+      "arm": "steady_1s",
+      "load_mode": "steady",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml",
+        "<repo>/scripts/benchmark/specs/interval-1s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 1,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "steady",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797517709.0,
+      "gpu_window_end_s": 1797517841.0,
+      "measured_interval_mean_s": 1.082,
+      "measured_interval_p95_s": 2.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 53705.84,
+      "truth_energy_j": 53705.84,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 133.02,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54328.32,
+        "energy_wh": 15.0912,
+        "idle_gpu_s": 13.0,
+        "util_mean_pct": 90.22,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 133.02,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54328.32,
+        "energy_wh": 15.0912,
+        "idle_gpu_s": 13.0,
+        "util_mean_pct": 90.22,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "185",
+      "truth_subdir": "fidelity-b3-steady-1s",
+      "runner_squeue_polls": 46,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b3-steady-30s",
+      "scenario": "fidelity",
+      "block": 3,
+      "arm": "steady_30s",
+      "load_mode": "steady",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml",
+        "<repo>/scripts/benchmark/specs/interval-30s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 30,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "steady",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797517855.0,
+      "gpu_window_end_s": 1797517986.0,
+      "measured_interval_mean_s": 26.2,
+      "measured_interval_p95_s": 30.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 53753.19,
+      "truth_energy_j": 53753.19,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.02,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54223.72,
+        "energy_wh": 15.0621,
+        "idle_gpu_s": 12.0,
+        "util_mean_pct": 90.91,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.02,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54223.72,
+        "energy_wh": 15.0621,
+        "idle_gpu_s": 12.0,
+        "util_mean_pct": 90.91,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "186",
+      "truth_subdir": "fidelity-b3-steady-30s",
+      "runner_squeue_polls": 46,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b3-bursty-5s",
+      "scenario": "fidelity",
+      "block": 3,
+      "arm": "bursty_5s",
+      "load_mode": "bursty",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "bursty",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797518002.0,
+      "gpu_window_end_s": 1797518133.0,
+      "measured_interval_mean_s": 5.038,
+      "measured_interval_p95_s": 5.75,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 33431.73,
+      "truth_energy_j": 33431.73,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.03,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 33960.24,
+        "energy_wh": 9.4334,
+        "idle_gpu_s": 66.02,
+        "util_mean_pct": 50.0,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.03,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 33960.24,
+        "energy_wh": 9.4334,
+        "idle_gpu_s": 66.02,
+        "util_mean_pct": 50.0,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "187",
+      "truth_subdir": "fidelity-b3-bursty-5s",
+      "runner_squeue_polls": 46,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b3-steady-5s",
+      "scenario": "fidelity",
+      "block": 3,
+      "arm": "steady_5s",
+      "load_mode": "steady",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "steady",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797518147.0,
+      "gpu_window_end_s": 1797518277.0,
+      "measured_interval_mean_s": 5.0,
+      "measured_interval_p95_s": 5.75,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 53621.61,
+      "truth_energy_j": 53621.61,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 131.02,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54193.52,
+        "energy_wh": 15.0538,
+        "idle_gpu_s": 11.0,
+        "util_mean_pct": 91.6,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 131.02,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 54193.52,
+        "energy_wh": 15.0538,
+        "idle_gpu_s": 11.0,
+        "util_mean_pct": 91.6,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "188",
+      "truth_subdir": "fidelity-b3-steady-5s",
+      "runner_squeue_polls": 46,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b3-bursty-30s",
+      "scenario": "fidelity",
+      "block": 3,
+      "arm": "bursty_30s",
+      "load_mode": "bursty",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml",
+        "<repo>/scripts/benchmark/specs/interval-30s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 30,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "bursty",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797518293.0,
+      "gpu_window_end_s": 1797518423.0,
+      "measured_interval_mean_s": 26.0,
+      "measured_interval_p95_s": 30.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 33437.44,
+      "truth_energy_j": 33437.44,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 131.03,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 34020.39,
+        "energy_wh": 9.4501,
+        "idle_gpu_s": 65.02,
+        "util_mean_pct": 50.38,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 131.03,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 34020.39,
+        "energy_wh": 9.4501,
+        "idle_gpu_s": 65.02,
+        "util_mean_pct": 50.38,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "189",
+      "truth_subdir": "fidelity-b3-bursty-30s",
+      "runner_squeue_polls": 46,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "fidelity-b3-bursty-1s",
+      "scenario": "fidelity",
+      "block": 3,
+      "arm": "bursty_1s",
+      "load_mode": "bursty",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/energy-fidelity.yaml",
+        "<repo>/scripts/benchmark/specs/interval-1s-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 1,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "LOAD_MODE": "bursty",
+        "DURATION_S": "120",
+        "ACTIVE_S": "7",
+        "IDLE_S": "6"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797518439.0,
+      "gpu_window_end_s": 1797518570.0,
+      "measured_interval_mean_s": 1.074,
+      "measured_interval_p95_s": 2.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 33411.86,
+      "truth_energy_j": 33411.86,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.03,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 33426.82,
+        "energy_wh": 9.2852,
+        "idle_gpu_s": 66.02,
+        "util_mean_pct": 50.0,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.03,
+        "uncovered_s": 0.0,
+        "gap_count": 0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 33426.82,
+        "energy_wh": 9.2852,
+        "idle_gpu_s": 66.02,
+        "util_mean_pct": 50.0,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "190",
+      "truth_subdir": "fidelity-b3-bursty-1s",
+      "runner_squeue_polls": 46,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "blackout-b1-gap30s",
+      "scenario": "blackout",
+      "block": 1,
+      "arm": "blackout_30s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/blackout-injection.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": 30,
+      "env": {
+        "DURATION_S": "90",
+        "TRANSITION_AT_S": "30",
+        "BLACKOUT_START_S": "25",
+        "BLACKOUT_DURATION_S": "30"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797518585.0,
+      "gpu_window_end_s": 1797518687.0,
+      "measured_interval_mean_s": 7.286,
+      "measured_interval_p95_s": 17.6,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 15253.9,
+      "truth_energy_j": 15253.9,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 102.36,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 18715.07,
+        "energy_wh": 5.1986,
+        "idle_gpu_s": 46.89,
+        "util_mean_pct": 54.19,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 71.32,
+        "uncovered_s": 31.04,
+        "gap_count": 1,
+        "degraded": true,
+        "coverage_proof_sealed": false,
+        "energy_j": 11507.59,
+        "energy_wh": 3.1966,
+        "idle_gpu_s": 46.89,
+        "util_mean_pct": 34.25,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": true,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "191",
+      "truth_subdir": "blackout-b1-gap30s",
+      "runner_squeue_polls": 36,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "blackout-b1-gap120s",
+      "scenario": "blackout",
+      "block": 1,
+      "arm": "blackout_120s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/blackout-injection.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": 120,
+      "env": {
+        "DURATION_S": "240",
+        "TRANSITION_AT_S": "65",
+        "BLACKOUT_START_S": "45",
+        "BLACKOUT_DURATION_S": "120"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797518701.0,
+      "gpu_window_end_s": 1797518953.0,
+      "measured_interval_mean_s": 9.692,
+      "measured_interval_p95_s": 6.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 32364.0,
+      "truth_energy_j": 32364.0,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 253.54,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 48776.19,
+        "energy_wh": 13.5489,
+        "idle_gpu_s": 88.66,
+        "util_mean_pct": 65.03,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 132.42,
+        "uncovered_s": 121.12,
+        "gap_count": 1,
+        "degraded": true,
+        "coverage_proof_sealed": false,
+        "energy_j": 20733.65,
+        "energy_wh": 5.7593,
+        "idle_gpu_s": 88.66,
+        "util_mean_pct": 33.05,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": true,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "192",
+      "truth_subdir": "blackout-b1-gap120s",
+      "runner_squeue_polls": 86,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "blackout-b2-gap120s",
+      "scenario": "blackout",
+      "block": 2,
+      "arm": "blackout_120s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/blackout-injection.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": 120,
+      "env": {
+        "DURATION_S": "240",
+        "TRANSITION_AT_S": "65",
+        "BLACKOUT_START_S": "45",
+        "BLACKOUT_DURATION_S": "120"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797518966.0,
+      "gpu_window_end_s": 1797519216.0,
+      "measured_interval_mean_s": 9.615,
+      "measured_interval_p95_s": 5.75,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 32409.68,
+      "truth_energy_j": 32409.68,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 250.46,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 48849.78,
+        "energy_wh": 13.5694,
+        "idle_gpu_s": 85.58,
+        "util_mean_pct": 65.83,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 129.35,
+        "uncovered_s": 121.11,
+        "gap_count": 1,
+        "degraded": true,
+        "coverage_proof_sealed": false,
+        "energy_j": 20789.48,
+        "energy_wh": 5.7749,
+        "idle_gpu_s": 85.58,
+        "util_mean_pct": 33.84,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": true,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "193",
+      "truth_subdir": "blackout-b2-gap120s",
+      "runner_squeue_polls": 86,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "blackout-b2-gap30s",
+      "scenario": "blackout",
+      "block": 2,
+      "arm": "blackout_30s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/blackout-injection.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": 30,
+      "env": {
+        "DURATION_S": "90",
+        "TRANSITION_AT_S": "30",
+        "BLACKOUT_START_S": "25",
+        "BLACKOUT_DURATION_S": "30"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797519232.0,
+      "gpu_window_end_s": 1797519332.0,
+      "measured_interval_mean_s": 6.667,
+      "measured_interval_p95_s": 13.7,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 15144.25,
+      "truth_energy_j": 15144.25,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 101.34,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 18261.76,
+        "energy_wh": 5.0727,
+        "idle_gpu_s": 46.88,
+        "util_mean_pct": 53.74,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 70.3,
+        "uncovered_s": 31.04,
+        "gap_count": 1,
+        "degraded": true,
+        "coverage_proof_sealed": false,
+        "energy_j": 11058.47,
+        "energy_wh": 3.0718,
+        "idle_gpu_s": 46.88,
+        "util_mean_pct": 33.31,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": true,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "194",
+      "truth_subdir": "blackout-b2-gap30s",
+      "runner_squeue_polls": 36,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "blackout-b3-gap120s",
+      "scenario": "blackout",
+      "block": 3,
+      "arm": "blackout_120s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/blackout-injection.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": 120,
+      "env": {
+        "DURATION_S": "240",
+        "TRANSITION_AT_S": "65",
+        "BLACKOUT_START_S": "45",
+        "BLACKOUT_DURATION_S": "120"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797519347.0,
+      "gpu_window_end_s": 1797519598.0,
+      "measured_interval_mean_s": 9.654,
+      "measured_interval_p95_s": 6.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 32170.48,
+      "truth_energy_j": 32170.48,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 251.51,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 48800.9,
+        "energy_wh": 13.5558,
+        "idle_gpu_s": 86.61,
+        "util_mean_pct": 65.56,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 130.4,
+        "uncovered_s": 121.11,
+        "gap_count": 1,
+        "degraded": true,
+        "coverage_proof_sealed": false,
+        "energy_j": 20772.18,
+        "energy_wh": 5.77,
+        "idle_gpu_s": 86.61,
+        "util_mean_pct": 33.58,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": true,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "195",
+      "truth_subdir": "blackout-b3-gap120s",
+      "runner_squeue_polls": 86,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "blackout-b3-gap30s",
+      "scenario": "blackout",
+      "block": 3,
+      "arm": "blackout_30s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/blackout-injection.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": 30,
+      "env": {
+        "DURATION_S": "90",
+        "TRANSITION_AT_S": "30",
+        "BLACKOUT_START_S": "25",
+        "BLACKOUT_DURATION_S": "30"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797519613.0,
+      "gpu_window_end_s": 1797519714.0,
+      "measured_interval_mean_s": 6.733,
+      "measured_interval_p95_s": 13.7,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 15192.69,
+      "truth_energy_j": 15192.69,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 102.39,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 18342.77,
+        "energy_wh": 5.0952,
+        "idle_gpu_s": 47.92,
+        "util_mean_pct": 53.19,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 71.34,
+        "uncovered_s": 31.05,
+        "gap_count": 1,
+        "degraded": true,
+        "coverage_proof_sealed": false,
+        "energy_j": 11144.6,
+        "energy_wh": 3.0957,
+        "idle_gpu_s": 47.92,
+        "util_mean_pct": 32.82,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": true,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "196",
+      "truth_subdir": "blackout-b3-gap30s",
+      "runner_squeue_polls": 36,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "blackout-b4-gap120s",
+      "scenario": "blackout",
+      "block": 4,
+      "arm": "blackout_120s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/blackout-injection.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": 120,
+      "env": {
+        "DURATION_S": "240",
+        "TRANSITION_AT_S": "65",
+        "BLACKOUT_START_S": "45",
+        "BLACKOUT_DURATION_S": "120"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797519728.0,
+      "gpu_window_end_s": 1797519978.0,
+      "measured_interval_mean_s": 9.615,
+      "measured_interval_p95_s": 6.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 32302.15,
+      "truth_energy_j": 32302.15,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 250.48,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 48674.53,
+        "energy_wh": 13.5207,
+        "idle_gpu_s": 85.59,
+        "util_mean_pct": 65.83,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 129.37,
+        "uncovered_s": 121.12,
+        "gap_count": 1,
+        "degraded": true,
+        "coverage_proof_sealed": false,
+        "energy_j": 20671.3,
+        "energy_wh": 5.742,
+        "idle_gpu_s": 85.59,
+        "util_mean_pct": 33.84,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": true,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "197",
+      "truth_subdir": "blackout-b4-gap120s",
+      "runner_squeue_polls": 86,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "blackout-b4-gap30s",
+      "scenario": "blackout",
+      "block": 4,
+      "arm": "blackout_30s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/blackout-injection.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": 30,
+      "env": {
+        "DURATION_S": "90",
+        "TRANSITION_AT_S": "30",
+        "BLACKOUT_START_S": "25",
+        "BLACKOUT_DURATION_S": "30"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797519994.0,
+      "gpu_window_end_s": 1797520095.0,
+      "measured_interval_mean_s": 6.733,
+      "measured_interval_p95_s": 13.7,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 15198.67,
+      "truth_energy_j": 15198.67,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 102.4,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 18358.25,
+        "energy_wh": 5.0995,
+        "idle_gpu_s": 47.93,
+        "util_mean_pct": 53.19,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 71.36,
+        "uncovered_s": 31.04,
+        "gap_count": 1,
+        "degraded": true,
+        "coverage_proof_sealed": false,
+        "energy_j": 11156.2,
+        "energy_wh": 3.0989,
+        "idle_gpu_s": 47.93,
+        "util_mean_pct": 32.83,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": true,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "198",
+      "truth_subdir": "blackout-b4-gap30s",
+      "runner_squeue_polls": 36,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "blackout-b5-gap30s",
+      "scenario": "blackout",
+      "block": 5,
+      "arm": "blackout_30s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/blackout-injection.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": 30,
+      "env": {
+        "DURATION_S": "90",
+        "TRANSITION_AT_S": "30",
+        "BLACKOUT_START_S": "25",
+        "BLACKOUT_DURATION_S": "30"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797520109.0,
+      "gpu_window_end_s": 1797520209.0,
+      "measured_interval_mean_s": 6.667,
+      "measured_interval_p95_s": 14.1,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 15031.26,
+      "truth_energy_j": 15031.26,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 100.32,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 18236.6,
+        "energy_wh": 5.0657,
+        "idle_gpu_s": 45.86,
+        "util_mean_pct": 54.29,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 69.27,
+        "uncovered_s": 31.04,
+        "gap_count": 1,
+        "degraded": true,
+        "coverage_proof_sealed": false,
+        "energy_j": 11044.63,
+        "energy_wh": 3.068,
+        "idle_gpu_s": 45.86,
+        "util_mean_pct": 33.8,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": true,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "199",
+      "truth_subdir": "blackout-b5-gap30s",
+      "runner_squeue_polls": 36,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "blackout-b5-gap120s",
+      "scenario": "blackout",
+      "block": 5,
+      "arm": "blackout_120s",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/blackout-injection.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": true,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": 120,
+      "env": {
+        "DURATION_S": "240",
+        "TRANSITION_AT_S": "65",
+        "BLACKOUT_START_S": "45",
+        "BLACKOUT_DURATION_S": "120"
+      },
+      "copied_results": [
+        "results/schedule.json",
+        "schedule.json"
+      ],
+      "gpu_window_start_s": 1797520225.0,
+      "gpu_window_end_s": 1797520476.0,
+      "measured_interval_mean_s": 9.654,
+      "measured_interval_p95_s": 6.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 32228.6,
+      "truth_energy_j": 32228.6,
+      "manual_expected_interval_s": 1.0,
+      "manual_naive": {
+        "method": "manual_naive",
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 252.53,
+        "uncovered_s": 0.0,
+        "degraded": false,
+        "coverage_proof_sealed": false,
+        "energy_j": 48840.38,
+        "energy_wh": 13.5668,
+        "idle_gpu_s": 87.64,
+        "util_mean_pct": 65.3,
+        "idle_alert_triggered": false
+      },
+      "manual_gap_aware": {
+        "method": "manual_gap_aware",
+        "gap_threshold_s": 2.5,
+        "observed_nodes": 1,
+        "device_count": 1,
+        "observed_s": 131.42,
+        "uncovered_s": 121.11,
+        "gap_count": 1,
+        "degraded": true,
+        "coverage_proof_sealed": false,
+        "energy_j": 20779.1,
+        "energy_wh": 5.772,
+        "idle_gpu_s": 87.64,
+        "util_mean_pct": 33.31,
+        "idle_alert_triggered": false
+      },
+      "blackout_observed_in_manual_csv": true,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "200",
+      "truth_subdir": "blackout-b5-gap120s",
+      "runner_squeue_polls": 86,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "phase-eval-b1-long-cuda_graph",
+      "scenario": "phase-eval",
+      "block": 1,
+      "arm": "long_cuda_graph",
+      "duration_tier": "long",
+      "serving_mode": "cuda_graph",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "cuda_graph",
+        "LM_EVAL_LIMIT": "80",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-18-28.488968.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-18-28.488968.json"
+      ],
+      "gpu_window_start_s": 1797520490.0,
+      "gpu_window_end_s": 1797520709.0,
+      "measured_interval_mean_s": 4.977,
+      "measured_interval_p95_s": 5.85,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 51799.55,
+      "truth_energy_j": 51799.55,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "201",
+      "truth_subdir": "phase-eval-b1-long-cuda_graph",
+      "runner_squeue_polls": 76,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b1-short-cuda_graph",
+      "scenario": "phase-eval",
+      "block": 1,
+      "arm": "short_cuda_graph",
+      "duration_tier": "short",
+      "serving_mode": "cuda_graph",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "cuda_graph",
+        "LM_EVAL_LIMIT": "25",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-20-49.695391.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-20-49.695391.json"
+      ],
+      "gpu_window_start_s": 1797520726.0,
+      "gpu_window_end_s": 1797520850.0,
+      "measured_interval_mean_s": 4.96,
+      "measured_interval_p95_s": 5.8,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 22438.06,
+      "truth_energy_j": 22438.06,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "202",
+      "truth_subdir": "phase-eval-b1-short-cuda_graph",
+      "runner_squeue_polls": 44,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b1-short-enforce_eager",
+      "scenario": "phase-eval",
+      "block": 1,
+      "arm": "short_enforce_eager",
+      "duration_tier": "short",
+      "serving_mode": "enforce_eager",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "enforce_eager",
+        "LM_EVAL_LIMIT": "25",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-22-30.046724.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-22-30.046724.json"
+      ],
+      "gpu_window_start_s": 1797520865.0,
+      "gpu_window_end_s": 1797520951.0,
+      "measured_interval_mean_s": 5.059,
+      "measured_interval_p95_s": 5.2,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 18295.73,
+      "truth_energy_j": 18295.73,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "203",
+      "truth_subdir": "phase-eval-b1-short-enforce_eager",
+      "runner_squeue_polls": 32,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b1-long-enforce_eager",
+      "scenario": "phase-eval",
+      "block": 1,
+      "arm": "long_enforce_eager",
+      "duration_tier": "long",
+      "serving_mode": "enforce_eager",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "enforce_eager",
+        "LM_EVAL_LIMIT": "80",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-25-52.785193.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-25-52.785193.json"
+      ],
+      "gpu_window_start_s": 1797520968.0,
+      "gpu_window_end_s": 1797521153.0,
+      "measured_interval_mean_s": 5.0,
+      "measured_interval_p95_s": 6.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 48110.94,
+      "truth_energy_j": 48110.94,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "204",
+      "truth_subdir": "phase-eval-b1-long-enforce_eager",
+      "runner_squeue_polls": 64,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b2-short-cuda_graph",
+      "scenario": "phase-eval",
+      "block": 2,
+      "arm": "short_cuda_graph",
+      "duration_tier": "short",
+      "serving_mode": "cuda_graph",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "cuda_graph",
+        "LM_EVAL_LIMIT": "25",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-28-10.587370.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-28-10.587370.json"
+      ],
+      "gpu_window_start_s": 1797521168.0,
+      "gpu_window_end_s": 1797521291.0,
+      "measured_interval_mean_s": 4.92,
+      "measured_interval_p95_s": 5.8,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 22474.35,
+      "truth_energy_j": 22474.35,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "205",
+      "truth_subdir": "phase-eval-b2-short-cuda_graph",
+      "runner_squeue_polls": 44,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b2-long-enforce_eager",
+      "scenario": "phase-eval",
+      "block": 2,
+      "arm": "long_enforce_eager",
+      "duration_tier": "long",
+      "serving_mode": "enforce_eager",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "enforce_eager",
+        "LM_EVAL_LIMIT": "80",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-31-31.348692.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-31-31.348692.json"
+      ],
+      "gpu_window_start_s": 1797521307.0,
+      "gpu_window_end_s": 1797521492.0,
+      "measured_interval_mean_s": 5.0,
+      "measured_interval_p95_s": 6.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 48227.16,
+      "truth_energy_j": 48227.16,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "206",
+      "truth_subdir": "phase-eval-b2-long-enforce_eager",
+      "runner_squeue_polls": 64,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b2-short-enforce_eager",
+      "scenario": "phase-eval",
+      "block": 2,
+      "arm": "short_enforce_eager",
+      "duration_tier": "short",
+      "serving_mode": "enforce_eager",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "enforce_eager",
+        "LM_EVAL_LIMIT": "25",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-33-11.930822.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-33-11.930822.json"
+      ],
+      "gpu_window_start_s": 1797521507.0,
+      "gpu_window_end_s": 1797521592.0,
+      "measured_interval_mean_s": 5.0,
+      "measured_interval_p95_s": 5.2,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 18296.64,
+      "truth_energy_j": 18296.64,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "207",
+      "truth_subdir": "phase-eval-b2-short-enforce_eager",
+      "runner_squeue_polls": 31,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b2-long-cuda_graph",
+      "scenario": "phase-eval",
+      "block": 2,
+      "arm": "long_cuda_graph",
+      "duration_tier": "long",
+      "serving_mode": "cuda_graph",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "cuda_graph",
+        "LM_EVAL_LIMIT": "80",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-37-05.360007.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-37-05.360007.json"
+      ],
+      "gpu_window_start_s": 1797521607.0,
+      "gpu_window_end_s": 1797521826.0,
+      "measured_interval_mean_s": 4.977,
+      "measured_interval_p95_s": 5.85,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 51621.54,
+      "truth_energy_j": 51621.54,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "208",
+      "truth_subdir": "phase-eval-b2-long-cuda_graph",
+      "runner_squeue_polls": 76,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b3-long-cuda_graph",
+      "scenario": "phase-eval",
+      "block": 3,
+      "arm": "long_cuda_graph",
+      "duration_tier": "long",
+      "serving_mode": "cuda_graph",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "cuda_graph",
+        "LM_EVAL_LIMIT": "80",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-41-03.068358.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-41-03.068358.json"
+      ],
+      "gpu_window_start_s": 1797521843.0,
+      "gpu_window_end_s": 1797522064.0,
+      "measured_interval_mean_s": 5.023,
+      "measured_interval_p95_s": 5.85,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 51940.76,
+      "truth_energy_j": 51940.76,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "209",
+      "truth_subdir": "phase-eval-b3-long-cuda_graph",
+      "runner_squeue_polls": 77,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b3-short-enforce_eager",
+      "scenario": "phase-eval",
+      "block": 3,
+      "arm": "short_enforce_eager",
+      "duration_tier": "short",
+      "serving_mode": "enforce_eager",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "enforce_eager",
+        "LM_EVAL_LIMIT": "25",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-42-46.983147.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-42-46.983147.json"
+      ],
+      "gpu_window_start_s": 1797522082.0,
+      "gpu_window_end_s": 1797522168.0,
+      "measured_interval_mean_s": 5.059,
+      "measured_interval_p95_s": 5.2,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 18390.39,
+      "truth_energy_j": 18390.39,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "210",
+      "truth_subdir": "phase-eval-b3-short-enforce_eager",
+      "runner_squeue_polls": 32,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b3-long-enforce_eager",
+      "scenario": "phase-eval",
+      "block": 3,
+      "arm": "long_enforce_eager",
+      "duration_tier": "long",
+      "serving_mode": "enforce_eager",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "enforce_eager",
+        "LM_EVAL_LIMIT": "80",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-46-09.682141.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-46-09.682141.json"
+      ],
+      "gpu_window_start_s": 1797522184.0,
+      "gpu_window_end_s": 1797522370.0,
+      "measured_interval_mean_s": 5.027,
+      "measured_interval_p95_s": 6.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 48311.02,
+      "truth_energy_j": 48311.02,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "211",
+      "truth_subdir": "phase-eval-b3-long-enforce_eager",
+      "runner_squeue_polls": 64,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b3-short-cuda_graph",
+      "scenario": "phase-eval",
+      "block": 3,
+      "arm": "short_cuda_graph",
+      "duration_tier": "short",
+      "serving_mode": "cuda_graph",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "cuda_graph",
+        "LM_EVAL_LIMIT": "25",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-48-28.654206.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-48-28.654206.json"
+      ],
+      "gpu_window_start_s": 1797522385.0,
+      "gpu_window_end_s": 1797522509.0,
+      "measured_interval_mean_s": 4.96,
+      "measured_interval_p95_s": 5.8,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 22595.28,
+      "truth_energy_j": 22595.28,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "212",
+      "truth_subdir": "phase-eval-b3-short-cuda_graph",
+      "runner_squeue_polls": 44,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b4-long-cuda_graph",
+      "scenario": "phase-eval",
+      "block": 4,
+      "arm": "long_cuda_graph",
+      "duration_tier": "long",
+      "serving_mode": "cuda_graph",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "cuda_graph",
+        "LM_EVAL_LIMIT": "80",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-52-22.783636.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-52-22.783636.json"
+      ],
+      "gpu_window_start_s": 1797522524.0,
+      "gpu_window_end_s": 1797522744.0,
+      "measured_interval_mean_s": 5.0,
+      "measured_interval_p95_s": 5.85,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 51612.94,
+      "truth_energy_j": 51612.94,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "213",
+      "truth_subdir": "phase-eval-b4-long-cuda_graph",
+      "runner_squeue_polls": 76,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b4-short-enforce_eager",
+      "scenario": "phase-eval",
+      "block": 4,
+      "arm": "short_enforce_eager",
+      "duration_tier": "short",
+      "serving_mode": "enforce_eager",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "enforce_eager",
+        "LM_EVAL_LIMIT": "25",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-54-03.904862.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-54-03.904862.json"
+      ],
+      "gpu_window_start_s": 1797522759.0,
+      "gpu_window_end_s": 1797522844.0,
+      "measured_interval_mean_s": 5.0,
+      "measured_interval_p95_s": 5.2,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 18317.38,
+      "truth_energy_j": 18317.38,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "214",
+      "truth_subdir": "phase-eval-b4-short-enforce_eager",
+      "runner_squeue_polls": 31,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b4-long-enforce_eager",
+      "scenario": "phase-eval",
+      "block": 4,
+      "arm": "long_enforce_eager",
+      "duration_tier": "long",
+      "serving_mode": "enforce_eager",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "enforce_eager",
+        "LM_EVAL_LIMIT": "80",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-57-25.897681.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-57-25.897681.json"
+      ],
+      "gpu_window_start_s": 1797522861.0,
+      "gpu_window_end_s": 1797523046.0,
+      "measured_interval_mean_s": 5.0,
+      "measured_interval_p95_s": 6.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 48305.66,
+      "truth_energy_j": 48305.66,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "215",
+      "truth_subdir": "phase-eval-b4-long-enforce_eager",
+      "runner_squeue_polls": 65,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b4-short-cuda_graph",
+      "scenario": "phase-eval",
+      "block": 4,
+      "arm": "short_cuda_graph",
+      "duration_tier": "short",
+      "serving_mode": "cuda_graph",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "cuda_graph",
+        "LM_EVAL_LIMIT": "25",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-59-44.663350.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T15-59-44.663350.json"
+      ],
+      "gpu_window_start_s": 1797523062.0,
+      "gpu_window_end_s": 1797523185.0,
+      "measured_interval_mean_s": 4.92,
+      "measured_interval_p95_s": 5.8,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 22497.57,
+      "truth_energy_j": 22497.57,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "216",
+      "truth_subdir": "phase-eval-b4-short-cuda_graph",
+      "runner_squeue_polls": 44,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b5-long-cuda_graph",
+      "scenario": "phase-eval",
+      "block": 5,
+      "arm": "long_cuda_graph",
+      "duration_tier": "long",
+      "serving_mode": "cuda_graph",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "cuda_graph",
+        "LM_EVAL_LIMIT": "80",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T16-03-40.430981.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T16-03-40.430981.json"
+      ],
+      "gpu_window_start_s": 1797523202.0,
+      "gpu_window_end_s": 1797523421.0,
+      "measured_interval_mean_s": 4.977,
+      "measured_interval_p95_s": 5.85,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 51666.77,
+      "truth_energy_j": 51666.77,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "217",
+      "truth_subdir": "phase-eval-b5-long-cuda_graph",
+      "runner_squeue_polls": 76,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b5-long-enforce_eager",
+      "scenario": "phase-eval",
+      "block": 5,
+      "arm": "long_enforce_eager",
+      "duration_tier": "long",
+      "serving_mode": "enforce_eager",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "enforce_eager",
+        "LM_EVAL_LIMIT": "80",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T16-07-01.797273.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T16-07-01.797273.json"
+      ],
+      "gpu_window_start_s": 1797523437.0,
+      "gpu_window_end_s": 1797523622.0,
+      "measured_interval_mean_s": 5.0,
+      "measured_interval_p95_s": 6.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 48439.47,
+      "truth_energy_j": 48439.47,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "218",
+      "truth_subdir": "phase-eval-b5-long-enforce_eager",
+      "runner_squeue_polls": 64,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b5-short-enforce_eager",
+      "scenario": "phase-eval",
+      "block": 5,
+      "arm": "short_enforce_eager",
+      "duration_tier": "short",
+      "serving_mode": "enforce_eager",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "enforce_eager",
+        "LM_EVAL_LIMIT": "25",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T16-08-41.806019.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T16-08-41.806019.json"
+      ],
+      "gpu_window_start_s": 1797523637.0,
+      "gpu_window_end_s": 1797523722.0,
+      "measured_interval_mean_s": 5.0,
+      "measured_interval_p95_s": 5.2,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 18245.59,
+      "truth_energy_j": 18245.59,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "219",
+      "truth_subdir": "phase-eval-b5-short-enforce_eager",
+      "runner_squeue_polls": 31,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "phase-eval-b5-short-cuda_graph",
+      "scenario": "phase-eval",
+      "block": 5,
+      "arm": "short_cuda_graph",
+      "duration_tier": "short",
+      "serving_mode": "cuda_graph",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": true,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": true,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "cuda_graph",
+        "LM_EVAL_LIMIT": "25",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T16-10-59.664045.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T16-10-59.664045.json"
+      ],
+      "gpu_window_start_s": 1797523737.0,
+      "gpu_window_end_s": 1797523860.0,
+      "measured_interval_mean_s": 4.92,
+      "measured_interval_p95_s": 5.8,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": 22474.96,
+      "truth_energy_j": 22474.96,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "220",
+      "truth_subdir": "phase-eval-b5-short-cuda_graph",
+      "runner_squeue_polls": 44,
+      "sdiag_delta": null,
+      "rapl_available": false
+    },
+    {
+      "trial_id": "portability-b1-pyxis",
+      "scenario": "portability",
+      "block": 1,
+      "arm": "pyxis",
+      "backend": "pyxis",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "cuda_graph",
+        "LM_EVAL_LIMIT": "25",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T16-13-20.668067.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T16-13-20.668067.json"
+      ],
+      "gpu_window_start_s": 1797523877.0,
+      "gpu_window_end_s": 1797524001.0,
+      "measured_interval_mean_s": 4.96,
+      "measured_interval_p95_s": 5.8,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "221",
+      "truth_subdir": "portability-b1-pyxis",
+      "runner_squeue_polls": 44,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "portability-b1-apptainer",
+      "scenario": "portability",
+      "block": 1,
+      "arm": "apptainer",
+      "backend": "apptainer",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/apptainer-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "cuda_graph",
+        "LM_EVAL_LIMIT": "25",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T16-15-24.918712.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T16-15-24.918712.json"
+      ],
+      "gpu_window_start_s": 1797524016.0,
+      "gpu_window_end_s": 1797524125.0,
+      "measured_interval_mean_s": 4.955,
+      "measured_interval_p95_s": 5.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "222",
+      "truth_subdir": "portability-b1-apptainer",
+      "runner_squeue_polls": 39,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "portability-b2-pyxis",
+      "scenario": "portability",
+      "block": 2,
+      "arm": "pyxis",
+      "backend": "pyxis",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "cuda_graph",
+        "LM_EVAL_LIMIT": "25",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T16-17-42.594064.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T16-17-42.594064.json"
+      ],
+      "gpu_window_start_s": 1797524140.0,
+      "gpu_window_end_s": 1797524263.0,
+      "measured_interval_mean_s": 4.92,
+      "measured_interval_p95_s": 5.8,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "223",
+      "truth_subdir": "portability-b2-pyxis",
+      "runner_squeue_polls": 44,
+      "sdiag_delta": null,
+      "rapl_available": null
+    },
+    {
+      "trial_id": "portability-b2-apptainer",
+      "scenario": "portability",
+      "block": 2,
+      "arm": "apptainer",
+      "backend": "apptainer",
+      "spec_files": [
+        "<repo>/scripts/benchmark/specs/apptainer-overlay.yaml"
+      ],
+      "metrics_enabled": true,
+      "interval_s": 5,
+      "run_nvml_ref": false,
+      "run_manual_loop": false,
+      "run_sdiag": false,
+      "run_rapl": false,
+      "inject_blackout_s": null,
+      "env": {
+        "TASKS": "gsm8k",
+        "VLLM_SERVING_MODE": "cuda_graph",
+        "LM_EVAL_LIMIT": "25",
+        "LM_EVAL_CONCURRENT": "1",
+        "WARMUP_MIN_S": "12"
+      },
+      "copied_results": [
+        "Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T16-19-48.783535.json",
+        "results/Qwen__Qwen2.5-3B-Instruct/results_2026-12-17T16-19-48.783535.json"
+      ],
+      "gpu_window_start_s": 1797524280.0,
+      "gpu_window_end_s": 1797524389.0,
+      "measured_interval_mean_s": 4.955,
+      "measured_interval_p95_s": 5.0,
+      "latency_p50_ms": null,
+      "latency_p99_ms": null,
+      "schedule_lag_p99_ms": null,
+      "nvml_energy_j": null,
+      "truth_energy_j": null,
+      "manual_expected_interval_s": null,
+      "manual_naive": null,
+      "manual_gap_aware": null,
+      "blackout_observed_in_manual_csv": null,
+      "rapl_cpu_pkg_j": null,
+      "status": "COMPLETED",
+      "job_id": "224",
+      "truth_subdir": "portability-b2-apptainer",
+      "runner_squeue_polls": 39,
+      "sdiag_delta": null,
+      "rapl_available": null
+    }
+  ],
+  "export_dir": "<campaign>/archive",
+  "export_verified": true,
+  "signature_verified": true,
+  "ro_crate_valid": true
+}

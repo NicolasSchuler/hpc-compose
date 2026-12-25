@@ -1902,6 +1902,70 @@
       ],
       "type": "object"
     },
+    "SamplingAdequacyOutput": {
+      "description": "Sampling-adequacy assessment included in `stats --format json` when\nrun-level telemetry is summarized.",
+      "properties": {
+        "interval_seconds": {
+          "description": "Configured nominal telemetry sampling interval in seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rapid_burst_aliasing": {
+          "description": "True when repeated sharp utilization reversals indicate burst aliasing\nagainst a multi-second sampling interval.",
+          "type": "boolean"
+        },
+        "sample_count": {
+          "description": "Distinct primary telemetry sample timestamps recorded (minimum per-node\ndistinct timestamp count on multi-node allocations).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tier": {
+          "$ref": "#/$defs/SamplingAdequacyTierOutput",
+          "description": "Qualitative adequacy tier (`\"good\"`, `\"coarse\"`, or `\"insufficient\"`)."
+        },
+        "too_few_samples": {
+          "description": "True when `sample_count < 11` or `interval_seconds / wall_seconds >= 0.15`.",
+          "type": "boolean"
+        },
+        "warning": {
+          "description": "Human-readable guidance when sampling is coarse or insufficient; omitted\nwhen `tier` is `\"good\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "tier",
+        "sample_count",
+        "interval_seconds",
+        "too_few_samples",
+        "rapid_burst_aliasing"
+      ],
+      "type": "object"
+    },
+    "SamplingAdequacyTierOutput": {
+      "description": "Qualitative sampling-adequacy tier emitted in `stats --format json`.",
+      "oneOf": [
+        {
+          "const": "good",
+          "description": "Sampling cadence is dense relative to run duration and load swings.",
+          "type": "string"
+        },
+        {
+          "const": "coarse",
+          "description": "Sampling is too coarse for a short or bursty run; short bursts can be\nmissed and integrated energy/idle totals may drift substantially.",
+          "type": "string"
+        },
+        {
+          "const": "insufficient",
+          "description": "No telemetry samples were recorded for the run.",
+          "type": "string"
+        }
+      ]
+    },
     "SchedulerSource": {
       "description": "Source used to determine scheduler state.",
       "oneOf": [
@@ -2414,6 +2478,16 @@
       "anyOf": [
         {
           "$ref": "#/$defs/SamplerSnapshot"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sampling_adequacy": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SamplingAdequacyOutput"
         },
         {
           "type": "null"

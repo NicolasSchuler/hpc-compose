@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+if [[ -f <campaign>/truth/blackout-b2-gap120s/blackout_flag/hang.flag ]]; then
+  sleep 30
+  exit 124
+fi
+exec /usr/bin/nvidia-smi "$@"

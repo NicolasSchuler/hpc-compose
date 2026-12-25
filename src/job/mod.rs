@@ -201,9 +201,11 @@ pub mod measurements {
         AllocationEvidence, DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, RunTelemetrySummary,
         UtilizationSummary, allocation_totals_evidence, format_uptime_pct_floor,
     };
-    // Shared MIG-slice check and sampler-stall rule for modules outside `job`.
+    // Shared MIG-slice check, sampler-stall rule, and sampling-adequacy thresholds for modules outside `job`.
     pub(crate) use super::telemetry_summary::{
+        MAX_COMPARABLE_INTERVAL_TO_WALL_RATIO, MIN_COMPARABLE_SAMPLE_COUNT,
         coverage_event_credited_seconds, format_coverage_ratio, is_mig_slice_row,
+        is_undersampled_for_energy, primary_collector_sample_count, undersampled_comparison_reason,
     };
 }
 

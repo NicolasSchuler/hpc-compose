@@ -1,0 +1,54 @@
+[service vllm ◐ REUSE] base image <cache-dir>/base/ea713ebaf3688dbc-vllm-openai_sha256-c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7.sqsh
+[service vllm ◐ REUSE] <cache-dir>/base/ea713ebaf3688dbc-vllm-openai_sha256-c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7.sqsh
+  note service 'vllm': base cache artifact is used directly at runtime
+[service client ◐ REUSE] base image <cache-dir>/base/7f102892f0641325-python_sha256-5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016.sqsh
+[service client ◐ REUSE] /var/cache/hpc-compose/prepared/4adf744cbc2bbc9a-client.sqsh
+✓ Job 217 submitted  (2 services)
+  script:  <repo>/scripts/benchmark/specs/hpc-compose.sbatch
+  logs:    <repo>/.hpc-compose/217/logs/
+  cache:   /var/cache/hpc-compose
+  track:   <repo>/scripts/benchmark/specs/.hpc-compose/latest.json
+
+Next:
+  hpc-compose status -f '<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml' --job-id 217
+  hpc-compose logs -f '<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml' --job-id 217 --follow
+  hpc-compose stats -f '<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml' --job-id 217
+  hpc-compose artifacts -f '<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml' --job-id 217
+  hpc-compose pull -f '<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml' --job-id 217
+  hpc-compose down -f '<repo>/scripts/benchmark/specs/vllm-phase-eval.yaml' --job-id 217
+
+preflight → prepare (2 images) → render → submit
+[run] Running preflight checks
+[checked] Running preflight checks (25ms)
+Preflight: warnings (2 warnings, 2 expected on this node, 13 passed)
+Warnings to review:
+! Docker Hub credentials not found for service 'vllm'; anonymous pulls may be rate-limited
+  fix: Add 'machine registry-1.docker.io ...' to your Enroot credentials file if rate limits become a problem.
+! Docker Hub credentials not found for service 'client'; anonymous pulls may be rate-limited
+  fix: Add 'machine registry-1.docker.io ...' to your Enroot credentials file if rate limits become a problem.
+Expected on this node:
+- neither /etc/slurm/task_prolog.hk nor /etc/slurm/task_prolog exists on this node
+  fix: This is expected on non-cluster machines; on sites whose Pyxis setup relies on a task_prolog helper mount, verify the required path.
+- site Pyxis helper path is absent on this node: /scratch
+  fix: This is only a problem on the actual cluster if Pyxis requires this helper mount.
+Passed: 13 checks
+Limitations: 2 categories of undetermined comparisons, not counted as passed; use --verbose or --format json for details.
+[run] Preparing runtime artifacts
+    [cached] vllm
+    [cached] client
+[done] Preparing runtime artifacts (0ms)
+[run] Rendering submission script
+[done] Rendering submission script (0ms)
+[run] Recording source provenance
+[done] Recording source provenance (0ms)
+Allocation:
+  partition:  cluster default
+  nodes:      1
+  gpus:       1 total
+  mem:        48G
+  time:       00:30:00
+  backend:    pyxis
+  services:   2 (vllm, client)
+[run] Submitting job to Slurm
+[done] Submitting job to Slurm (50ms)
+Submitted batch job 217

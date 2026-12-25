@@ -986,15 +986,46 @@ function uptimeSpreadWithinTolerance(low, high, tol) {
 }
 
 // Whether sampling-sensitive metrics (GPU energy, idle GPU time, GPU
-// utilization) are comparable across `runs`.
+// utilization) are comparable across `runs`. Checks mixed sampling intervals
+// (when two or more runs contribute) and undersampled runs (too few samples or
+// interval/wall ratio at or above tolerance, even for single-run aggregates).
 // Rust twin: src/report/comparison.rs::sampling_interval_comparable
-function samplingIntervalComparable(runs) {
-  if (runs.length < 2) return null;
-  const intervals = Array.from(new Set(
-    runs.map(r => r && r.evidence && r.evidence.sampler_interval_seconds).filter(s => s != null)
-  )).sort((a, b) => a - b);
-  if (intervals.length >= 2) {
-    return "measured with different sampling (" + intervals.map(s => s + "s").join(" vs ") + "): energy and idle time are not comparable";
+function samplingIntervalComparable(runs, tol) {
+  if (runs.length >= 2) {
+    const intervals = Array.from(new Set(
+      runs.map(r => r && r.evidence && r.evidence.sampler_interval_seconds).filter(s => s != null)
+    )).sort((a, b) => a - b);
+    if (intervals.length >= 2) {
+      return "measured with different sampling (" + intervals.map(s => s + "s").join(" vs ") + "): energy and idle time are not comparable";
+    }
+  }
+  const minSamples = (tol && tol.min_comparable_samples != null) ? tol.min_comparable_samples : 11;
+  const maxRatio = (tol && tol.max_comparable_interval_wall_ratio != null) ? tol.max_comparable_interval_wall_ratio : 0.15;
+  const undersampled = runs
+    .map(r => (r && r.evidence) || {})
+    .filter(e => {
+      const lowSamples = e.sample_count != null && e.sample_count < minSamples;
+      const coarseRatio = e.sampler_interval_seconds != null
+        && e.wall_seconds != null
+        && e.wall_seconds > 0
+        && (e.sampler_interval_seconds / e.wall_seconds) >= maxRatio;
+      return lowSamples || coarseRatio;
+    });
+  if (undersampled.length) {
+    const counts = undersampled.map(e => e.sample_count).filter(n => n != null);
+    const intervals = undersampled.map(e => e.sampler_interval_seconds).filter(s => s != null);
+    const minCount = counts.length ? Math.min.apply(null, counts) : null;
+    const maxDt = intervals.length ? Math.max.apply(null, intervals) : null;
+    if (minCount != null && maxDt != null) {
+      return "too few telemetry samples (" + minCount + " sample" + (minCount === 1 ? "" : "s") + ", every " + maxDt + "s): energy and idle time are not comparable";
+    }
+    if (minCount != null) {
+      return "too few telemetry samples (" + minCount + " sample" + (minCount === 1 ? "" : "s") + "): energy and idle time are not comparable";
+    }
+    if (maxDt != null) {
+      return "too few telemetry samples (every " + maxDt + "s): energy and idle time are not comparable";
+    }
+    return "too few telemetry samples: energy and idle time are not comparable";
   }
   return null;
 }
@@ -1002,6 +1033,50 @@ function samplingIntervalComparable(runs) {
 // Rust twin: src/report/comparison.rs::is_sampling_interval_factor
 function isSamplingIntervalFactor(selectedFactor) {
   return selectedFactor != null && (selectedFactor === "metrics.interval" || selectedFactor.endsWith(".metrics.interval"));
+}
+
+// Rust twin: src/report/comparison.rs::has_sampling_sensitive_gpu_metric
+function hasSamplingSensitiveGpuMetric(r) {
+  return r != null && (
+    (r.gpu_energy_wh != null && isFinite(r.gpu_energy_wh))
+    || (r.gpu_util_mean_pct != null && isFinite(r.gpu_util_mean_pct))
+    || (r.idle_gpu_seconds != null && isFinite(r.idle_gpu_seconds))
+  );
+}
+
+// Rust twin: src/report/comparison.rs::pair_sampling_warning
+function pairSamplingWarning(baseRuns, treatRuns, baseLevel, treatLevel, selectedFactor, tol) {
+  const baseGpu = (baseRuns || []).filter(hasSamplingSensitiveGpuMetric);
+  const treatGpu = (treatRuns || []).filter(hasSamplingSensitiveGpuMetric);
+  if (!baseGpu.length || !treatGpu.length) return null;
+  const combined = baseGpu.concat(treatGpu);
+  const reason = samplingIntervalComparable(combined, tol);
+  if (reason != null) return reason;
+  if (isSamplingIntervalFactor(selectedFactor)) {
+    return "measured with different sampling (" + baseLevel + " vs " + treatLevel + "): energy and idle time are not comparable";
+  }
+  return null;
+}
+
+// Reason why a sampling-sensitive KPI tile for `(baselineLevel, treatmentLevel)`
+// was withheld, or null when either level lacks contributors or sampling is
+// comparable for the shown pair.
+function tileSamplingWithheldReason(spec, runs, selection, baselineLevel, treatmentLevel, selectedFactor, tol) {
+  if (!spec || !spec.sampling_sensitive || baselineLevel == null || treatmentLevel == null) return null;
+  const groups = factorGroups(runs, selection);
+  const basePos = groups.levels.indexOf(baselineLevel);
+  const treatPos = groups.levels.indexOf(treatmentLevel);
+  if (basePos < 0 || treatPos < 0) return null;
+  const baseIdx = metricContributorIndices(groups, runs, basePos, spec.metric);
+  const treatIdx = metricContributorIndices(groups, runs, treatPos, spec.metric);
+  if (!baseIdx.length || !treatIdx.length) return null;
+  const pairRuns = baseIdx.concat(treatIdx).map(idx => runs[idx]);
+  const reason = samplingIntervalComparable(pairRuns, tol);
+  if (reason != null) return reason;
+  if (isSamplingIntervalFactor(selectedFactor)) {
+    return "measured with different sampling (" + baselineLevel + " vs " + treatmentLevel + "): energy and idle time are not comparable";
+  }
+  return null;
 }
 
 // Whether the time a collector missed part of the allocation is at most the
@@ -1276,7 +1351,7 @@ function buildContrasts(specs, runs, groups, confounderRows, selectedFactor, tol
       const baseRuns = baseIdx.map(idx => runs[idx]);
       const treatRuns = treatIdx.map(idx => runs[idx]);
       const combined = baseRuns.concat(treatRuns);
-      if (spec.sampling_sensitive && (factorIsSampling || samplingIntervalComparable(combined) != null)) {
+      if (spec.sampling_sensitive && (factorIsSampling || samplingIntervalComparable(combined, tol) != null)) {
         continue;
       }
       if (spec.uptime_sensitive
@@ -1455,7 +1530,7 @@ function appendVerdictContext(detail, consequenceLabels, samplingWarning) {
 // setting differs between the two levels; with too few runs in a level the
 // sentence states the observed range and what to add.
 // Rust twin: src/report/comparison.rs::build_verdict
-function buildVerdict(model, runs, selection, groups, contrasts, confounders, confounderRows, consequenceLabels, samplingWarning, tol) {
+function buildVerdict(model, runs, selection, groups, contrasts, confounders, confounderRows, consequenceLabels, tol) {
   const total = runs.length;
   const included = selection.filter(Boolean).length;
   const verdict = (id, status, headline, detail, reasons) => ({ id, status, headline, detail, reasons });
@@ -1514,10 +1589,10 @@ function buildVerdict(model, runs, selection, groups, contrasts, confounders, co
   const pair = primary.filter(c => c.treatment_level === first.treatment_level);
   const evidenceLines = pair.map(describeContrast);
   const needed = runsToAdd(first, factor);
+  const basePos = groups.levels.indexOf(first.baseline_level);
+  const treatPos = groups.levels.indexOf(first.treatment_level);
 
   if (first.confounded) {
-    const basePos = groups.levels.indexOf(first.baseline_level);
-    const treatPos = groups.levels.indexOf(first.treatment_level);
     const pairPaths = new Set();
     if (basePos >= 0 && treatPos >= 0) {
       const baseIdx = metricContributorIndices(groups, runs, basePos, first.metric);
@@ -1546,6 +1621,17 @@ function buildVerdict(model, runs, selection, groups, contrasts, confounders, co
       between.map(c => c.plain_label + ": " + c.values_summary));
   }
 
+  const pairSamplingWarn = (basePos >= 0 && treatPos >= 0)
+    ? pairSamplingWarning(
+      groups.included[basePos],
+      groups.included[treatPos],
+      first.baseline_level,
+      first.treatment_level,
+      model.selected_factor,
+      tol
+    )
+    : null;
+
   const significant = pair.filter(c => !c.confounded && excludesZero(c));
   if (significant.length) {
     const lead = significant[0];
@@ -1573,7 +1659,7 @@ function buildVerdict(model, runs, selection, groups, contrasts, confounders, co
       parts.push(leadIn(confoundedOthers) + " " + (confoundedOthers.length === 1 ? "is" : "are") + " confounded by another differing setting");
     }
     const baseDetail = parts.length ? parts.join("; ") + "." : "The 95 % Welch interval of the difference excludes zero.";
-    const detail = appendVerdictContext(baseDetail, consequenceLabels, samplingWarning);
+    const detail = appendVerdictContext(baseDetail, consequenceLabels, pairSamplingWarn);
     const headline = lead.lower_bound
       ? ("Observed " + lead.prose_label + " is " + shownSize + " " + (actualDir < 0 ? "lower" : "higher")
         + " with " + factor + "=" + lead.treatment_level + " than with " + factor + "=" + lead.baseline_level
@@ -1599,7 +1685,7 @@ function buildVerdict(model, runs, selection, groups, contrasts, confounders, co
         + " " + (confoundedOthers.length === 1 ? "is" : "are") + " confounded by another differing setting");
     }
     const baseDetail = parts.length ? parts.join("; ") + "." : "";
-    const detail = appendVerdictContext(baseDetail, consequenceLabels, samplingWarning);
+    const detail = appendVerdictContext(baseDetail, consequenceLabels, pairSamplingWarn);
     return verdict("no_difference", "no_difference",
       "No clear difference between " + factor + "=" + first.treatment_level + " and " + factor + "=" + first.baseline_level
         + ": the 95 % Welch interval" + (labels.length === 1 ? "" : "s") + " for " + joinAnd(labels)
@@ -1610,13 +1696,13 @@ function buildVerdict(model, runs, selection, groups, contrasts, confounders, co
     const baseDetail = needed != null
       ? ("One run per level shows a difference, not how certain it is: add " + needed + " for a 95 % CI.")
       : "One run per level shows a difference, not how certain it is.";
-    const detail = appendVerdictContext(baseDetail, consequenceLabels, samplingWarning);
+    const detail = appendVerdictContext(baseDetail, consequenceLabels, pairSamplingWarn);
     return verdict("single_pair", "inconclusive",
       observedDifference(first, factor) + " in this one pair of runs.",
       detail, evidenceLines);
   }
   const baseDetail = needed != null ? ("Too few runs for a 95 % CI: add " + needed + ".") : "Too few runs for a 95 % CI.";
-  const detail = appendVerdictContext(baseDetail, consequenceLabels, samplingWarning);
+  const detail = appendVerdictContext(baseDetail, consequenceLabels, pairSamplingWarn);
   return verdict("range_only", "inconclusive",
     observedDifference(first, factor) + " in these runs" + certaintyParenthesis(first) + ".",
     detail, evidenceLines);
@@ -1648,7 +1734,7 @@ function computeMetricAggregate(spec, groupLabel, included, totalCount, tol) {
     return out;
   };
   if (spec.sampling_sensitive) {
-    const reason = samplingIntervalComparable(contributors);
+    const reason = samplingIntervalComparable(contributors, tol);
     if (reason != null) {
       return shape({
         comparable: false,
@@ -1786,11 +1872,16 @@ function analyzeComparison(model, selection, treatment) {
     }
   }
   const groups = factorGroups(runs, selected);
-  let samplingIntervalWarning = samplingIntervalComparable(countedRuns);
-  if (samplingIntervalWarning == null && isSamplingIntervalFactor(selectedFactor)) {
-    const activeLevels = groups.levels.filter((_, pos) => groups.included[pos].length > 0);
-    if (activeLevels.length >= 2) {
-      samplingIntervalWarning = "measured with different sampling (" + activeLevels.join(" vs ") + "): energy and idle time are not comparable";
+  const countedGpuRuns = countedRuns.filter(hasSamplingSensitiveGpuMetric);
+  let samplingIntervalWarning = countedGpuRuns.length
+    ? samplingIntervalComparable(countedGpuRuns, tol)
+    : null;
+  if (samplingIntervalWarning == null && countedGpuRuns.length && isSamplingIntervalFactor(selectedFactor)) {
+    const activeGpuLevels = groups.levels.filter((_, pos) =>
+      groups.included[pos].some(hasSamplingSensitiveGpuMetric)
+    );
+    if (activeGpuLevels.length >= 2) {
+      samplingIntervalWarning = "measured with different sampling (" + activeGpuLevels.join(" vs ") + "): energy and idle time are not comparable";
     }
   }
   const confounders = confounderRows.map(row => ({
@@ -1809,7 +1900,7 @@ function analyzeComparison(model, selection, treatment) {
     aggregates: aggregates,
     verdict: buildVerdict(model, runs, selected, groups,
       treatment == null ? contrasts : contrasts.filter(c => c.treatment_level === treatment),
-      confounders, confounderRows, factorConsequenceLabels, samplingIntervalWarning, tol),
+      confounders, confounderRows, factorConsequenceLabels, tol),
     sampling_interval_warning: samplingIntervalWarning,
     ci_legend: buildCiLegend(aggregates, selectedFactor != null, tol),
     confounder_count: confounderRows.length,
@@ -1843,7 +1934,7 @@ function analysisDifferences(a, b) {
     ["contrasts", x => x.contrasts],
     ["confounders", x => x.confounders],
     ["aggregates", x => x.aggregates],
-    ["sampling warning", x => x.sampling_interval_warning],
+    ["sampling warning", x => x.sampling_interval_warning == null ? null : x.sampling_interval_warning],
     ["ci legend", x => x.ci_legend],
     ["matrix roles", x => rowFlags(x.factor_rows)],
     ["counts", counts]
@@ -2080,6 +2171,115 @@ function alignOverlay(model, anchor, selection) {
   return result;
 }
 
+// Per-phase duration and comparable GPU energy deltas across shared main-track
+// phases (excluding `queue`) for each compared pair of factor levels or pair
+// of counted runs.
+// Rust twin: src/report/comparison.rs::build_phase_deltas
+function computePhaseDeltas(modelRuns, inclusions, sel, selectedFactor, tol) {
+  if (!modelRuns || modelRuns.length !== inclusions.length) return null;
+  const groups = factorGroups(inclusions, sel);
+  const pairs = [];
+  if (groups.baseline != null && groups.treatments.length > 0) {
+    for (const t of groups.treatments) {
+      pairs.push([
+        groups.levels[groups.baseline],
+        groups.includedIdx[groups.baseline],
+        groups.levels[t],
+        groups.includedIdx[t]
+      ]);
+    }
+  } else {
+    const countedIdx = [];
+    for (let i = 0; i < sel.length; i++) if (sel[i]) countedIdx.push(i);
+    if (countedIdx.length === 2) {
+      const i0 = countedIdx[0], i1 = countedIdx[1];
+      pairs.push([inclusions[i0].job_id, [i0], inclusions[i1].job_id, [i1]]);
+    }
+  }
+  if (!pairs.length) return [];
+  const factorIsSampling = isSamplingIntervalFactor(selectedFactor);
+  const out = [];
+  for (const [baseLabel, baseIndices, treatLabel, treatIndices] of pairs) {
+    const order = [];
+    for (const idx of baseIndices.concat(treatIndices)) {
+      const run = modelRuns[idx];
+      if (!run) continue;
+      const bands = (run.phase_bands || [])
+        .filter(b => b.track === "main" && b.name !== "queue")
+        .slice()
+        .sort((a, b) => (a.start_unix || 0) - (b.start_unix || 0));
+      for (const band of bands) {
+        if (order.indexOf(band.name) < 0) order.push(band.name);
+      }
+    }
+    const meanWall = indices => {
+      const vals = indices
+        .map(idx => inclusions[idx] && inclusions[idx].wall_seconds)
+        .filter(v => v != null && isFinite(v));
+      return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+    };
+    const baseWall = meanWall(baseIndices);
+    const treatWall = meanWall(treatIndices);
+    const wallDeltaS = (baseWall != null && treatWall != null) ? (treatWall - baseWall) : null;
+    const collectPhase = (indices, phaseName) => {
+      const durs = [], energies = [], presentIdx = [];
+      for (const idx of indices) {
+        const run = modelRuns[idx];
+        if (!run) continue;
+        const matching = (run.phase_bands || []).filter(b => b.track === "main" && b.name === phaseName);
+        if (!matching.length) continue;
+        presentIdx.push(idx);
+        durs.push(matching.reduce((s, b) => s + (b.duration_seconds || 0), 0));
+        if (matching.every(b => b.gpu_energy_wh != null && isFinite(b.gpu_energy_wh))) {
+          energies.push(matching.reduce((s, b) => s + b.gpu_energy_wh, 0));
+        }
+      }
+      return [durs, energies, presentIdx];
+    };
+    for (const phaseName of order) {
+      const [baseDurs, baseE, basePresent] = collectPhase(baseIndices, phaseName);
+      const [treatDurs, treatE, treatPresent] = collectPhase(treatIndices, phaseName);
+      if (!baseDurs.length || !treatDurs.length) continue;
+      const meanBaseS = baseDurs.reduce((a, b) => a + b, 0) / baseDurs.length;
+      const meanTreatS = treatDurs.reduce((a, b) => a + b, 0) / treatDurs.length;
+      const deltaS = meanTreatS - meanBaseS;
+      const deltaPct = meanBaseS > 0 ? round2(deltaS / meanBaseS * 100) : null;
+      const shareOfWallDeltaPct = (wallDeltaS != null && Math.abs(wallDeltaS) >= 0.5)
+        ? round2(deltaS / wallDeltaS * 100)
+        : null;
+      const combinedPresent = basePresent.concat(treatPresent).map(idx => inclusions[idx]).filter(Boolean);
+      const energyComparable = !factorIsSampling
+        && samplingIntervalComparable(combinedPresent, tol) == null
+        && uptimeComparableReason(combinedPresent, tol) == null
+        && combinedPresent.every(r => r.gpu_energy_evidence !== "partial_node_scope");
+      let energyBaseWh = null, energyTreatWh = null, energyDeltaWh = null;
+      if (energyComparable && baseE.length === basePresent.length && treatE.length === treatPresent.length && baseE.length && treatE.length) {
+        const eb = baseE.reduce((a, b) => a + b, 0) / baseE.length;
+        const et = treatE.reduce((a, b) => a + b, 0) / treatE.length;
+        energyBaseWh = round4(eb);
+        energyTreatWh = round4(et);
+        energyDeltaWh = round4(et - eb);
+      }
+      out.push({
+        phase: phaseName,
+        baseline_level: baseLabel,
+        treatment_level: treatLabel,
+        n_base: baseDurs.length,
+        n_treat: treatDurs.length,
+        mean_base_s: round2(meanBaseS),
+        mean_treat_s: round2(meanTreatS),
+        delta_s: round2(deltaS),
+        delta_pct: deltaPct,
+        share_of_wall_delta_pct: shareOfWallDeltaPct,
+        energy_base_wh: energyBaseWh,
+        energy_treat_wh: energyTreatWh,
+        energy_delta_wh: energyDeltaWh
+      });
+    }
+  }
+  return out;
+}
+
 if (typeof globalThis !== "undefined") {
   globalThis.__hpcVerifySingleRun = verifySingleRun;
   globalThis.__hpcIntegrateRun = integrateRun;
@@ -2091,4 +2291,6 @@ if (typeof globalThis !== "undefined") {
   globalThis.__hpcStudentT975 = studentT975;
   globalThis.__hpcFormatDuration = fmtDur;
   globalThis.__hpcBeeswarmOffsets = beeswarmOffsets;
+  globalThis.__hpcComputePhaseDeltas = computePhaseDeltas;
+  globalThis.__hpcTileSamplingWithheldReason = tileSamplingWithheldReason;
 }

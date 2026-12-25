@@ -394,7 +394,7 @@ class EvalBaselinesTests(unittest.TestCase):
 
     def test_score_validity_rule_and_nvml_ref_summary(self):
         # Truth=10000 J with 30s injected gap: naive over-reports & discloses 0s;
-        # gap-aware passes bound & disclosure but has no comparison gate (excluded_by_pipeline=False);
+        # careful gap-aware script passes bound, disclosure, AND 95% coverage gating (< 0.95);
         # hpc-compose passes all 3 ONLY when observed excluded in report.html run_inclusions.
         naive_score = eval_baselines.score_validity_rule(
             truth_energy_j=10000.0,
@@ -407,16 +407,42 @@ class EvalBaselinesTests(unittest.TestCase):
         self.assertFalse(naive_score["disclosure_accurate"])
         self.assertFalse(naive_score["gated_excluded"])
 
+        careful_outage_rep = {"energy_j": 7500.0, "observed_s": 60.0, "uncovered_s": 30.0}
+        self.assertTrue(eval_baselines.careful_manual_excluded(careful_outage_rep))
         gap_score = eval_baselines.score_validity_rule(
             truth_energy_j=10000.0,
-            reported={"energy_j": 7500.0, "observed_s": 60.0, "uncovered_s": 30.0},
+            reported=careful_outage_rep,
             injected_gap_s=30.0,
             expected_interval_s=1.0,
-            excluded_by_pipeline=False,
+            excluded_by_pipeline=eval_baselines.careful_manual_excluded(careful_outage_rep),
         )
         self.assertTrue(gap_score["bound_sound"])
         self.assertTrue(gap_score["disclosure_accurate"])
-        self.assertFalse(gap_score["gated_excluded"])
+        self.assertTrue(gap_score["gated_excluded"])
+        self.assertTrue(gap_score["all_passed"])
+
+        # High-uptime undersampled run (99.2% >= 95%) passes careful 95% rule (NOT excluded).
+        self.assertFalse(eval_baselines.careful_manual_excluded({"coverage_ratio": 0.9924}))
+        self.assertIsNone(eval_baselines.careful_manual_excluded({"energy_j": 5000.0}))
+
+        # End-to-end compare_reports applies 95% rule to manual_gap_aware (no hardcoded False)
+        # while keeping manual_naive un-gated.
+        outage_samples = [
+            eval_baselines.GpuSample(ts=0.0, node="n1", device_id="GPU-0", util_gpu_pct=90.0, power_w=250.0),
+            eval_baselines.GpuSample(ts=10.0, node="n1", device_id="GPU-0", util_gpu_pct=90.0, power_w=250.0),
+            eval_baselines.GpuSample(ts=40.0, node="n1", device_id="GPU-0", util_gpu_pct=0.0, power_w=25.0),
+            eval_baselines.GpuSample(ts=50.0, node="n1", device_id="GPU-0", util_gpu_pct=0.0, power_w=25.0),
+        ]
+        cmp_res = eval_baselines.compare_reports(
+            samples=outage_samples,
+            expected_interval_s=5.0,
+            truth={"energy_j": 4500.0},
+            injected_gap_s=30.0,
+        )
+        self.assertAlmostEqual(cmp_res["manual_gap_aware"]["coverage_ratio"], 0.4, places=4)
+        self.assertFalse(cmp_res["validity_scores"]["manual_naive"]["gated_excluded"])
+        self.assertTrue(cmp_res["validity_scores"]["manual_gap_aware"]["gated_excluded"])
+        self.assertTrue(cmp_res["validity_scores"]["manual_gap_aware"]["all_passed"])
 
         hpc_unobserved_gate = eval_baselines.score_validity_rule(
             truth_energy_j=10000.0,

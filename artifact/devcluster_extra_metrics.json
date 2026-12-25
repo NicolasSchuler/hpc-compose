@@ -1,0 +1,16 @@
+{
+  "two_node_30s_srun_steps": {
+    "30s": {
+      "job_id": "7590465",
+      "srun_steps": 8
+    },
+    "5s": {
+      "job_id": "7590466",
+      "srun_steps": 18
+    },
+    "1s": {
+      "job_id": "7590467",
+      "srun_steps": 60
+    }
+  }
+}

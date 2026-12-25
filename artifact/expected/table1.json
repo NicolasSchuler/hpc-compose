@@ -1,0 +1,421 @@
+{
+  "equiv_margin_pct": 5.0,
+  "equiv_test": "tost_alpha_0.025_via_95pct_ci",
+  "sdiag_resets_skipped": 0,
+  "warning_notes": {
+    "dagger": {
+      "symbol": "\u2020",
+      "latex": "\\dagger",
+      "kind": "low_sample",
+      "description": "Flagged undersampled (<=10 samples; energy comparison blocked by hpc-compose)."
+    },
+    "ddagger": {
+      "symbol": "\u2021",
+      "latex": "\\ddagger",
+      "kind": "rapid_swing",
+      "description": "Flagged rapid-swing bursty aliasing warning (>=6 reversals, rate >=35%, interval >1s); recommend 1s."
+    }
+  },
+  "rows": [
+    {
+      "arm": "off",
+      "n_perturbation": 5,
+      "p99_ms": {
+        "n": 5,
+        "mean": 587.4798,
+        "sd": 2.0491,
+        "ci_lo": 584.9355,
+        "ci_hi": 590.0241,
+        "half_width": 2.5443,
+        "interval_kind": "t_ci95"
+      },
+      "p99_delta_ms": null,
+      "p99_delta_pct": {
+        "delta": 0.0,
+        "ci_lo": 0.0,
+        "ci_hi": 0.0,
+        "half_width": 0.0,
+        "hedges_g": 0.0,
+        "equivalent": true,
+        "equiv_test": "baseline_reference"
+      },
+      "steady_err_pct": {
+        "n": 0,
+        "mean": null,
+        "sd": null,
+        "ci_lo": null,
+        "ci_hi": null,
+        "half_width": null,
+        "interval_kind": "none"
+      },
+      "bursty_err_pct": {
+        "n": 0,
+        "mean": null,
+        "sd": null,
+        "ci_lo": null,
+        "ci_hi": null,
+        "half_width": null,
+        "interval_kind": "none"
+      },
+      "measured_interval_s": {
+        "n": 0,
+        "mean": null,
+        "sd": null,
+        "ci_lo": null,
+        "ci_hi": null,
+        "half_width": null,
+        "interval_kind": "none"
+      },
+      "sampler_step_rpcs": {
+        "n": 5,
+        "mean": 4.0,
+        "sd": 0.0,
+        "ci_lo": 4.0,
+        "ci_hi": 4.0,
+        "half_width": 0.0,
+        "interval_kind": "t_ci95"
+      },
+      "net_total_rpcs": {
+        "n": 5,
+        "mean": 134.4,
+        "sd": 0.8944,
+        "ci_lo": 133.2894,
+        "ci_hi": 135.5106,
+        "half_width": 1.1106,
+        "interval_kind": "t_ci95"
+      }
+    },
+    {
+      "arm": "manual_loop",
+      "n_perturbation": 5,
+      "p99_ms": {
+        "n": 5,
+        "mean": 587.3806,
+        "sd": 2.3973,
+        "ci_lo": 584.404,
+        "ci_hi": 590.3572,
+        "half_width": 2.9766,
+        "interval_kind": "t_ci95"
+      },
+      "p99_delta_ms": {
+        "delta": -0.0992,
+        "ci_lo": -3.3672,
+        "ci_hi": 3.1688,
+        "half_width": 3.268,
+        "hedges_g": -0.04,
+        "equivalent": null,
+        "equiv_test": null
+      },
+      "p99_delta_pct": {
+        "delta": -0.0169,
+        "ci_lo": -0.5732,
+        "ci_hi": 0.5394,
+        "half_width": 0.5563,
+        "hedges_g": -0.04,
+        "equivalent": true,
+        "equiv_test": "tost_alpha_0.025_via_95pct_ci"
+      },
+      "steady_err_pct": {
+        "n": 3,
+        "mean": 0.9049,
+        "sd": 0.1277,
+        "ci_lo": 0.5878,
+        "ci_hi": 1.222,
+        "half_width": 0.3171,
+        "interval_kind": "t_ci95",
+        "n_blocks": 3,
+        "n_trials": 9
+      },
+      "bursty_err_pct": {
+        "n": 3,
+        "mean": 0.5501,
+        "sd": 0.4038,
+        "ci_lo": -0.4531,
+        "ci_hi": 1.5533,
+        "half_width": 1.0032,
+        "interval_kind": "t_ci95",
+        "n_blocks": 3,
+        "n_trials": 9
+      },
+      "measured_interval_s": {
+        "n": 0,
+        "mean": null,
+        "sd": null,
+        "ci_lo": null,
+        "ci_hi": null,
+        "half_width": null,
+        "interval_kind": "none"
+      },
+      "sampler_step_rpcs": {
+        "n": 5,
+        "mean": 4.0,
+        "sd": 0.0,
+        "ci_lo": 4.0,
+        "ci_hi": 4.0,
+        "half_width": 0.0,
+        "interval_kind": "t_ci95"
+      },
+      "net_total_rpcs": {
+        "n": 5,
+        "mean": 134.4,
+        "sd": 0.8944,
+        "ci_lo": 133.2894,
+        "ci_hi": 135.5106,
+        "half_width": 1.1106,
+        "interval_kind": "t_ci95"
+      }
+    },
+    {
+      "arm": "30s",
+      "n_perturbation": 5,
+      "p99_ms": {
+        "n": 5,
+        "mean": 587.466,
+        "sd": 1.3867,
+        "ci_lo": 585.7443,
+        "ci_hi": 589.1877,
+        "half_width": 1.7217,
+        "interval_kind": "t_ci95"
+      },
+      "p99_delta_ms": {
+        "delta": -0.0138,
+        "ci_lo": -2.6284,
+        "ci_hi": 2.6008,
+        "half_width": 2.6146,
+        "hedges_g": -0.007,
+        "equivalent": null,
+        "equiv_test": null
+      },
+      "p99_delta_pct": {
+        "delta": -0.0023,
+        "ci_lo": -0.4474,
+        "ci_hi": 0.4427,
+        "half_width": 0.4451,
+        "hedges_g": -0.007,
+        "equivalent": true,
+        "equiv_test": "tost_alpha_0.025_via_95pct_ci"
+      },
+      "steady_err_pct": {
+        "n": 3,
+        "mean": -6.4091,
+        "sd": 0.279,
+        "ci_lo": -7.102,
+        "ci_hi": -5.7161,
+        "half_width": 0.693,
+        "interval_kind": "t_ci95",
+        "warning_kind": "low_sample",
+        "warning_marker": "\u2020",
+        "warning_latex_marker": "\\dagger",
+        "warned_count": 3,
+        "total_count": 3,
+        "adequacy_sources": [
+          "stats_json"
+        ]
+      },
+      "bursty_err_pct": {
+        "n": 3,
+        "mean": -30.8461,
+        "sd": 2.7694,
+        "ci_lo": -37.7259,
+        "ci_hi": -23.9664,
+        "half_width": 6.8798,
+        "interval_kind": "t_ci95",
+        "warning_kind": "low_sample",
+        "warning_marker": "\u2020",
+        "warning_latex_marker": "\\dagger",
+        "warned_count": 3,
+        "total_count": 3,
+        "adequacy_sources": [
+          "stats_json"
+        ]
+      },
+      "measured_interval_s": {
+        "n": 11,
+        "mean": 27.0395,
+        "sd": 1.0822,
+        "ci_lo": 26.3125,
+        "ci_hi": 27.7666,
+        "half_width": 0.727,
+        "interval_kind": "t_ci95"
+      },
+      "sampler_step_rpcs": {
+        "n": 5,
+        "mean": 18.0,
+        "sd": 0.0,
+        "ci_lo": 18.0,
+        "ci_hi": 18.0,
+        "half_width": 0.0,
+        "interval_kind": "t_ci95"
+      },
+      "net_total_rpcs": {
+        "n": 5,
+        "mean": 164.0,
+        "sd": 1.4142,
+        "ci_lo": 162.2441,
+        "ci_hi": 165.7559,
+        "half_width": 1.7559,
+        "interval_kind": "t_ci95"
+      }
+    },
+    {
+      "arm": "5s",
+      "n_perturbation": 5,
+      "p99_ms": {
+        "n": 5,
+        "mean": 587.9116,
+        "sd": 2.4869,
+        "ci_lo": 584.8238,
+        "ci_hi": 590.9994,
+        "half_width": 3.0878,
+        "interval_kind": "t_ci95"
+      },
+      "p99_delta_ms": {
+        "delta": 0.4318,
+        "ci_lo": -2.9151,
+        "ci_hi": 3.7787,
+        "half_width": 3.3469,
+        "hedges_g": 0.171,
+        "equivalent": null,
+        "equiv_test": null
+      },
+      "p99_delta_pct": {
+        "delta": 0.0735,
+        "ci_lo": -0.4962,
+        "ci_hi": 0.6432,
+        "half_width": 0.5697,
+        "hedges_g": 0.171,
+        "equivalent": true,
+        "equiv_test": "tost_alpha_0.025_via_95pct_ci"
+      },
+      "steady_err_pct": {
+        "n": 3,
+        "mean": 1.3789,
+        "sd": 1.2947,
+        "ci_lo": -1.8375,
+        "ci_hi": 4.5952,
+        "half_width": 3.2163,
+        "interval_kind": "t_ci95"
+      },
+      "bursty_err_pct": {
+        "n": 3,
+        "mean": 3.3644,
+        "sd": 2.0506,
+        "ci_lo": -1.7297,
+        "ci_hi": 8.4585,
+        "half_width": 5.0941,
+        "interval_kind": "t_ci95",
+        "warning_kind": "rapid_swing",
+        "warning_marker": "\u2021",
+        "warning_latex_marker": "\\ddagger",
+        "warned_count": 3,
+        "total_count": 3,
+        "adequacy_sources": [
+          "stats_json"
+        ]
+      },
+      "measured_interval_s": {
+        "n": 11,
+        "mean": 5.0147,
+        "sd": 0.0295,
+        "ci_lo": 4.9949,
+        "ci_hi": 5.0346,
+        "half_width": 0.0198,
+        "interval_kind": "t_ci95"
+      },
+      "sampler_step_rpcs": {
+        "n": 5,
+        "mean": 74.0,
+        "sd": 0.0,
+        "ci_lo": 74.0,
+        "ci_hi": 74.0,
+        "half_width": 0.0,
+        "interval_kind": "t_ci95"
+      },
+      "net_total_rpcs": {
+        "n": 5,
+        "mean": 275.2,
+        "sd": 1.7889,
+        "ci_lo": 272.9789,
+        "ci_hi": 277.4211,
+        "half_width": 2.2211,
+        "interval_kind": "t_ci95"
+      }
+    },
+    {
+      "arm": "1s",
+      "n_perturbation": 5,
+      "p99_ms": {
+        "n": 5,
+        "mean": 587.6076,
+        "sd": 2.2445,
+        "ci_lo": 584.8207,
+        "ci_hi": 590.3945,
+        "half_width": 2.7869,
+        "interval_kind": "t_ci95"
+      },
+      "p99_delta_ms": {
+        "delta": 0.1278,
+        "ci_lo": -3.0117,
+        "ci_hi": 3.2673,
+        "half_width": 3.1395,
+        "hedges_g": 0.054,
+        "equivalent": null,
+        "equiv_test": null
+      },
+      "p99_delta_pct": {
+        "delta": 0.0218,
+        "ci_lo": -0.5126,
+        "ci_hi": 0.5561,
+        "half_width": 0.5344,
+        "hedges_g": 0.054,
+        "equivalent": true,
+        "equiv_test": "tost_alpha_0.025_via_95pct_ci"
+      },
+      "steady_err_pct": {
+        "n": 3,
+        "mean": 1.2836,
+        "sd": 0.5038,
+        "ci_lo": 0.0321,
+        "ci_hi": 2.5352,
+        "half_width": 1.2516,
+        "interval_kind": "t_ci95"
+      },
+      "bursty_err_pct": {
+        "n": 3,
+        "mean": 1.0272,
+        "sd": 0.9461,
+        "ci_lo": -1.3232,
+        "ci_hi": 3.3775,
+        "half_width": 2.3503,
+        "interval_kind": "t_ci95"
+      },
+      "measured_interval_s": {
+        "n": 11,
+        "mean": 1.0802,
+        "sd": 0.0038,
+        "ci_lo": 1.0777,
+        "ci_hi": 1.0827,
+        "half_width": 0.0025,
+        "interval_kind": "t_ci95"
+      },
+      "sampler_step_rpcs": {
+        "n": 5,
+        "mean": 321.2,
+        "sd": 1.0954,
+        "ci_lo": 319.8398,
+        "ci_hi": 322.5602,
+        "half_width": 1.3602,
+        "interval_kind": "t_ci95"
+      },
+      "net_total_rpcs": {
+        "n": 5,
+        "mean": 769.6,
+        "sd": 2.881,
+        "ci_lo": 766.0229,
+        "ci_hi": 773.1771,
+        "half_width": 3.5771,
+        "interval_kind": "t_ci95"
+      }
+    }
+  ]
+}

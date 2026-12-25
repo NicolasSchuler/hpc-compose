@@ -38,7 +38,7 @@ use crate::job::{
     verify_annotation_numbers_by_reference, wrap_tool_label,
 };
 use crate::memory::{parse_memory_bytes, parse_slurm_memory_request_bytes};
-use crate::output::contract::StatsOutput;
+use crate::output::contract::{SamplingAdequacyOutput, StatsOutput};
 use crate::redaction::{PublishRedactor, RedactKind, extract_command_secret_values};
 use crate::shell_quote::quote_if_needed_for_display;
 use crate::spec::parse_slurm_time_limit;
@@ -991,7 +991,11 @@ pub(super) fn single_run_from_measurement(
     relabel_archive_root_paths(&mut snapshot, &dataset.read_roots());
 
     let job_id = record.job_id.clone();
-    let stats_output = StatsOutput::new(snapshot);
+    let stats_sampling_adequacy = snapshot
+        .summary
+        .is_some()
+        .then(|| SamplingAdequacyOutput::from(&sampling_adequacy));
+    let stats_output = StatsOutput::new(snapshot).with_sampling_adequacy(stats_sampling_adequacy);
     let annotations = if include_annotations {
         let facts_json = serde_json::to_value(&stats_output).ok();
         let ann_resolved = if live {
@@ -4007,6 +4011,9 @@ fn redact_live_single_run_model(
     scrub(&mut redactor, &mut model.run_health.short_reason);
     scrub(&mut redactor, &mut model.run_health.evidence_label);
     scrub_opt(&mut redactor, &mut model.sampling_adequacy.warning);
+    if let Some(sa) = model.stats_output.sampling_adequacy.as_mut() {
+        scrub_opt(&mut redactor, &mut sa.warning);
+    }
     for series in &mut model.app_metrics {
         scrub(&mut redactor, &mut series.name);
         scrub_opt(&mut redactor, &mut series.service);

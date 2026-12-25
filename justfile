@@ -457,12 +457,19 @@ docs-check: (_require-tools "mdbook" "lychee" "pa11y-ci" "typos" "markdownlint-c
     python3 -c 'import functools, http.server; http.server.ThreadingHTTPServer.request_queue_size = 128; handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory="target/mdbook"); http.server.ThreadingHTTPServer(("127.0.0.1", 3000), handler).serve_forever()' >/tmp/hpc-compose-docs-http.log 2>&1 & server_pid=$!; trap 'kill "$server_pid"' EXIT; for _ in $(seq 1 30); do if curl -fsS http://127.0.0.1:3000/ >/dev/null; then break; fi; sleep 1; done; python3 scripts/generate_agent_assets.py --check --site-dir target/mdbook --base-url http://127.0.0.1:3000; pa11y-ci --config target/pa11y-ci.json
 
 [group('gates')]
-[doc('Validate shipped examples and shellcheck helper scripts plus rendered sbatch files')]
+[doc('Validate shipped examples and artifact specs and shellcheck helper scripts plus rendered sbatch files')]
 examples-check: (_require-tools "shellcheck")
     cargo build --locked --bin hpc-compose
-    hpc_bin="${CARGO_TARGET_DIR}/debug/hpc-compose"; printf '%s\0' examples/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'echo "Validating $2"; env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" "$1" validate -f "$2"' _ "$hpc_bin"
-    shellcheck install.sh docs/brand/render.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_engine.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_eval_drills.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh scripts/test_linux.sh dev-cluster/otp-sim.sh dev-cluster/entrypoint.sh dev-cluster/simgpu/nvidia-smi companions/hpc-compose-bar/macos/scripts/bundle-app.sh
-    hpc_bin="${CARGO_TARGET_DIR}/debug/hpc-compose"; tmpdir="$(mktemp -d)"; trap 'rm -rf "$tmpdir"' EXIT; printf '%s\0' examples/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'out="$2/$(basename "$3" .yaml).sbatch"; echo "Rendering $3"; env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" "$1" render -f "$3" --output "$out"' _ "$hpc_bin" "$tmpdir"; printf '%s\0' "$tmpdir"/*.sbatch | xargs -0 -n 4 -P 8 shellcheck -e SC2034 -x -s bash
+    hpc_bin="${CARGO_TARGET_DIR}/debug/hpc-compose"; printf '%s\0' examples/*.yaml artifact/specs/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'echo "Validating $2"; env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" "$1" validate -f "$2"' _ "$hpc_bin"
+    hpc_bin="${CARGO_TARGET_DIR}/debug/hpc-compose"; printf '%s\0' artifact/specs/*.yaml | xargs -0 -n 1 -P 4 bash -euo pipefail -c 'echo "Linting $2"; env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" "$1" lint -f "$2"' _ "$hpc_bin"
+    shellcheck install.sh docs/brand/render.sh artifact/check.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_engine.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_eval_drills.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh scripts/test_linux.sh dev-cluster/otp-sim.sh dev-cluster/entrypoint.sh dev-cluster/simgpu/nvidia-smi companions/hpc-compose-bar/macos/scripts/bundle-app.sh
+    hpc_bin="${CARGO_TARGET_DIR}/debug/hpc-compose"; tmpdir="$(mktemp -d)"; trap 'rm -rf "$tmpdir"' EXIT; printf '%s\0' examples/*.yaml artifact/specs/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'stem="${3%.yaml}"; out="$2/${stem//\//_}.sbatch"; echo "Rendering $3"; env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" "$1" render -f "$3" --output "$out"' _ "$hpc_bin" "$tmpdir"; printf '%s\0' "$tmpdir"/*.sbatch | xargs -0 -n 4 -P 8 shellcheck -e SC2034 -x -s bash
+
+[group('gates')]
+[doc('Verify the ICPE 2027 offline artifact bundle end-to-end')]
+artifact-check:
+    cargo build --locked --bin hpc-compose
+    HPC_COMPOSE_BIN="${CARGO_TARGET_DIR}/debug/hpc-compose" ./artifact/check.sh offline
 
 [group('gates')]
 [doc('Run cargo-deny and dual llvm-cov coverage floors across root and companions')]
@@ -485,8 +492,8 @@ release-check: _require-cargo-subcommands
 # `ci` pairs static `lint` with `release-check` instead of running every test
 # twice, then sweeps stale workspace artifacts while keeping compiled deps warm.
 [group('gates')]
-[doc('Run all local CI gates (lint, companions, docs, examples, release) then cache-sweep')]
-ci: workflow-check lint companions-check docs-check examples-check release-check cache-sweep
+[doc('Run all local CI gates (lint, companions, docs, examples, artifact, release) then cache-sweep')]
+ci: workflow-check lint companions-check docs-check examples-check artifact-check release-check cache-sweep
 
 # Boot the local Slurm dev cluster (a login node and two compute nodes) and run
 # the real up -> sbatch -> slurmd -> sacct path end to end against every spec

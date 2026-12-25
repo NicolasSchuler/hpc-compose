@@ -1,0 +1,22 @@
+{
+  "seed": 2031,
+  "rate_rps": 1.5,
+  "warmup_s": 20.0,
+  "measure_s": 90.0,
+  "started_unix": 1797514163.975,
+  "finished_unix": 1797514273.746,
+  "total_requests": 162,
+  "measured_requests": 133,
+  "ok_measured_requests": 133,
+  "error_measured_requests": 0,
+  "latency_p50_ms": 550.271,
+  "latency_p95_ms": 588.307,
+  "latency_p99_ms": 589.837,
+  "schedule_lag_p50_ms": 0.156,
+  "schedule_lag_p95_ms": 0.378,
+  "schedule_lag_p99_ms": 0.418,
+  "schedule_lag_max_ms": 0.478,
+  "achieved_rps": 1.4778,
+  "completion_tokens": 8512,
+  "completion_tok_per_s": 94.578
+}

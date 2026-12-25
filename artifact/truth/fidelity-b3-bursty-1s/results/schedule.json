@@ -1,0 +1,115 @@
+{
+  "mode": "bursty",
+  "simulate_only": false,
+  "started_unix": 1797518447.884,
+  "finished_unix": 1797518567.889,
+  "duration_s": 120.006,
+  "intervals": [
+    {
+      "state": "active",
+      "start_unix": 1797518447.884,
+      "end_unix": 1797518454.885,
+      "iters": 8224
+    },
+    {
+      "state": "idle",
+      "start_unix": 1797518454.885,
+      "end_unix": 1797518460.885
+    },
+    {
+      "state": "active",
+      "start_unix": 1797518460.885,
+      "end_unix": 1797518467.886,
+      "iters": 8208
+    },
+    {
+      "state": "idle",
+      "start_unix": 1797518467.886,
+      "end_unix": 1797518473.886
+    },
+    {
+      "state": "active",
+      "start_unix": 1797518473.886,
+      "end_unix": 1797518480.888,
+      "iters": 8200
+    },
+    {
+      "state": "idle",
+      "start_unix": 1797518480.888,
+      "end_unix": 1797518486.888
+    },
+    {
+      "state": "active",
+      "start_unix": 1797518486.888,
+      "end_unix": 1797518493.892,
+      "iters": 8192
+    },
+    {
+      "state": "idle",
+      "start_unix": 1797518493.892,
+      "end_unix": 1797518499.892
+    },
+    {
+      "state": "active",
+      "start_unix": 1797518499.892,
+      "end_unix": 1797518506.896,
+      "iters": 8192
+    },
+    {
+      "state": "idle",
+      "start_unix": 1797518506.896,
+      "end_unix": 1797518512.897
+    },
+    {
+      "state": "active",
+      "start_unix": 1797518512.897,
+      "end_unix": 1797518519.903,
+      "iters": 8192
+    },
+    {
+      "state": "idle",
+      "start_unix": 1797518519.903,
+      "end_unix": 1797518525.903
+    },
+    {
+      "state": "active",
+      "start_unix": 1797518525.903,
+      "end_unix": 1797518532.906,
+      "iters": 8184
+    },
+    {
+      "state": "idle",
+      "start_unix": 1797518532.906,
+      "end_unix": 1797518538.907
+    },
+    {
+      "state": "active",
+      "start_unix": 1797518538.907,
+      "end_unix": 1797518545.912,
+      "iters": 8184
+    },
+    {
+      "state": "idle",
+      "start_unix": 1797518545.912,
+      "end_unix": 1797518551.912
+    },
+    {
+      "state": "active",
+      "start_unix": 1797518551.912,
+      "end_unix": 1797518558.918,
+      "iters": 8192
+    },
+    {
+      "state": "idle",
+      "start_unix": 1797518558.918,
+      "end_unix": 1797518564.919
+    },
+    {
+      "state": "active",
+      "start_unix": 1797518564.919,
+      "end_unix": 1797518567.889,
+      "iters": 3488
+    }
+  ],
+  "blackouts": []
+}

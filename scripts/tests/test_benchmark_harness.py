@@ -7,6 +7,7 @@ import datetime as dt
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -223,12 +224,51 @@ class BenchmarkHarnessTests(unittest.TestCase):
 
             # Verify every arm appears exactly once per randomized complete block.
             pert_blocks: dict[int, list[str]] = defaultdict(list)
+            port_blocks: dict[int, list[str]] = defaultdict(list)
             for t in m1["trials"]:
                 if t["scenario"] == "perturbation":
                     pert_blocks[t["block"]].append(t["arm"])
+                elif t["scenario"] == "portability":
+                    port_blocks[t["block"]].append(t["backend"])
             self.assertEqual(len(pert_blocks), 5)
             for blk, arms in pert_blocks.items():
                 self.assertEqual(sorted(arms), ["1s", "30s", "5s", "manual_loop", "off"], f"block {blk} unbalanced")
+
+            # Portability defaults to 3 alternating blocks: P->A, A->P, P->A.
+            self.assertEqual(len(port_blocks), 3)
+            self.assertEqual(port_blocks[1], ["pyxis", "apptainer"])
+            self.assertEqual(port_blocks[2], ["apptainer", "pyxis"])
+            self.assertEqual(port_blocks[3], ["pyxis", "apptainer"])
+
+    def test_breakeven_scenario_schedule_and_spec_budget_for_500_samples(self):
+        spec_text = (SPECS_DIR / "vllm-phase-eval.yaml").read_text(encoding="utf-8")
+        self.assertIn('time: "00:40:00"', spec_text)
+        self.assertIn("expect: 25m", spec_text)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rc = run_campaign.main(["--scenarios", "breakeven", "--dry-run", "--out-dir", str(root / "be")])
+            self.assertEqual(rc, 0)
+            m = json.loads((root / "be" / "campaign_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(m["scenarios"], ["breakeven"])
+            self.assertEqual(len(m["trials"]), 6)
+            be_blocks: dict[int, list[str]] = defaultdict(list)
+            for t in m["trials"]:
+                self.assertEqual(t["scenario"], "breakeven")
+                self.assertEqual(t["env"]["LM_EVAL_LIMIT"], "500")
+                be_blocks[t["block"]].append(t["serving_mode"])
+            self.assertEqual(be_blocks[1], ["cuda_graph", "enforce_eager"])
+            self.assertEqual(be_blocks[2], ["enforce_eager", "cuda_graph"])
+            self.assertEqual(be_blocks[3], ["cuda_graph", "enforce_eager"])
+
+            # Targeted multi-scenario re-run via comma-separated `--scenarios`.
+            rc2 = run_campaign.main(
+                ["--scenarios", "breakeven,portability", "--dry-run", "--out-dir", str(root / "combo")]
+            )
+            self.assertEqual(rc2, 0)
+            m2 = json.loads((root / "combo" / "campaign_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(m2["scenarios"], ["breakeven", "portability"])
+            self.assertEqual(len(m2["trials"]), 12)
 
     def test_canary_audit_and_ro_crate_validator_against_built_binary(self):
         bin_path = REPO_ROOT / "target" / "debug" / "hpc-compose"
@@ -457,21 +497,30 @@ class BenchmarkHarnessTests(unittest.TestCase):
             macros = (out_dir / "paper_macros.tex").read_text(encoding="utf-8")
 
             self.assertEqual(len(t1["rows"]), 2)
-            # Table 2 Group A: real report.html gate observed, naive fails bound/discl/gate, gap-aware passes B/D only, hpc passes all 3
+            # Table 2 Group A: real report.html gate observed; naive fails B/D/G; careful ties hpc at 1/1 across B/D/G.
             row_a = t2["group_a"][0]
             self.assertEqual(row_a["gate_observed_count"], 1)
             self.assertEqual(row_a["naive"]["bound_sound"], "0/1")
-            self.assertEqual(row_a["gap_aware"]["bound_sound"], "1/1")
-            self.assertEqual(row_a["gap_aware"]["disclosure_accurate"], "1/1")
-            self.assertEqual(row_a["gap_aware"]["gated_excluded"], "0/1")
+            self.assertEqual(row_a["careful"]["bound_sound"], "1/1")
+            self.assertEqual(row_a["careful"]["disclosure_accurate"], "1/1")
+            self.assertEqual(row_a["careful"]["gated_excluded"], "1/1")
             self.assertEqual(row_a["hpc_compose"]["all_passed"], "1/1")
-            self.assertTrue((out_dir / "table2.tex").is_file())
-            self.assertEqual(len(t2["group_b"]), 1)
+            t2_tex = (out_dir / "table2.tex").read_text(encoding="utf-8")
+            t2_md = (out_dir / "table2.md").read_text(encoding="utf-8")
+            self.assertIn("Careful (B/D/G)", t2_tex)
+            self.assertIn("Careful (B/D/G)", t2_md)
+            # Group B (simulated dev-cluster rows) is omitted from Table 2 while summary & macros are recorded.
+            self.assertNotIn("2-node worker-2 blackout", t2_tex)
+            self.assertNotIn("2-node worker-2 blackout", t2_md)
+            self.assertEqual(t2["devcluster_lifecycle"]["drills_total"], 1)
+            self.assertIn(r"\newcommand{\devclusterDrillsPassed}{1}", macros)
 
             # CI-verified within-tier ranking inversion on Short (Eager wins whole-job; CG wins eval-only), not on Long
             self.assertTrue(pe["rankings"]["short_ranking_inverted"])
             self.assertFalse(pe["rankings"]["long_ranking_inverted"])
             self.assertIn(r"\newcommand{\shortTierRankingInverted}{true}", macros)
+            self.assertIn(r"\newcommand{\breakevenPredictedLowSamples}", macros)
+            self.assertIn(r"\newcommand{\breakevenPredictedHighSamples}", macros)
 
             # Deterministic SVG
             svg_a = plot_phase_breakdown.render_phase_breakdown_svg(pe)
@@ -479,6 +528,692 @@ class BenchmarkHarnessTests(unittest.TestCase):
             self.assertEqual(svg_a, svg_b)
             self.assertIn("unattr-hatch", svg_a)
             self.assertIn("#007A59", svg_a)
+
+    def test_table1_exact_manual_fidelity_span_and_sampling_adequacy_markers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            truth_dir = root / "truth"
+            stats_dir = root / "stats"
+            stats_dir.mkdir()
+            base_epoch = 1700001000
+            trials: list[dict[str, object]] = []
+
+            # 3 blocks x 2 modes x 3 intervals = 18 fidelity trials; add out-of-window spike at -0.5s/+0.5s
+            # plus a deliberately wrong manual_baselines.json to prove strict [s0, s1] integration is used.
+            jid_counter = 500
+            for blk in (1, 2, 3):
+                for mode in ("steady", "bursty"):
+                    for iv in (1, 5, 30):
+                        jid_counter += 1
+                        jid = str(jid_counter)
+                        tid = f"fidelity-b{blk}-{mode}-{iv}s"
+                        sub = truth_dir / tid
+                        sub.mkdir(parents=True)
+                        win_start = float(base_epoch + 10)
+                        win_end = float(base_epoch + 70)
+
+                        # NVML ref at 1 Hz: steady=200 W inside [10, 70], bursty=150 W inside [10, 70],
+                        # huge 1000 W spike at t=9 and t=71 (inside +/-1.0s padding, outside [win_start, win_end]).
+                        nvml_rows = []
+                        cum_mj = 500_000.0
+                        true_p = 200.0 if mode == "steady" else 150.0
+                        for sec in range(0, 80):
+                            nvml_rows.append(
+                                {
+                                    "ts_unix": float(base_epoch + sec),
+                                    "gpu_index": 0,
+                                    "source": "nvml",
+                                    "total_energy_mj": cum_mj,
+                                }
+                            )
+                            p_w = true_p if (10 <= sec < 70) else 1000.0
+                            cum_mj += p_w * 1000.0
+                        (sub / "nvml_ref.jsonl").write_text(
+                            "\n".join(json.dumps(r) for r in nvml_rows) + "\n", encoding="utf-8"
+                        )
+
+                        # Manual CSV: +1.0% on steady (202 W), +0.5% on bursty (150.75 W) inside [10, 70],
+                        # plus 1000 W rows at t=9.5 and t=70.5 (which +/-1s padding would include, strict clip excludes!).
+                        man_p = 202.0 if mode == "steady" else 150.75
+                        man_lines = []
+                        for ts_off, pw in [(9.5, 1000.0), *[(float(s), man_p) for s in range(10, 71)], (70.5, 1000.0)]:
+                            ts_dt = dt.datetime.fromtimestamp(base_epoch + ts_off, tz=dt.timezone.utc)
+                            ts_str = ts_dt.strftime("%Y/%m/%d %H:%M:%S.%f")[:-3]
+                            man_lines.append(f"{ts_str}, 0, GPU-0, 90, {pw}")
+                        (sub / "manual.csv").write_text("\n".join(man_lines) + "\n", encoding="utf-8")
+                        # Bogus padded manual_baselines.json that must NOT be used for Table 1 fidelity.
+                        (sub / "manual_baselines.json").write_text(
+                            json.dumps({"manual_naive": {"energy_j": 999999.0}}), encoding="utf-8"
+                        )
+
+                        hpc_j = true_p * 60.0 * (0.94 if iv == 30 else 1.01)
+                        adequacy = {
+                            "tier": "coarse" if (iv == 30 or (iv == 5 and mode == "bursty")) else "good",
+                            "sample_count": 6 if iv == 30 else (27 if iv == 5 else 120),
+                            "interval_seconds": iv,
+                            "too_few_samples": iv == 30,
+                            "rapid_burst_aliasing": iv == 5 and mode == "bursty",
+                            "warning": (
+                                "Only 6 samples (every 30s)"
+                                if iv == 30
+                                else ("Utilization swung sharply (14 reversals)" if (iv == 5 and mode == "bursty") else None)
+                            ),
+                        }
+                        (stats_dir / f"stats_{jid}.json").write_text(
+                            json.dumps(
+                                {
+                                    "summary": {
+                                        "wall_seconds": 60.0,
+                                        "observed_seconds": 59.5,
+                                        "uncovered_seconds": 0.5,
+                                        "coverage_ratio": 0.9917,
+                                        "gpu_energy_joules": hpc_j,
+                                        "gpu_util_pct": {"sample_count": adequacy["sample_count"]},
+                                    },
+                                    "sampler": {"interval_seconds": iv},
+                                    "sampling_adequacy": adequacy,
+                                }
+                            ),
+                            encoding="utf-8",
+                        )
+                        trials.append(
+                            {
+                                "trial_id": tid,
+                                "scenario": "fidelity",
+                                "block": blk,
+                                "arm": f"{mode}_{iv}s",
+                                "load_mode": mode,
+                                "interval_s": iv,
+                                "job_id": jid,
+                                "truth_subdir": tid,
+                                "gpu_window_start_s": win_start,
+                                "gpu_window_end_s": win_end,
+                                "nvml_energy_j": true_p * 60.0,
+                            }
+                        )
+
+            stats_by_job = {
+                str(t["job_id"]): json.loads((stats_dir / f"stats_{t['job_id']}.json").read_text(encoding="utf-8"))
+                for t in trials
+            }
+            t1 = analyze_campaign.analyze_perturbation_and_fidelity(
+                trials, stats_by_job=stats_by_job, truth_dir=truth_dir
+            )
+            by_arm = {r["arm"]: r for r in t1["rows"]}
+            self.assertIn("manual_loop", by_arm)
+            ml = by_arm["manual_loop"]
+            self.assertAlmostEqual(ml["steady_err_pct"]["mean"], 1.0, delta=0.05)
+            self.assertAlmostEqual(ml["bursty_err_pct"]["mean"], 0.5, delta=0.05)
+            self.assertEqual(ml["steady_err_pct"]["n_blocks"], 3)
+            self.assertEqual(ml["steady_err_pct"]["n_trials"], 9)
+            self.assertEqual(ml["bursty_err_pct"]["n_blocks"], 3)
+            self.assertEqual(ml["bursty_err_pct"]["n_trials"], 9)
+
+            self.assertEqual(by_arm["30s"]["steady_err_pct"]["warning_marker"], "†")
+            self.assertEqual(by_arm["30s"]["bursty_err_pct"]["warning_marker"], "†")
+            self.assertNotIn("warning_marker", by_arm["5s"]["steady_err_pct"])
+            self.assertEqual(by_arm["5s"]["bursty_err_pct"]["warning_marker"], "‡")
+            self.assertNotIn("warning_marker", by_arm["1s"]["bursty_err_pct"])
+            self.assertIn("dagger", t1["warning_notes"])
+            self.assertIn("ddagger", t1["warning_notes"])
+
+            t1_tex = analyze_campaign.render_table1_latex(t1)
+            t1_md = analyze_campaign.render_table1_markdown(t1)
+            self.assertIn(r"\texttt{manual\_loop} & --- & $+1.0 \pm 0.0$ & $+0.5 \pm 0.0$", t1_tex)
+            self.assertIn(r"^{\dagger}$", t1_tex)
+            self.assertIn(r"^{\ddagger}$", t1_tex)
+            self.assertIn("†", t1_md)
+            self.assertIn("‡", t1_md)
+            self.assertIn("Notes:", t1_md)
+
+    def test_table2_undersampled_row1_fallback_keys_portability_breakeven_and_lifecycle_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            truth_dir = root / "truth"
+            stats_dir = root / "stats"
+            stats_dir.mkdir()
+            trials: list[dict[str, object]] = []
+
+            # 1. All 11 clean 30s undersampled runs: 6 fidelity (6 samples) + 5 perturbation (7 samples).
+            u_ids = [str(600 + i) for i in range(6)] + [str(610 + i) for i in range(5)]
+            for idx, jid in enumerate(u_ids):
+                is_fid = idx < 6
+                scount = 6 if is_fid else 7
+                trials.append(
+                    {
+                        "trial_id": f"fidelity-b{(idx // 2) + 1}-30s-{idx}" if is_fid else f"perturbation-b{idx - 5}-30s",
+                        "scenario": "fidelity" if is_fid else "perturbation",
+                        "block": ((idx // 2) + 1) if is_fid else (idx - 5),
+                        "arm": ("steady_30s" if idx % 2 == 0 else "bursty_30s") if is_fid else "30s",
+                        "load_mode": ("steady" if idx % 2 == 0 else "bursty") if is_fid else None,
+                        "metrics_enabled": True,
+                        "interval_s": 30,
+                        "job_id": jid,
+                    }
+                )
+                (stats_dir / f"stats_{jid}.json").write_text(
+                    json.dumps(
+                        {
+                            "summary": {
+                                "wall_seconds": 132.0 if is_fid else 160.0,
+                                "observed_seconds": 131.0 if is_fid else 159.0,
+                                "uncovered_seconds": 1.0,
+                                "coverage_ratio": 0.9924,
+                                "gpu_energy_joules": 50000.0,
+                                "gpu_util_pct": {"sample_count": scount},
+                            },
+                            "sampler": {"interval_seconds": 30},
+                            "sampling_adequacy": {
+                                "tier": "coarse",
+                                "sample_count": scount,
+                                "interval_seconds": 30,
+                                "too_few_samples": True,
+                                "rapid_burst_aliasing": False,
+                                "warning": f"Only {scount} samples (every 30s)",
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+
+            # 2. One blackout trial omitting inline manual_naive/manual_gap_aware to test
+            #    manual_baselines.json fallback with keys `manual_naive` and `manual_gap_aware`.
+            b_sub = truth_dir / "blackout-b1-gap30s"
+            b_sub.mkdir(parents=True)
+            (b_sub / "nvml_truth_summary.json").write_text(json.dumps({"energy_j": 15000.0}), encoding="utf-8")
+            (b_sub / "manual_baselines.json").write_text(
+                json.dumps(
+                    {
+                        "manual_naive": {"energy_j": 18500.0, "observed_s": 100.0, "uncovered_s": 0.0},
+                        "manual_gap_aware": {"energy_j": 11500.0, "observed_s": 70.0, "uncovered_s": 30.0},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            trials.append(
+                {
+                    "trial_id": "blackout-b1-gap30s",
+                    "scenario": "blackout",
+                    "interval_s": 5,
+                    "inject_blackout_s": 30,
+                    "job_id": "701",
+                    "truth_subdir": "blackout-b1-gap30s",
+                }
+            )
+            (stats_dir / "stats_701.json").write_text(
+                json.dumps(
+                    {
+                        "summary": {
+                            "wall_seconds": 100.0,
+                            "observed_seconds": 70.0,
+                            "uncovered_seconds": 30.0,
+                            "coverage_ratio": 0.70,
+                            "gpu_energy_joules": 11200.0,
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 3. Three alternating portability blocks (P->A, A->P, P->A): startup differs, eval matches.
+            port_plan = [
+                (1, "pyxis", "801", 59.0, 4750.0, 51.0, 14200.0),
+                (1, "apptainer", "802", 44.0, 2240.0, 52.0, 14250.0),
+                (2, "apptainer", "803", 43.0, 2190.0, 52.5, 14320.0),
+                (2, "pyxis", "804", 58.0, 4710.0, 51.5, 14180.0),
+                (3, "pyxis", "805", 58.5, 4730.0, 51.0, 14210.0),
+                (3, "apptainer", "806", 44.5, 2230.0, 52.0, 14290.0),
+            ]
+            for blk, backend, jid, ml_s, ml_j, ev_s, ev_j in port_plan:
+                trials.append(
+                    {
+                        "trial_id": f"portability-b{blk}-{backend}",
+                        "scenario": "portability",
+                        "block": blk,
+                        "arm": backend,
+                        "backend": backend,
+                        "job_id": jid,
+                    }
+                )
+                (stats_dir / f"stats_{jid}.json").write_text(
+                    json.dumps(
+                        {
+                            "summary": {"wall_seconds": ml_s + ev_s + 16.0, "gpu_energy_joules": ml_j + ev_j + 3000.0},
+                            "phases": {
+                                "phases": [
+                                    {"name": "model_load", "duration_seconds": ml_s, "gpu_energy_joules": ml_j},
+                                    {"name": "eval", "duration_seconds": ev_s, "gpu_energy_joules": ev_j},
+                                ]
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+
+            # 4. Measured 500-sample breakeven trials (3 alternating blocks) where CUDA-graph wins whole-job.
+            be_plan = [
+                (1, "cuda_graph", "901", 58.0, 276000.0, 268000.0),
+                (1, "enforce_eager", "902", 19.0, 284000.0, 280500.0),
+                (2, "enforce_eager", "903", 19.0, 285000.0, 281400.0),
+                (2, "cuda_graph", "904", 58.5, 276500.0, 268400.0),
+                (3, "cuda_graph", "905", 58.0, 275800.0, 267800.0),
+                (3, "enforce_eager", "906", 19.5, 284500.0, 280900.0),
+            ]
+            for blk, mode, jid, ml_s, tot_j, ev_j in be_plan:
+                trials.append(
+                    {
+                        "trial_id": f"breakeven-b{blk}-{mode}",
+                        "scenario": "breakeven",
+                        "block": blk,
+                        "serving_mode": mode,
+                        "job_id": jid,
+                        "env": {"LM_EVAL_LIMIT": "500"},
+                    }
+                )
+                (stats_dir / f"stats_{jid}.json").write_text(
+                    json.dumps(
+                        {
+                            "summary": {"wall_seconds": 1000.0, "gpu_energy_joules": tot_j, "gpu_energy_wh": tot_j / 3600.0},
+                            "phases": {
+                                "phases": [
+                                    {"name": "model_load", "duration_seconds": ml_s, "gpu_energy_joules": 4700.0},
+                                    {"name": "eval", "duration_seconds": 920.0, "gpu_energy_joules": ev_j},
+                                ]
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+
+            # Embedded report.html with run_inclusions (blackout excluded; 30s runs have energy aggregate blocked).
+            report_html = root / "report.html"
+            report_html.write_text(
+                '<html><script id="hpc-report-data" type="application/json">'
+                + json.dumps(
+                    {
+                        "mode": "comparison",
+                        "model": {
+                            "run_inclusions": [
+                                {"job_id": "701", "included_by_default": False, "exclusion_reasons": ["uptime < 95%"]},
+                                *[{"job_id": jid, "included_by_default": True, "exclusion_reasons": []} for jid in u_ids],
+                            ],
+                            "aggregates": [
+                                {
+                                    "metric": "gpu_energy_wh",
+                                    "comparable": False,
+                                    "not_comparable_reason": "too few telemetry samples (6 samples, every 30s)",
+                                }
+                            ],
+                        },
+                    }
+                )
+                + "</script></html>",
+                encoding="utf-8",
+            )
+
+            canary_path = root / "canary.json"
+            canary_path.write_text(
+                json.dumps(
+                    {
+                        "one_byte_tamper_rejected": True,
+                        "single_field_spec_drift_detected": True,
+                        "ro_crate_valid": True,
+                        "in_policy_detected": 15,
+                        "in_policy_injected": 15,
+                        "documented_boundaries": {
+                            "short_env_value_lt8_preserved": True,
+                            "opt_in_include_artifacts_preserved": True,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # Structured per-rep lifecycle JSON matching devcluster_eval_drills.sh schema.
+            lifecycle_ok = {
+                "tool_version": "hpc-compose 0.5.4",
+                "reps": 2,
+                "all_passed": True,
+                "drills": [
+                    {
+                        "id": "load-blackout",
+                        "scenario": "SimGPU blackout",
+                        "passed_reps": 2,
+                        "total_reps": 2,
+                        "repetitions": [
+                            {
+                                "rep": 1,
+                                "passed": True,
+                                "truth_energy_j": 10000.0,
+                                "manual_naive_energy_j": 12000.0,
+                                "manual_naive_error_j": 2000.0,
+                                "hpc_energy_j": 7500.0,
+                                "hpc_uncovered_s": 12.0,
+                                "hpc_coverage_ratio": 0.6,
+                                "outage_excluded": True,
+                            },
+                            {
+                                "rep": 2,
+                                "passed": True,
+                                "truth_energy_j": 10000.0,
+                                "manual_naive_energy_j": 11900.0,
+                                "manual_naive_error_j": 1900.0,
+                                "hpc_energy_j": 7450.0,
+                                "hpc_uncovered_s": 12.0,
+                                "hpc_coverage_ratio": 0.6,
+                                "outage_excluded": True,
+                            },
+                        ],
+                    },
+                    {
+                        "id": "walltime-kill",
+                        "scenario": "TIMEOUT reconciliation",
+                        "passed_reps": 2,
+                        "total_reps": 2,
+                        "repetitions": [
+                            {"rep": 1, "passed": True, "stale_active_services": 0, "verification_errors": 0},
+                            {"rep": 2, "passed": True, "stale_active_services": 0, "verification_errors": 0},
+                        ],
+                    },
+                ],
+            }
+            lifecycle_path = root / "lifecycle.json"
+            lifecycle_path.write_text(json.dumps(lifecycle_ok), encoding="utf-8")
+
+            manifest_path = root / "campaign_manifest.json"
+            manifest_path.write_text(json.dumps({"trials": trials}), encoding="utf-8")
+            out_dir = root / "out"
+
+            rc = analyze_campaign.main(
+                [
+                    "--manifest", str(manifest_path),
+                    "--stats-dir", str(stats_dir),
+                    "--truth-dir", str(truth_dir),
+                    "--report-html", str(report_html),
+                    "--canary-audit-json", str(canary_path),
+                    "--lifecycle-json", str(lifecycle_path),
+                    "--out-dir", str(out_dir),
+                ]
+            )
+            self.assertEqual(rc, 0)
+
+            t2 = json.loads((out_dir / "table2.json").read_text(encoding="utf-8"))
+            t2_tex = (out_dir / "table2.tex").read_text(encoding="utf-8")
+            t2_md = (out_dir / "table2.md").read_text(encoding="utf-8")
+            pe = json.loads((out_dir / "phase_breakdown_data.json").read_text(encoding="utf-8"))
+            macros = (out_dir / "paper_macros.tex").read_text(encoding="utf-8")
+
+            # Row 1: all 11 clean undersampled 30s runs (6-7 samples): Naive & Careful 0/11 gated, hpc-compose 11/11!
+            row1 = t2["group_a"][0]
+            self.assertEqual(row1["scenario"], "RTX 4090 30s undersampled (6-7 samples)")
+            self.assertEqual(row1["n"], 11)
+            self.assertEqual(row1["naive"]["gated_excluded"], "0/11")
+            self.assertEqual(row1["careful"]["gated_excluded"], "0/11")
+            self.assertEqual(row1["hpc_compose"]["disclosure_accurate"], "11/11")
+            self.assertEqual(row1["hpc_compose"]["gated_excluded"], "11/11")
+            self.assertIn("RTX 4090 30s undersampled (6--7 samples)", t2_tex)
+            self.assertIn("RTX 4090 30s undersampled (6-7 samples)", t2_md)
+
+            # Row 2: blackout fallback keys loaded `manual_naive` & `manual_gap_aware`, Careful ties hpc 1/1!
+            row2 = t2["group_a"][1]
+            self.assertEqual(row2["naive"]["bound_sound"], "0/1")
+            self.assertEqual(row2["careful"]["all_passed"], "1/1")
+            self.assertEqual(row2["hpc_compose"]["all_passed"], "1/1")
+
+            # Portability 3x2 alternating: startup differs (+14.7s), eval matches (~-1s, -0.6%).
+            port = t2["portability"]
+            self.assertEqual(port["n_blocks"], 3)
+            self.assertEqual(port["n_label"], "3x2")
+            self.assertTrue(port["order_alternated"])
+            self.assertGreater(port["deltas"]["model_load_s"]["delta"], 10.0)
+            self.assertLess(abs(port["deltas"]["eval_j_pct"]), 2.0)
+            self.assertIn("Pyxis vs. Apptainer (Pyxis $-$ Apptainer)", t2_tex)
+            self.assertIn("Pyxis vs. Apptainer (Pyxis - Apptainer)", t2_md)
+            self.assertIn("RO-Crate 1.1 (Process Run Crate 0.5) + SHA256SUMS", t2_tex)
+            self.assertIn("RO-Crate 1.1 (Process Run Crate 0.5) + SHA256SUMS", t2_md)
+            self.assertNotIn("SimGPU blackout", t2_tex)
+
+            # Measured 500-sample breakeven & structured lifecycle macros (zero unescaped underscores!).
+            self.assertTrue(pe["breakeven"]["measured"]["order_alternated"])
+            self.assertTrue(pe["breakeven"]["measured"]["cuda_graph_wins_whole_job"])
+            self.assertIn(r"\newcommand{\breakevenMeasuredSamples}{500}", macros)
+            self.assertIn(r"\newcommand{\breakevenMeasuredWholeWinner}{CUDA-graph}", macros)
+            for line in macros.splitlines():
+                if line.lstrip().startswith("%"):
+                    continue
+                self.assertIsNone(re.search(r"(?<!\\)_", line), f"unescaped underscore in paper_macros.tex: {line}")
+            self.assertIn(r"\newcommand{\portabilityBlocks}{3}", macros)
+            self.assertIn(r"\newcommand{\devclusterDrillsPassed}{2}", macros)
+            self.assertIn(r"\newcommand{\devclusterDrillsReps}{2}", macros)
+
+            # Both conservation_diff_j and conservation_delta_j are accepted when within tolerance.
+            for cons_key in ("conservation_diff_j", "conservation_delta_j"):
+                lc_ok = analyze_campaign.validate_lifecycle_payload(
+                    {
+                        "reps": 1,
+                        "all_passed": True,
+                        "drills": [
+                            {
+                                "id": "semantic-phases",
+                                "repetitions": [
+                                    {
+                                        "rep": 1,
+                                        "passed": True,
+                                        "conserved_within_tolerance": True,
+                                        cons_key: 0.4,
+                                        "conservation_tolerance_j": 5.0,
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                )
+                self.assertIsNotNone(lc_ok)
+                self.assertTrue(lc_ok["all_passed"])
+
+            # Structured per-rep lifecycle validation rejects violated numeric invariants & failed reps.
+            bad_cases = [
+                {**lifecycle_ok, "all_passed": False},
+                {
+                    "reps": 2,
+                    "drills": [
+                        {
+                            "id": "walltime-kill",
+                            "repetitions": [
+                                {"rep": 1, "passed": True, "stale_active_services": 1},
+                                {"rep": 2, "passed": True, "stale_active_services": 0},
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "reps": 1,
+                    "drills": [
+                        {
+                            "id": "load-blackout",
+                            "repetitions": [
+                                {"rep": 1, "passed": True, "truth_energy_j": 10000.0, "hpc_energy_j": 11000.0},
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "reps": 1,
+                    "drills": [
+                        {"id": "multinode-watchdog", "repetitions": [{"rep": 1, "passed": True, "gpu_idle_warnings": 1}]}
+                    ],
+                },
+                {
+                    "reps": 1,
+                    "drills": [
+                        {
+                            "id": "semantic-phases",
+                            "repetitions": [
+                                {
+                                    "rep": 1,
+                                    "passed": True,
+                                    "conserved_within_tolerance": True,
+                                    "conservation_diff_j": 12.5,
+                                    "conservation_tolerance_j": 5.0,
+                                }
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "reps": 1,
+                    "drills": [
+                        {
+                            "id": "semantic-phases",
+                            "repetitions": [
+                                {
+                                    "rep": 1,
+                                    "passed": True,
+                                    "conserved_within_tolerance": True,
+                                    "conservation_delta_j": 12.5,
+                                    "conservation_tolerance_j": 5.0,
+                                }
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "reps": 2,
+                    "drills": [{"id": "only-one-rep", "repetitions": [{"rep": 1, "passed": True}]}],
+                },
+            ]
+            for bad in bad_cases:
+                with self.assertRaises(ValueError, msg=f"expected ValueError for {bad}"):
+                    analyze_campaign.validate_lifecycle_payload(bad)
+
+    def test_paper_macros_has_no_unescaped_underscores_for_all_breakeven_winners(self):
+        t1 = {"equiv_margin_pct": 5.0, "rows": []}
+        t2 = {"group_a": [], "group_c": []}
+        for raw_winner, expected_tex in (
+            ("cuda_graph", "CUDA-graph"),
+            ("enforce_eager", "Eager"),
+            ("custom_mode_v2", r"custom\_mode\_v2"),
+        ):
+            pe = {
+                "cells": [],
+                "rankings": {"short_ranking_inverted": True, "long_ranking_inverted": True},
+                "breakeven": {
+                    "predicted_low_samples": 278,
+                    "predicted_high_samples": 347,
+                    "measured": {
+                        "samples": 500,
+                        "n_blocks": 3,
+                        "cells": {},
+                        "whole_job": {"diff": {"delta": -10.5}, "ci_winner": raw_winner},
+                    },
+                },
+            }
+            rendered = analyze_campaign.render_paper_macros(t1, t2, pe)
+            self.assertIn(f"\\newcommand{{\\breakevenMeasuredWholeWinner}}{{{expected_tex}}}", rendered)
+            for line in rendered.splitlines():
+                if line.lstrip().startswith("%"):
+                    continue
+                self.assertIsNone(re.search(r"(?<!\\)_", line), f"unescaped underscore in {line}")
+
+    def test_undersampled_diff_models_verifies_each_job_independently(self):
+        invoked_jobs: list[str] = []
+
+        def fake_run(cmd, **_kwargs):
+            jobs_arg = cmd[cmd.index("--jobs") + 1]
+            html_out = Path(cmd[cmd.index("--html") + 1])
+            invoked_jobs.append(jobs_arg)
+            jid = jobs_arg.split(",")[0]
+            comparable = jid == "202"  # Simulate 201 blocked, 202 NOT blocked!
+            payload = {
+                "mode": "comparison",
+                "model": {
+                    "run_inclusions": [
+                        {"job_id": jid, "included_by_default": True},
+                        {"job_id": "150", "included_by_default": True},
+                    ],
+                    "aggregates": [
+                        {
+                            "metric": "gpu_energy_wh",
+                            "comparable": comparable,
+                            "not_comparable_reason": None if comparable else "too few telemetry samples (6 samples)",
+                        }
+                    ],
+                },
+            }
+            html_out.write_text(
+                '<script id="hpc-report-data" type="application/json">' + json.dumps(payload) + "</script>",
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_root = Path(tmp) / "archive"
+            archive_root.mkdir()
+            with mock.patch("subprocess.run", side_effect=fake_run):
+                models = analyze_campaign._load_undersampled_diff_models(
+                    archive_root=archive_root,
+                    report_html=None,
+                    undersampled_job_ids=["201", "202"],
+                    healthy_ref_job_id="150",
+                    hpc_bin="hpc-compose",
+                )
+            self.assertEqual(invoked_jobs, ["201,150", "202,150"])
+            self.assertEqual(set(models.keys()), {"201", "202"})
+
+            trials = [
+                {"trial_id": "f1", "scenario": "fidelity", "interval_s": 30, "job_id": "201"},
+                {"trial_id": "p1", "scenario": "perturbation", "interval_s": 30, "job_id": "202"},
+            ]
+            stats_by_job = {
+                "201": {
+                    "summary": {"wall_seconds": 130.0, "observed_seconds": 129.0, "uncovered_seconds": 1.0, "coverage_ratio": 0.99},
+                    "sampling_adequacy": {"tier": "coarse", "sample_count": 6, "too_few_samples": True, "warning": "Only 6 samples"},
+                },
+                "202": {
+                    "summary": {"wall_seconds": 160.0, "observed_seconds": 159.0, "uncovered_seconds": 1.0, "coverage_ratio": 0.99},
+                    "sampling_adequacy": {"tier": "coarse", "sample_count": 7, "too_few_samples": True, "warning": "Only 7 samples"},
+                },
+            }
+            t2 = analyze_campaign.analyze_blackout_and_integrity(
+                trials,
+                stats_by_job=stats_by_job,
+                undersampled_diff_models=models,
+            )
+            row1 = t2["group_a"][0]
+            self.assertEqual(row1["n"], 2)
+            self.assertEqual(row1["hpc_compose"]["disclosure_accurate"], "2/2")
+            # Only 201 was blocked in its independent diff check; 202 must NOT inherit 201's block!
+            self.assertEqual(row1["hpc_compose"]["gated_excluded"], "1/2")
+            self.assertEqual(row1["diff_checked_count"], 2)
+            self.assertTrue(row1["diff_checked"])
+
+    def test_collect_trial_outputs_does_not_duplicate_payload_results_subdir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            t_dir = root / "truth" / "trial-1"
+            t_dir.mkdir(parents=True)
+            job_meta = root / "meta" / "101"
+            (job_meta / "results").mkdir(parents=True)
+            (job_meta / "artifacts" / "payload" / "results").mkdir(parents=True)
+            (job_meta / "results" / "latency_summary.json").write_text(
+                json.dumps({"latency_p50_ms": 10.0, "latency_p99_ms": 20.0}),
+                encoding="utf-8",
+            )
+            (job_meta / "artifacts" / "payload" / "results" / "latency_summary.json").write_text(
+                json.dumps({"latency_p50_ms": 10.0, "latency_p99_ms": 20.0}),
+                encoding="utf-8",
+            )
+            (job_meta / "artifacts" / "payload" / "results" / "extra.json").write_text("{}", encoding="utf-8")
+
+            post = run_campaign.collect_and_score_trial_outputs(
+                {"trial_id": "trial-1", "scenario": "perturbation", "inject_blackout_s": None},
+                t_dir=t_dir,
+                job_metadata_dir=job_meta,
+            )
+            self.assertEqual(post["copied_results"], ["extra.json", "latency_summary.json"])
+            self.assertFalse((t_dir / "results" / "results").exists())
+            self.assertTrue((t_dir / "results" / "latency_summary.json").is_file())
+            self.assertTrue((t_dir / "results" / "extra.json").is_file())
 
 
 if __name__ == "__main__":

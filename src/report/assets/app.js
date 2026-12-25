@@ -4196,7 +4196,7 @@ function renderComparison(model, view) {
     }
     if (analysis.sampling_interval_warning) {
       const sw = el("span", "pill pill-warn", "▲ " + capitalizeFirst(analysis.sampling_interval_warning));
-      sw.title = "GPU energy, idle GPU time and GPU utilization are withheld when runs used different sampling intervals; wall time remains comparable.";
+      sw.title = "GPU energy, idle GPU time and GPU utilization are withheld when sampling intervals differ or a run has too few samples; wall time remains comparable.";
       bar.appendChild(sw);
     }
     // The marker and the way back sit at the end of the bar, so the count
@@ -4299,9 +4299,19 @@ function renderComparison(model, view) {
       const statLine = el("div", "kpi-sub");
       if (!c) {
         big.textContent = ND;
-        if (spec.sampling_sensitive && analysis.sampling_interval_warning) {
-          statLine.textContent = "withheld: different sampling intervals";
-          statLine.title = capitalizeFirst(analysis.sampling_interval_warning);
+        const withheldReason = tileSamplingWithheldReason(
+          spec,
+          runs,
+          selection,
+          lead.baseline_level,
+          lead.treatment_level,
+          model.selected_factor,
+          model.tolerances || {}
+        );
+        if (withheldReason != null) {
+          const tooFew = withheldReason.indexOf("too few telemetry samples") >= 0;
+          statLine.textContent = tooFew ? "withheld: too few telemetry samples" : "withheld: different sampling intervals";
+          statLine.title = capitalizeFirst(withheldReason);
         } else {
           statLine.textContent = factor ? ("no values for two " + factor + " levels") : "no primary factor to compare";
         }
@@ -4450,110 +4460,6 @@ function renderComparison(model, view) {
     phaseFold.tools.appendChild(el("span", "pill pill-auth", "By-phase focus"));
   }
   const phaseBody = phaseFold.body;
-  function computePhaseDeltas(modelRuns, inclusions, sel, selectedFactor, tol) {
-    if (!modelRuns || modelRuns.length !== inclusions.length) return null;
-    const groups = factorGroups(inclusions, sel);
-    const pairs = [];
-    if (groups.baseline != null && groups.treatments.length > 0) {
-      for (const t of groups.treatments) {
-        pairs.push([
-          groups.levels[groups.baseline],
-          groups.includedIdx[groups.baseline],
-          groups.levels[t],
-          groups.includedIdx[t]
-        ]);
-      }
-    } else {
-      const countedIdx = [];
-      for (let i = 0; i < sel.length; i++) if (sel[i]) countedIdx.push(i);
-      if (countedIdx.length === 2) {
-        const i0 = countedIdx[0], i1 = countedIdx[1];
-        pairs.push([inclusions[i0].job_id, [i0], inclusions[i1].job_id, [i1]]);
-      }
-    }
-    if (!pairs.length) return [];
-    const factorIsSampling = isSamplingIntervalFactor(selectedFactor);
-    const out = [];
-    for (const [baseLabel, baseIndices, treatLabel, treatIndices] of pairs) {
-      const order = [];
-      for (const idx of baseIndices.concat(treatIndices)) {
-        const run = modelRuns[idx];
-        if (!run) continue;
-        const bands = (run.phase_bands || [])
-          .filter(b => b.track === "main" && b.name !== "queue")
-          .slice()
-          .sort((a, b) => (a.start_unix || 0) - (b.start_unix || 0));
-        for (const band of bands) {
-          if (order.indexOf(band.name) < 0) order.push(band.name);
-        }
-      }
-      const meanWall = indices => {
-        const vals = indices
-          .map(idx => inclusions[idx] && inclusions[idx].wall_seconds)
-          .filter(v => v != null && isFinite(v));
-        return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-      };
-      const baseWall = meanWall(baseIndices);
-      const treatWall = meanWall(treatIndices);
-      const wallDeltaS = (baseWall != null && treatWall != null) ? (treatWall - baseWall) : null;
-      const collectPhase = (indices, phaseName) => {
-        const durs = [], energies = [], presentIdx = [];
-        for (const idx of indices) {
-          const run = modelRuns[idx];
-          if (!run) continue;
-          const matching = (run.phase_bands || []).filter(b => b.track === "main" && b.name === phaseName);
-          if (!matching.length) continue;
-          presentIdx.push(idx);
-          durs.push(matching.reduce((s, b) => s + (b.duration_seconds || 0), 0));
-          if (matching.every(b => b.gpu_energy_wh != null && isFinite(b.gpu_energy_wh))) {
-            energies.push(matching.reduce((s, b) => s + b.gpu_energy_wh, 0));
-          }
-        }
-        return [durs, energies, presentIdx];
-      };
-      for (const phaseName of order) {
-        const [baseDurs, baseE, basePresent] = collectPhase(baseIndices, phaseName);
-        const [treatDurs, treatE, treatPresent] = collectPhase(treatIndices, phaseName);
-        if (!baseDurs.length || !treatDurs.length) continue;
-        const meanBaseS = baseDurs.reduce((a, b) => a + b, 0) / baseDurs.length;
-        const meanTreatS = treatDurs.reduce((a, b) => a + b, 0) / treatDurs.length;
-        const deltaS = meanTreatS - meanBaseS;
-        const deltaPct = meanBaseS > 0 ? round2(deltaS / meanBaseS * 100) : null;
-        const shareOfWallDeltaPct = (wallDeltaS != null && Math.abs(wallDeltaS) >= 0.5)
-          ? round2(deltaS / wallDeltaS * 100)
-          : null;
-        const combinedPresent = basePresent.concat(treatPresent).map(idx => inclusions[idx]).filter(Boolean);
-        const energyComparable = !factorIsSampling
-          && samplingIntervalComparable(combinedPresent) == null
-          && uptimeComparableReason(combinedPresent, tol) == null
-          && combinedPresent.every(r => r.gpu_energy_evidence !== "partial_node_scope");
-        let energyBaseWh = null, energyTreatWh = null, energyDeltaWh = null;
-        if (energyComparable && baseE.length === basePresent.length && treatE.length === treatPresent.length && baseE.length && treatE.length) {
-          const eb = baseE.reduce((a, b) => a + b, 0) / baseE.length;
-          const et = treatE.reduce((a, b) => a + b, 0) / treatE.length;
-          energyBaseWh = round4(eb);
-          energyTreatWh = round4(et);
-          energyDeltaWh = round4(et - eb);
-        }
-        out.push({
-          phase: phaseName,
-          baseline_level: baseLabel,
-          treatment_level: treatLabel,
-          n_base: baseDurs.length,
-          n_treat: treatDurs.length,
-          mean_base_s: round2(meanBaseS),
-          mean_treat_s: round2(meanTreatS),
-          delta_s: round2(deltaS),
-          delta_pct: deltaPct,
-          share_of_wall_delta_pct: shareOfWallDeltaPct,
-          energy_base_wh: energyBaseWh,
-          energy_treat_wh: energyTreatWh,
-          energy_delta_wh: energyDeltaWh
-        });
-      }
-    }
-    return out;
-  }
   function summarizePhaseDriverClient(deltas) {
     if (!deltas || !deltas.length) return null;
     const first = deltas[0];

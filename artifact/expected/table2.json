@@ -1,0 +1,330 @@
+{
+  "group_a": [
+    {
+      "scenario": "RTX 4090 30s undersampled (6-7 samples)",
+      "tier": "replay, real RTX 4090",
+      "kind": "undersampled",
+      "n": 11,
+      "naive": {
+        "all_passed": "0/11",
+        "bound_sound": "\u2014",
+        "disclosure_accurate": "0/11",
+        "gated_excluded": "0/11"
+      },
+      "careful": {
+        "all_passed": "0/11",
+        "bound_sound": "\u2014",
+        "disclosure_accurate": "0/11",
+        "gated_excluded": "0/11"
+      },
+      "hpc_compose": {
+        "all_passed": "11/11",
+        "bound_sound": "\u2014",
+        "disclosure_accurate": "11/11",
+        "gated_excluded": "11/11"
+      },
+      "stats_warned_count": 11,
+      "diff_blocked_count": 11,
+      "diff_checked": true,
+      "diff_checked_count": 11,
+      "mean_sample_count": 6.45,
+      "mean_coverage_ratio": 0.9879
+    },
+    {
+      "scenario": "RTX 4090 30s load-transition blackout",
+      "tier": "replay, real RTX 4090",
+      "kind": "blackout",
+      "n": 5,
+      "naive": {
+        "all_passed": "0/5",
+        "bound_sound": "0/5",
+        "disclosure_accurate": "0/5",
+        "gated_excluded": "0/5"
+      },
+      "careful": {
+        "all_passed": "5/5",
+        "bound_sound": "5/5",
+        "disclosure_accurate": "5/5",
+        "gated_excluded": "5/5"
+      },
+      "hpc_compose": {
+        "all_passed": "5/5",
+        "bound_sound": "5/5",
+        "disclosure_accurate": "5/5",
+        "gated_excluded": "5/5"
+      },
+      "gate_observed_count": 5
+    },
+    {
+      "scenario": "RTX 4090 120s load-transition blackout",
+      "tier": "replay, real RTX 4090",
+      "kind": "blackout",
+      "n": 5,
+      "naive": {
+        "all_passed": "0/5",
+        "bound_sound": "0/5",
+        "disclosure_accurate": "0/5",
+        "gated_excluded": "0/5"
+      },
+      "careful": {
+        "all_passed": "5/5",
+        "bound_sound": "5/5",
+        "disclosure_accurate": "5/5",
+        "gated_excluded": "5/5"
+      },
+      "hpc_compose": {
+        "all_passed": "5/5",
+        "bound_sound": "5/5",
+        "disclosure_accurate": "5/5",
+        "gated_excluded": "5/5"
+      },
+      "gate_observed_count": 5
+    }
+  ],
+  "portability": {
+    "scenario": "Pyxis vs. Apptainer (Pyxis - Apptainer)",
+    "tier": "replay, real RTX 4090",
+    "n_blocks": 2,
+    "n_pyxis": 2,
+    "n_apptainer": 2,
+    "n_label": "2x2",
+    "order_alternated": false,
+    "delta_direction": "pyxis_minus_apptainer",
+    "pyxis": {
+      "model_load_s": {
+        "n": 2,
+        "mean": 58.5,
+        "sd": 0.7071,
+        "ci_lo": 58.0,
+        "ci_hi": 59.0,
+        "half_width": 0.5,
+        "interval_kind": "observed_range"
+      },
+      "model_load_j": {
+        "n": 2,
+        "mean": 4742.555,
+        "sd": 41.7971,
+        "ci_lo": 4713.0,
+        "ci_hi": 4772.11,
+        "half_width": 29.555,
+        "interval_kind": "observed_range"
+      },
+      "eval_s": {
+        "n": 2,
+        "mean": 51.0,
+        "sd": 0.0,
+        "ci_lo": 51.0,
+        "ci_hi": 51.0,
+        "half_width": 0.0,
+        "interval_kind": "observed_range"
+      },
+      "eval_j": {
+        "n": 2,
+        "mean": 14173.225,
+        "sd": 52.234,
+        "ci_lo": 14136.29,
+        "ci_hi": 14210.16,
+        "half_width": 36.935,
+        "interval_kind": "observed_range"
+      },
+      "wall_s": {
+        "n": 2,
+        "mean": 126.5,
+        "sd": 0.7071,
+        "ci_lo": 126.0,
+        "ci_hi": 127.0,
+        "half_width": 0.5,
+        "interval_kind": "observed_range"
+      },
+      "total_j": {
+        "n": 2,
+        "mean": 21959.93,
+        "sd": 35.1432,
+        "ci_lo": 21935.08,
+        "ci_hi": 21984.78,
+        "half_width": 24.85,
+        "interval_kind": "observed_range"
+      }
+    },
+    "apptainer": {
+      "model_load_s": {
+        "n": 2,
+        "mean": 44.0,
+        "sd": 0.0,
+        "ci_lo": 44.0,
+        "ci_hi": 44.0,
+        "half_width": 0.0,
+        "interval_kind": "observed_range"
+      },
+      "model_load_j": {
+        "n": 2,
+        "mean": 2222.525,
+        "sd": 53.0684,
+        "ci_lo": 2185.0,
+        "ci_hi": 2260.05,
+        "half_width": 37.525,
+        "interval_kind": "observed_range"
+      },
+      "eval_s": {
+        "n": 2,
+        "mean": 52.5,
+        "sd": 0.7071,
+        "ci_lo": 52.0,
+        "ci_hi": 53.0,
+        "half_width": 0.5,
+        "interval_kind": "observed_range"
+      },
+      "eval_j": {
+        "n": 2,
+        "mean": 14313.6,
+        "sd": 123.1356,
+        "ci_lo": 14226.53,
+        "ci_hi": 14400.67,
+        "half_width": 87.07,
+        "interval_kind": "observed_range"
+      },
+      "wall_s": {
+        "n": 2,
+        "mean": 112.0,
+        "sd": 0.0,
+        "ci_lo": 112.0,
+        "ci_hi": 112.0,
+        "half_width": 0.0,
+        "interval_kind": "observed_range"
+      },
+      "total_j": {
+        "n": 2,
+        "mean": 19862.45,
+        "sd": 200.5496,
+        "ci_lo": 19720.64,
+        "ci_hi": 20004.26,
+        "half_width": 141.81,
+        "interval_kind": "observed_range"
+      }
+    },
+    "deltas": {
+      "model_load_s": {
+        "delta": 14.5,
+        "ci_lo": 8.1469,
+        "ci_hi": 20.8531,
+        "half_width": 6.3531,
+        "hedges_g": 16.571,
+        "equivalent": null,
+        "equiv_test": null
+      },
+      "model_load_j": {
+        "delta": 2520.03,
+        "ci_lo": 2272.7214,
+        "ci_hi": 2767.3386,
+        "half_width": 247.3086,
+        "hedges_g": 30.147,
+        "equivalent": null,
+        "equiv_test": null
+      },
+      "model_load_j_pct": 113.39,
+      "eval_s": {
+        "delta": -1.5,
+        "ci_lo": -7.8531,
+        "ci_hi": 4.8531,
+        "half_width": 6.3531,
+        "hedges_g": -1.714,
+        "equivalent": null,
+        "equiv_test": null
+      },
+      "eval_j": {
+        "delta": -140.375,
+        "ci_lo": -1065.0579,
+        "ci_hi": 784.3079,
+        "half_width": 924.6829,
+        "hedges_g": -0.848,
+        "equivalent": null,
+        "equiv_test": null
+      },
+      "eval_j_pct": -0.98,
+      "wall_s": {
+        "delta": 14.5,
+        "ci_lo": 8.1469,
+        "ci_hi": 20.8531,
+        "half_width": 6.3531,
+        "hedges_g": 16.571,
+        "equivalent": null,
+        "equiv_test": null
+      },
+      "total_j": {
+        "delta": 2097.48,
+        "ci_lo": 342.3905,
+        "ci_hi": 3852.5695,
+        "half_width": 1755.0895,
+        "hedges_g": 8.325,
+        "equivalent": null,
+        "equiv_test": null
+      }
+    },
+    "summary_text": "model_load: +14.5 s (+2520 J); eval: -1.5 s (-140 J, -1.0%)"
+  },
+  "group_c": [
+    {
+      "check": "1-byte bundle tamper",
+      "result": "rejected"
+    },
+    {
+      "check": "Single-field spec drift (`slurm.time`)",
+      "result": "detected"
+    },
+    {
+      "check": "RO-Crate 1.1 (Process Run Crate 0.5) + SHA256SUMS",
+      "result": "valid"
+    },
+    {
+      "check": "Redaction canaries (in-policy / boundaries)",
+      "result": "15/15 caught; 2/2 documented boundaries verified"
+    }
+  ],
+  "devcluster_lifecycle": {
+    "format": "legacy_list",
+    "tool_version": null,
+    "reps": 3,
+    "drills_total": 5,
+    "drills_passed": 5,
+    "repetitions_total": 15,
+    "repetitions_passed": 15,
+    "all_passed": true,
+    "drills": [
+      {
+        "id": "drill_1",
+        "scenario": "SimGPU 250W-to-25W blackout (analytic)",
+        "tier": "known answer, simgpu",
+        "passed": true,
+        "result": "3/3 outage-excluded; naive diverged >100 J from analytic truth"
+      },
+      {
+        "id": "drill_2",
+        "scenario": "1-of-2-node GPU collector outage",
+        "tier": "known answer, simgpu",
+        "passed": true,
+        "result": "3/3 degraded 1/2-node coverage; unsafe idle alert suppressed"
+      },
+      {
+        "id": "drill_3",
+        "scenario": "Slurm walltime TIMEOUT reconciliation",
+        "tier": "live Slurm dev-cluster",
+        "passed": true,
+        "result": "3/3 reconciled cleanly; zero stale active service states"
+      },
+      {
+        "id": "drill_4",
+        "scenario": "Restart + complete_on + graceful cancel",
+        "tier": "live Slurm dev-cluster",
+        "passed": true,
+        "result": "3/3 server kept warm, clean teardown, partial artifact salvaged"
+      },
+      {
+        "id": "drill_5",
+        "scenario": "Marker+log phases & conservation",
+        "tier": "live Slurm dev-cluster",
+        "passed": true,
+        "result": "3/3 live phase events and --by-phase conserved within tolerance"
+      }
+    ]
+  }
+}

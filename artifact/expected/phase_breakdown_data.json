@@ -1,0 +1,509 @@
+{
+  "cells": [
+    {
+      "duration_tier": "short",
+      "serving_mode": "cuda_graph",
+      "label": "CUDA-graph",
+      "n": 5,
+      "phases_s": {
+        "model_load": {
+          "n": 5,
+          "mean": 58.4,
+          "sd": 0.5477,
+          "ci_lo": 57.7199,
+          "ci_hi": 59.0801,
+          "half_width": 0.6801,
+          "interval_kind": "t_ci95"
+        },
+        "warmup": {
+          "n": 5,
+          "mean": 14.0,
+          "sd": 0.0,
+          "ci_lo": 14.0,
+          "ci_hi": 14.0,
+          "half_width": 0.0,
+          "interval_kind": "t_ci95"
+        },
+        "eval_active": {
+          "n": 5,
+          "mean": 46.0,
+          "sd": 0.0,
+          "ci_lo": 46.0,
+          "ci_hi": 46.0,
+          "half_width": 0.0,
+          "interval_kind": "t_ci95"
+        },
+        "eval_undeclared_idle": {
+          "n": 5,
+          "mean": 5.0,
+          "sd": 0.0,
+          "ci_lo": 5.0,
+          "ci_hi": 5.0,
+          "half_width": 0.0,
+          "interval_kind": "t_ci95"
+        },
+        "teardown": {
+          "n": 5,
+          "mean": 3.2,
+          "sd": 0.4472,
+          "ci_lo": 2.6447,
+          "ci_hi": 3.7553,
+          "half_width": 0.5553,
+          "interval_kind": "t_ci95"
+        },
+        "unattributed": {
+          "n": 5,
+          "mean": 0.0,
+          "sd": 0.0,
+          "ci_lo": 0.0,
+          "ci_hi": 0.0,
+          "half_width": 0.0,
+          "interval_kind": "t_ci95"
+        }
+      },
+      "total_wall_s": {
+        "n": 5,
+        "mean": 126.6,
+        "sd": 0.5477,
+        "ci_lo": 125.9199,
+        "ci_hi": 127.2801,
+        "half_width": 0.6801,
+        "interval_kind": "t_ci95"
+      },
+      "total_gpu_wh": {
+        "n": 5,
+        "mean": 6.1401,
+        "sd": 0.0113,
+        "ci_lo": 6.126,
+        "ci_hi": 6.1541,
+        "half_width": 0.0141,
+        "interval_kind": "t_ci95"
+      },
+      "whole_job_j_per_sample": {
+        "n": 5,
+        "mean": 884.1661,
+        "sd": 1.6335,
+        "ci_lo": 882.1379,
+        "ci_hi": 886.1943,
+        "half_width": 2.0282,
+        "interval_kind": "t_ci95"
+      },
+      "eval_only_j_per_sample": {
+        "n": 5,
+        "mean": 568.2886,
+        "sd": 1.0789,
+        "ci_lo": 566.949,
+        "ci_hi": 569.6281,
+        "half_width": 1.3396,
+        "interval_kind": "t_ci95"
+      }
+    },
+    {
+      "duration_tier": "short",
+      "serving_mode": "enforce_eager",
+      "label": "Eager",
+      "n": 5,
+      "phases_s": {
+        "model_load": {
+          "n": 5,
+          "mean": 19.0,
+          "sd": 0.0,
+          "ci_lo": 19.0,
+          "ci_hi": 19.0,
+          "half_width": 0.0,
+          "interval_kind": "t_ci95"
+        },
+        "warmup": {
+          "n": 5,
+          "mean": 14.0,
+          "sd": 0.0,
+          "ci_lo": 14.0,
+          "ci_hi": 14.0,
+          "half_width": 0.0,
+          "interval_kind": "t_ci95"
+        },
+        "eval_active": {
+          "n": 5,
+          "mean": 47.4,
+          "sd": 0.5477,
+          "ci_lo": 46.7199,
+          "ci_hi": 48.0801,
+          "half_width": 0.6801,
+          "interval_kind": "t_ci95"
+        },
+        "eval_undeclared_idle": {
+          "n": 5,
+          "mean": 5.0,
+          "sd": 0.0,
+          "ci_lo": 5.0,
+          "ci_hi": 5.0,
+          "half_width": 0.0,
+          "interval_kind": "t_ci95"
+        },
+        "teardown": {
+          "n": 5,
+          "mean": 3.0,
+          "sd": 0.0,
+          "ci_lo": 3.0,
+          "ci_hi": 3.0,
+          "half_width": 0.0,
+          "interval_kind": "t_ci95"
+        },
+        "unattributed": {
+          "n": 5,
+          "mean": 0.0,
+          "sd": 0.0,
+          "ci_lo": 0.0,
+          "ci_hi": 0.0,
+          "half_width": 0.0,
+          "interval_kind": "t_ci95"
+        }
+      },
+      "total_wall_s": {
+        "n": 5,
+        "mean": 88.4,
+        "sd": 0.5477,
+        "ci_lo": 87.7199,
+        "ci_hi": 89.0801,
+        "half_width": 0.6801,
+        "interval_kind": "t_ci95"
+      },
+      "total_gpu_wh": {
+        "n": 5,
+        "mean": 5.0267,
+        "sd": 0.0202,
+        "ci_lo": 5.0017,
+        "ci_hi": 5.0517,
+        "half_width": 0.025,
+        "interval_kind": "t_ci95"
+      },
+      "whole_job_j_per_sample": {
+        "n": 5,
+        "mean": 723.8458,
+        "sd": 2.9031,
+        "ci_lo": 720.2411,
+        "ci_hi": 727.4504,
+        "half_width": 3.6047,
+        "interval_kind": "t_ci95"
+      },
+      "eval_only_j_per_sample": {
+        "n": 5,
+        "mean": 580.719,
+        "sd": 2.8015,
+        "ci_lo": 577.2405,
+        "ci_hi": 584.1974,
+        "half_width": 3.4784,
+        "interval_kind": "t_ci95"
+      }
+    },
+    {
+      "duration_tier": "long",
+      "serving_mode": "cuda_graph",
+      "label": "CUDA-graph",
+      "n": 5,
+      "phases_s": {
+        "model_load": {
+          "n": 5,
+          "mean": 58.2,
+          "sd": 0.4472,
+          "ci_lo": 57.6447,
+          "ci_hi": 58.7553,
+          "half_width": 0.5553,
+          "interval_kind": "t_ci95"
+        },
+        "warmup": {
+          "n": 5,
+          "mean": 14.0,
+          "sd": 0.0,
+          "ci_lo": 14.0,
+          "ci_hi": 14.0,
+          "half_width": 0.0,
+          "interval_kind": "t_ci95"
+        },
+        "eval_active": {
+          "n": 5,
+          "mean": 141.8,
+          "sd": 1.0954,
+          "ci_lo": 140.4398,
+          "ci_hi": 143.1602,
+          "half_width": 1.3602,
+          "interval_kind": "t_ci95"
+        },
+        "eval_undeclared_idle": {
+          "n": 5,
+          "mean": 5.6,
+          "sd": 0.5477,
+          "ci_lo": 4.9199,
+          "ci_hi": 6.2801,
+          "half_width": 0.6801,
+          "interval_kind": "t_ci95"
+        },
+        "teardown": {
+          "n": 5,
+          "mean": 3.2,
+          "sd": 0.4472,
+          "ci_lo": 2.6447,
+          "ci_hi": 3.7553,
+          "half_width": 0.5553,
+          "interval_kind": "t_ci95"
+        },
+        "unattributed": {
+          "n": 5,
+          "mean": 0.0,
+          "sd": 0.0,
+          "ci_lo": 0.0,
+          "ci_hi": 0.0,
+          "half_width": 0.0,
+          "interval_kind": "t_ci95"
+        }
+      },
+      "total_wall_s": {
+        "n": 5,
+        "mean": 222.8,
+        "sd": 1.3038,
+        "ci_lo": 221.1811,
+        "ci_hi": 224.4189,
+        "half_width": 1.6189,
+        "interval_kind": "t_ci95"
+      },
+      "total_gpu_wh": {
+        "n": 5,
+        "mean": 14.2957,
+        "sd": 0.0937,
+        "ci_lo": 14.1794,
+        "ci_hi": 14.412,
+        "half_width": 0.1163,
+        "interval_kind": "t_ci95"
+      },
+      "whole_job_j_per_sample": {
+        "n": 5,
+        "mean": 643.3076,
+        "sd": 4.2169,
+        "ci_lo": 638.0718,
+        "ci_hi": 648.5435,
+        "half_width": 5.2359,
+        "interval_kind": "t_ci95"
+      },
+      "eval_only_j_per_sample": {
+        "n": 5,
+        "mean": 546.3123,
+        "sd": 3.7173,
+        "ci_lo": 541.6968,
+        "ci_hi": 550.9278,
+        "half_width": 4.6155,
+        "interval_kind": "t_ci95"
+      }
+    },
+    {
+      "duration_tier": "long",
+      "serving_mode": "enforce_eager",
+      "label": "Eager",
+      "n": 5,
+      "phases_s": {
+        "model_load": {
+          "n": 5,
+          "mean": 19.0,
+          "sd": 0.0,
+          "ci_lo": 19.0,
+          "ci_hi": 19.0,
+          "half_width": 0.0,
+          "interval_kind": "t_ci95"
+        },
+        "warmup": {
+          "n": 5,
+          "mean": 14.2,
+          "sd": 0.4472,
+          "ci_lo": 13.6447,
+          "ci_hi": 14.7553,
+          "half_width": 0.5553,
+          "interval_kind": "t_ci95"
+        },
+        "eval_active": {
+          "n": 5,
+          "mean": 147.0,
+          "sd": 0.0,
+          "ci_lo": 147.0,
+          "ci_hi": 147.0,
+          "half_width": 0.0,
+          "interval_kind": "t_ci95"
+        },
+        "eval_undeclared_idle": {
+          "n": 5,
+          "mean": 5.0,
+          "sd": 0.0,
+          "ci_lo": 5.0,
+          "ci_hi": 5.0,
+          "half_width": 0.0,
+          "interval_kind": "t_ci95"
+        },
+        "teardown": {
+          "n": 5,
+          "mean": 3.0,
+          "sd": 0.0,
+          "ci_lo": 3.0,
+          "ci_hi": 3.0,
+          "half_width": 0.0,
+          "interval_kind": "t_ci95"
+        },
+        "unattributed": {
+          "n": 5,
+          "mean": 0.0,
+          "sd": 0.0,
+          "ci_lo": 0.0,
+          "ci_hi": 0.0,
+          "half_width": 0.0,
+          "interval_kind": "t_ci95"
+        }
+      },
+      "total_wall_s": {
+        "n": 5,
+        "mean": 188.2,
+        "sd": 0.4472,
+        "ci_lo": 187.6447,
+        "ci_hi": 188.7553,
+        "half_width": 0.5553,
+        "interval_kind": "t_ci95"
+      },
+      "total_gpu_wh": {
+        "n": 5,
+        "mean": 13.4684,
+        "sd": 0.0277,
+        "ci_lo": 13.4339,
+        "ci_hi": 13.5028,
+        "half_width": 0.0345,
+        "interval_kind": "t_ci95"
+      },
+      "whole_job_j_per_sample": {
+        "n": 5,
+        "mean": 606.0766,
+        "sd": 1.2485,
+        "ci_lo": 604.5264,
+        "ci_hi": 607.6268,
+        "half_width": 1.5502,
+        "interval_kind": "t_ci95"
+      },
+      "eval_only_j_per_sample": {
+        "n": 5,
+        "mean": 561.3882,
+        "sd": 1.4702,
+        "ci_lo": 559.5628,
+        "ci_hi": 563.2136,
+        "half_width": 1.8254,
+        "interval_kind": "t_ci95"
+      }
+    }
+  ],
+  "rankings": {
+    "definition": "within_tier_whole_job_vs_eval_only_welch_ci95_excludes_zero",
+    "short_whole_job": {
+      "diff": {
+        "delta": 160.3203,
+        "ci_lo": 156.7121,
+        "ci_hi": 163.9285,
+        "half_width": 3.6082,
+        "hedges_g": 61.476,
+        "equivalent": null,
+        "equiv_test": null
+      },
+      "ci_winner": "enforce_eager",
+      "point_winner": "enforce_eager"
+    },
+    "short_eval_only": {
+      "diff": {
+        "delta": -12.4304,
+        "ci_lo": -15.8548,
+        "ci_hi": -9.006,
+        "half_width": 3.4244,
+        "hedges_g": -5.289,
+        "equivalent": null,
+        "equiv_test": null
+      },
+      "ci_winner": "cuda_graph",
+      "point_winner": "cuda_graph"
+    },
+    "long_whole_job": {
+      "diff": {
+        "delta": 37.231,
+        "ci_lo": 32.0522,
+        "ci_hi": 42.4098,
+        "half_width": 5.1788,
+        "hedges_g": 10.814,
+        "equivalent": null,
+        "equiv_test": null
+      },
+      "ci_winner": "enforce_eager",
+      "point_winner": "enforce_eager"
+    },
+    "long_eval_only": {
+      "diff": {
+        "delta": -15.0759,
+        "ci_lo": -19.6224,
+        "ci_hi": -10.5294,
+        "half_width": 4.5465,
+        "hedges_g": -4.817,
+        "equivalent": null,
+        "equiv_test": null
+      },
+      "ci_winner": "cuda_graph",
+      "point_winner": "cuda_graph"
+    },
+    "short_ranking_inverted": true,
+    "long_ranking_inverted": true
+  },
+  "breakeven": {
+    "tiers": {
+      "short": {
+        "samples": 25,
+        "overhead_delta_j": {
+          "delta": 4318.768,
+          "ci_lo": 4265.1883,
+          "ci_hi": 4372.3477,
+          "half_width": 53.5797,
+          "hedges_g": 111.763,
+          "equivalent": null,
+          "equiv_test": null
+        },
+        "eval_savings_j_per_sample": {
+          "delta": 12.4304,
+          "ci_lo": 9.006,
+          "ci_hi": 15.8548,
+          "half_width": 3.4244,
+          "hedges_g": 5.289,
+          "equivalent": null,
+          "equiv_test": null
+        },
+        "implied_samples": 347.4,
+        "ci_low_samples": 269.0,
+        "ci_high_samples": 485.5
+      },
+      "long": {
+        "samples": 80,
+        "overhead_delta_j": {
+          "delta": 4184.554,
+          "ci_lo": 4104.1061,
+          "ci_hi": 4265.0019,
+          "half_width": 80.4479,
+          "hedges_g": 71.109,
+          "equivalent": null,
+          "equiv_test": null
+        },
+        "eval_savings_j_per_sample": {
+          "delta": 15.0759,
+          "ci_lo": 10.5294,
+          "ci_hi": 19.6224,
+          "half_width": 4.5465,
+          "hedges_g": 4.817,
+          "equivalent": null,
+          "equiv_test": null
+        },
+        "implied_samples": 277.6,
+        "ci_low_samples": 209.2,
+        "ci_high_samples": 405.1
+      }
+    },
+    "predicted_low_samples": 278,
+    "predicted_high_samples": 347,
+    "linear_two_point_samples": 239.1,
+    "measured": null
+  }
+}

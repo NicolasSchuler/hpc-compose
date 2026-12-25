@@ -4638,6 +4638,8 @@ fn stats_text_context_surfaces_cpu_breakdown_sampling_warning_window_and_no_metr
         interval_seconds: 30,
         wall_seconds: Some(120),
         interval_to_wall_ratio: Some(0.25),
+        too_few_samples: true,
+        rapid_burst_aliasing: false,
         rapid_swing_reversals: 0,
         reversal_rate: 0.0,
         warning: Some(

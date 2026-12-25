@@ -1,0 +1,42 @@
+{
+  "mode": "transition",
+  "simulate_only": false,
+  "started_unix": 1797520002.684,
+  "finished_unix": 1797520092.684,
+  "duration_s": 90.0,
+  "intervals": [
+    {
+      "state": "active",
+      "start_unix": 1797520002.684,
+      "end_unix": 1797520027.689,
+      "iters": 29256,
+      "blackout": false
+    },
+    {
+      "state": "active",
+      "start_unix": 1797520027.69,
+      "end_unix": 1797520032.69,
+      "iters": 5816,
+      "blackout": true
+    },
+    {
+      "state": "idle",
+      "start_unix": 1797520032.69,
+      "end_unix": 1797520057.684,
+      "blackout": true
+    },
+    {
+      "state": "idle",
+      "start_unix": 1797520057.684,
+      "end_unix": 1797520092.684,
+      "blackout": false
+    }
+  ],
+  "blackouts": [
+    {
+      "start_unix": 1797520027.69,
+      "end_unix": 1797520057.684,
+      "duration_s": 29.995
+    }
+  ]
+}

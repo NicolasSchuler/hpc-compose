@@ -271,11 +271,93 @@ flatten_envelope!(
     PsOutput,
     PsSnapshot
 );
-flatten_envelope!(
-    /// `stats` metrics and scheduler view (`--format json`).
-    StatsOutput,
-    StatsSnapshot
-);
+/// Qualitative sampling-adequacy tier emitted in `stats --format json`.
+#[derive(Debug, Clone, Copy, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SamplingAdequacyTierOutput {
+    /// Sampling cadence is dense relative to run duration and load swings.
+    Good,
+    /// Sampling is too coarse for a short or bursty run; short bursts can be
+    /// missed and integrated energy/idle totals may drift substantially.
+    Coarse,
+    /// No telemetry samples were recorded for the run.
+    Insufficient,
+}
+
+/// Sampling-adequacy assessment included in `stats --format json` when
+/// run-level telemetry is summarized.
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
+pub(crate) struct SamplingAdequacyOutput {
+    /// Qualitative adequacy tier (`"good"`, `"coarse"`, or `"insufficient"`).
+    pub(crate) tier: SamplingAdequacyTierOutput,
+    /// Distinct primary telemetry sample timestamps recorded (minimum per-node
+    /// distinct timestamp count on multi-node allocations).
+    pub(crate) sample_count: usize,
+    /// Configured nominal telemetry sampling interval in seconds.
+    pub(crate) interval_seconds: u64,
+    /// True when `sample_count < 11` or `interval_seconds / wall_seconds >= 0.15`.
+    pub(crate) too_few_samples: bool,
+    /// True when repeated sharp utilization reversals indicate burst aliasing
+    /// against a multi-second sampling interval.
+    pub(crate) rapid_burst_aliasing: bool,
+    /// Human-readable guidance when sampling is coarse or insufficient; omitted
+    /// when `tier` is `"good"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) warning: Option<String>,
+}
+
+impl From<&crate::insight::run_telemetry::SamplingAdequacy> for SamplingAdequacyOutput {
+    fn from(value: &crate::insight::run_telemetry::SamplingAdequacy) -> Self {
+        Self {
+            tier: match value.tier {
+                crate::insight::run_telemetry::SamplingAdequacyTier::Good => {
+                    SamplingAdequacyTierOutput::Good
+                }
+                crate::insight::run_telemetry::SamplingAdequacyTier::Coarse => {
+                    SamplingAdequacyTierOutput::Coarse
+                }
+                crate::insight::run_telemetry::SamplingAdequacyTier::Insufficient => {
+                    SamplingAdequacyTierOutput::Insufficient
+                }
+            },
+            sample_count: value.sample_count,
+            interval_seconds: value.interval_seconds,
+            too_few_samples: value.too_few_samples,
+            rapid_burst_aliasing: value.rapid_burst_aliasing,
+            warning: value.warning.clone(),
+        }
+    }
+}
+
+/// `stats` metrics and scheduler view (`--format json`).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct StatsOutput {
+    pub(crate) schema_version: u32,
+    #[serde(flatten)]
+    pub(crate) inner: StatsSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sampling_adequacy: Option<SamplingAdequacyOutput>,
+}
+
+impl StatsOutput {
+    pub(crate) const SCHEMA_VERSION: u32 = 1;
+
+    pub(crate) fn new(inner: StatsSnapshot) -> Self {
+        Self {
+            schema_version: Self::SCHEMA_VERSION,
+            inner,
+            sampling_adequacy: None,
+        }
+    }
+
+    pub(crate) fn with_sampling_adequacy(
+        mut self,
+        sampling_adequacy: Option<SamplingAdequacyOutput>,
+    ) -> Self {
+        self.sampling_adequacy = sampling_adequacy;
+        self
+    }
+}
 /// Payload inside `artifacts --format json` (keeps export output byte-identical
 /// while supporting additive `artifacts --verify --format json`).
 #[derive(Debug, Serialize, JsonSchema)]

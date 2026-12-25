@@ -19,7 +19,8 @@ use anyhow::{Result, bail};
 use serde::Serialize;
 
 use crate::insight::run_telemetry::{
-    AlignedTick, best_observed_fraction, coverage_at, round2, round4,
+    AlignedTick, MAX_COMPARABLE_INTERVAL_TO_WALL_RATIO, MIN_COMPARABLE_SAMPLE_COUNT,
+    best_observed_fraction, coverage_at, round2, round4, undersampled_comparison_reason,
 };
 use crate::job::{
     AllocationEvidence, JobMatrixReport, JobMatrixRow, SchedulerOptions, SubmissionRecord,
@@ -75,6 +76,8 @@ pub(crate) struct MeasurementTolerances {
     pub(crate) telemetry_uptime_spread: f64,
     pub(crate) skipped_lines_per_mille: u64,
     pub(crate) degraded_time_wall_percent: u64,
+    pub(crate) min_comparable_samples: usize,
+    pub(crate) max_comparable_interval_wall_ratio: f64,
 }
 
 impl MeasurementTolerances {
@@ -87,6 +90,8 @@ impl MeasurementTolerances {
         telemetry_uptime_spread: TELEMETRY_UPTIME_SPREAD_TOLERANCE,
         skipped_lines_per_mille: SKIPPED_LINES_TOLERANCE_PER_MILLE,
         degraded_time_wall_percent: DEGRADED_TIME_TOLERANCE_WALL_PERCENT,
+        min_comparable_samples: MIN_COMPARABLE_SAMPLE_COUNT,
+        max_comparable_interval_wall_ratio: MAX_COMPARABLE_INTERVAL_TO_WALL_RATIO,
     };
 }
 
@@ -229,6 +234,8 @@ pub(crate) struct RunMeasurementEvidence {
     pub(crate) telemetry_uptime_ratio: Option<f64>,
     pub(crate) wall_seconds: Option<u64>,
     pub(crate) sampler_interval_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sample_count: Option<usize>,
     pub(crate) unobserved_tail_seconds: Option<u64>,
     pub(crate) parsed_jsonl_lines: Option<u64>,
     pub(crate) skipped_jsonl_lines: Option<u64>,
@@ -398,7 +405,8 @@ pub(crate) struct MetricSpec {
     /// about the same share of their time.
     pub(crate) uptime_sensitive: bool,
     /// Integrated/sampled GPU metrics (energy, idle time, utilization) are not
-    /// comparable across runs recorded with different sampling intervals.
+    /// comparable across runs recorded with different sampling intervals or
+    /// when any contributing run is undersampled.
     pub(crate) sampling_sensitive: bool,
     /// Name of the [`RunInclusionStatus`] field holding the evidence class of
     /// this total, for totals summed over the whole allocation.
@@ -519,8 +527,9 @@ pub(crate) struct ComparisonReportModel {
     /// sets so differences reflect different workloads rather than a sweep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) non_comparable_warning: Option<String>,
-    /// Warning when counted runs used different telemetry sampling intervals
-    /// (withholding energy, idle GPU time, and utilization comparisons).
+    /// Warning when counted GPU-metric-bearing runs used different telemetry
+    /// sampling intervals or any such run is undersampled (withholding energy,
+    /// idle GPU time, and utilization comparisons).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sampling_interval_warning: Option<String>,
     /// Dynamic error-bar legend computed from the actual counted group sizes.
@@ -734,6 +743,14 @@ pub(super) fn comparison_from_records(
         let failed =
             snap.scheduler.failed || !scheduler_state.trim().eq_ignore_ascii_case("COMPLETED");
         let totals = run.totals_evidence;
+        let fallback_sample_count = (run.sampling.sample_count > 0
+            || summary.is_some_and(|s| {
+                s.gpu_energy_wh.is_some()
+                    || s.gpu_util_pct.is_some()
+                    || s.idle_gpu_seconds.is_some()
+                    || s.cpu_util_pct.is_some()
+            }))
+        .then_some(run.sampling.sample_count);
         let evidence = matrix
             .evidence
             .get(idx)
@@ -741,6 +758,7 @@ pub(super) fn comparison_from_records(
                 telemetry_uptime_ratio: e.telemetry_uptime_ratio,
                 wall_seconds: e.wall_seconds,
                 sampler_interval_seconds: e.sampler_interval_seconds,
+                sample_count: e.sample_count.or(fallback_sample_count),
                 unobserved_tail_seconds: e.unobserved_tail_seconds,
                 parsed_jsonl_lines: e.parsed_jsonl_lines,
                 skipped_jsonl_lines: e.skipped_jsonl_lines,
@@ -757,7 +775,10 @@ pub(super) fn comparison_from_records(
                     })
                     .collect(),
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| RunMeasurementEvidence {
+                sample_count: fallback_sample_count,
+                ..Default::default()
+            });
         // The allocation is as large as the record says or as a collector
         // was told to cover, whichever is larger.
         let expected_nodes = evidence
@@ -1833,30 +1854,79 @@ fn uptime_comparable(runs: &[&RunInclusionStatus]) -> std::result::Result<(), St
 }
 
 /// Whether sampling-sensitive metrics (GPU energy, idle GPU time, GPU
-/// utilization) are comparable across `runs`. When runs were recorded with
-/// different sampling intervals (e.g. 5s vs 30s), coarse intervals can
-/// under-count bursty energy and idle time by tens of percent, so integrated
-/// telemetry metrics are withheld while wall time remains comparable.
+/// utilization) are comparable across `runs`. Withholds integrated telemetry
+/// metrics while keeping wall time comparable whenever:
+/// - two or more runs were recorded with different sampling intervals (e.g.
+///   `5s` vs `30s`), or
+/// - any run has too few telemetry samples (`< MIN_COMPARABLE_SAMPLE_COUNT`) or
+///   a sampling interval that is too coarse relative to its wall time
+///   (`dt / wall >= MAX_COMPARABLE_INTERVAL_TO_WALL_RATIO`), checked even for
+///   single-run group aggregates.
 fn sampling_interval_comparable(runs: &[&RunInclusionStatus]) -> std::result::Result<(), String> {
-    if runs.len() < 2 {
-        return Ok(());
+    if runs.len() >= 2 {
+        let intervals: BTreeSet<u64> = runs
+            .iter()
+            .filter_map(|r| r.evidence.sampler_interval_seconds)
+            .collect();
+        if intervals.len() >= 2 {
+            let listed: Vec<String> = intervals.into_iter().map(|s| format!("{s}s")).collect();
+            return Err(format!(
+                "measured with different sampling ({}): energy and idle time are not comparable",
+                listed.join(" vs ")
+            ));
+        }
     }
-    let intervals: BTreeSet<u64> = runs
-        .iter()
-        .filter_map(|r| r.evidence.sampler_interval_seconds)
-        .collect();
-    if intervals.len() >= 2 {
-        let listed: Vec<String> = intervals.into_iter().map(|s| format!("{s}s")).collect();
-        return Err(format!(
-            "measured with different sampling ({}): energy and idle time are not comparable",
-            listed.join(" vs ")
-        ));
+    if let Some(reason) = undersampled_comparison_reason(runs.iter().map(|r| {
+        (
+            r.evidence.sample_count,
+            r.evidence.sampler_interval_seconds,
+            r.evidence.wall_seconds,
+        )
+    })) {
+        return Err(reason);
     }
     Ok(())
 }
 
 fn is_sampling_interval_factor(selected_factor: Option<&str>) -> bool {
     selected_factor.is_some_and(|f| f == "metrics.interval" || f.ends_with(".metrics.interval"))
+}
+
+fn has_sampling_sensitive_gpu_metric(run: &RunInclusionStatus) -> bool {
+    run.gpu_energy_wh.is_some_and(f64::is_finite)
+        || run.gpu_util_mean_pct.is_some_and(f64::is_finite)
+        || run.idle_gpu_seconds.is_some_and(f64::is_finite)
+}
+
+fn pair_sampling_warning(
+    base_runs: &[&RunInclusionStatus],
+    treat_runs: &[&RunInclusionStatus],
+    base_level: &str,
+    treat_level: &str,
+    selected_factor: Option<&str>,
+) -> Option<String> {
+    let base_gpu: Vec<&RunInclusionStatus> = base_runs
+        .iter()
+        .copied()
+        .filter(|r| has_sampling_sensitive_gpu_metric(r))
+        .collect();
+    let treat_gpu: Vec<&RunInclusionStatus> = treat_runs
+        .iter()
+        .copied()
+        .filter(|r| has_sampling_sensitive_gpu_metric(r))
+        .collect();
+    if base_gpu.is_empty() || treat_gpu.is_empty() {
+        return None;
+    }
+    let combined: Vec<&RunInclusionStatus> =
+        base_gpu.iter().chain(treat_gpu.iter()).copied().collect();
+    sampling_interval_comparable(&combined).err().or_else(|| {
+        is_sampling_interval_factor(selected_factor).then(|| {
+            format!(
+                "measured with different sampling ({base_level} vs {treat_level}): energy and idle time are not comparable"
+            )
+        })
+    })
 }
 
 /// One compared metric with the way its value is read from a run.
@@ -2422,7 +2492,6 @@ struct VerdictInputs<'a> {
     confounders: &'a [ConfounderSummary],
     confounder_rows: &'a [&'a FactorMatrixRow],
     factor_consequence_labels: &'a [String],
-    sampling_interval_warning: Option<&'a str>,
 }
 
 /// Appends plain-language context about factor consequences and withheld
@@ -2555,18 +2624,18 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
         .collect();
     let evidence_lines: Vec<String> = pair.iter().map(|c| describe_contrast(c)).collect();
     let needed = runs_to_add(first, &factor);
+    let base_pos = inputs
+        .groups
+        .levels
+        .iter()
+        .position(|l| l == &first.baseline_level);
+    let treat_pos = inputs
+        .groups
+        .levels
+        .iter()
+        .position(|l| l == &first.treatment_level);
 
     if first.confounded {
-        let base_pos = inputs
-            .groups
-            .levels
-            .iter()
-            .position(|l| l == &first.baseline_level);
-        let treat_pos = inputs
-            .groups
-            .levels
-            .iter()
-            .position(|l| l == &first.treatment_level);
         let specs = metric_specs();
         let first_metric = specs.iter().find(|m| m.spec.metric == first.metric);
         let pair_confounder_paths: BTreeSet<&str> = match (base_pos, treat_pos, first_metric) {
@@ -2655,6 +2724,17 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
                 .collect(),
         );
     }
+
+    let pair_sampling_warning = match (base_pos, treat_pos) {
+        (Some(bp), Some(tp)) => pair_sampling_warning(
+            &inputs.groups.included[bp],
+            &inputs.groups.included[tp],
+            &first.baseline_level,
+            &first.treatment_level,
+            inputs.selected_factor,
+        ),
+        _ => None,
+    };
 
     let significant: Vec<&MetricContrast> = pair
         .iter()
@@ -2759,7 +2839,7 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
         let detail = append_verdict_context(
             detail,
             inputs.factor_consequence_labels,
-            inputs.sampling_interval_warning,
+            pair_sampling_warning.as_deref(),
         );
         let headline = if lead.lower_bound {
             format!(
@@ -2842,7 +2922,7 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
         let detail = append_verdict_context(
             detail,
             inputs.factor_consequence_labels,
-            inputs.sampling_interval_warning,
+            pair_sampling_warning.as_deref(),
         );
         return verdict(
             "no_difference",
@@ -2872,7 +2952,7 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
         let detail = append_verdict_context(
             detail,
             inputs.factor_consequence_labels,
-            inputs.sampling_interval_warning,
+            pair_sampling_warning.as_deref(),
         );
         return verdict(
             "single_pair",
@@ -2892,7 +2972,7 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
     let detail = append_verdict_context(
         detail,
         inputs.factor_consequence_labels,
-        inputs.sampling_interval_warning,
+        pair_sampling_warning.as_deref(),
     );
     verdict(
         "range_only",
@@ -3300,25 +3380,40 @@ pub(crate) fn analyze_selection(
         }
     }
     let groups = FactorGroups::new(inclusions, selection);
-    let sampling_interval_warning = sampling_interval_comparable(&counted_runs).err().or_else(
-        || {
-            if is_sampling_interval_factor(selected_factor) && groups.populated_level_count() >= 2 {
-                let active_levels: Vec<String> = groups
-                    .levels
-                    .iter()
-                    .enumerate()
-                    .filter(|(pos, _)| !groups.included[*pos].is_empty())
-                    .map(|(_, level)| level.clone())
-                    .collect();
-                Some(format!(
-                    "measured with different sampling ({}): energy and idle time are not comparable",
-                    active_levels.join(" vs ")
-                ))
-            } else {
-                None
-            }
-        },
-    );
+    let counted_gpu_runs: Vec<&RunInclusionStatus> = counted_runs
+        .iter()
+        .copied()
+        .filter(|r| has_sampling_sensitive_gpu_metric(r))
+        .collect();
+    let sampling_interval_warning = if counted_gpu_runs.is_empty() {
+        None
+    } else {
+        sampling_interval_comparable(&counted_gpu_runs)
+            .err()
+            .or_else(|| {
+                if is_sampling_interval_factor(selected_factor) {
+                    let active_gpu_levels: Vec<String> = groups
+                        .levels
+                        .iter()
+                        .enumerate()
+                        .filter(|(pos, _)| {
+                            groups.included[*pos]
+                                .iter()
+                                .any(|r| has_sampling_sensitive_gpu_metric(r))
+                        })
+                        .map(|(_, level)| level.clone())
+                        .collect();
+                    (active_gpu_levels.len() >= 2).then(|| {
+                        format!(
+                            "measured with different sampling ({}): energy and idle time are not comparable",
+                            active_gpu_levels.join(" vs ")
+                        )
+                    })
+                } else {
+                    None
+                }
+            })
+    };
     let confounders: Vec<ConfounderSummary> = confounder_rows
         .iter()
         .map(|row| ConfounderSummary {
@@ -3340,7 +3435,6 @@ pub(crate) fn analyze_selection(
         confounders: &confounders,
         confounder_rows: &confounder_rows,
         factor_consequence_labels: &factor_consequence_labels,
-        sampling_interval_warning: sampling_interval_warning.as_deref(),
     });
     let aggregates = build_aggregates(inclusions, selection);
     let ci_legend = build_ci_legend(&aggregates, selected_factor.is_some());
@@ -4168,6 +4262,7 @@ mod tests {
             telemetry_uptime_ratio: Some(1.0),
             wall_seconds: Some(1000),
             sampler_interval_seconds: Some(5),
+            sample_count: Some(200),
             unobserved_tail_seconds: Some(0),
             parsed_jsonl_lines: Some(2000),
             skipped_jsonl_lines: Some(0),
@@ -6747,6 +6842,127 @@ mod tests {
     }
 
     #[test]
+    fn undersampled_same_interval_runs_block_energy_comparisons_while_5s_runs_remain_comparable() {
+        // Two 30s runs with 6 samples each (like fidelity-*-30s jobs 178 & 180)
+        // must withhold energy, idle time, and GPU utilization while keeping wall time.
+        let mut coarse_runs = vec![
+            level_run("178", "1", 132.0, true),
+            level_run("180", "2", 131.0, true),
+        ];
+        for r in &mut coarse_runs {
+            r.evidence.sampler_interval_seconds = Some(30);
+            r.evidence.wall_seconds = Some(132);
+            r.evidence.sample_count = Some(6);
+            r.gpu_energy_wh = Some(6.3);
+            r.gpu_util_mean_pct = Some(38.0);
+            r.idle_gpu_seconds = Some(90.0);
+        }
+        let rows = [matrix_row(
+            "config",
+            "services.app.environment.TP",
+            &[Some("1"), Some("2")],
+        )];
+        let coarse = analyze(Some("services.app.environment.TP"), &coarse_runs, &rows);
+        assert!(
+            coarse.contrasts.iter().any(|c| c.metric == "wall_seconds"),
+            "wall time must remain comparable for undersampled runs"
+        );
+        for withheld in ["gpu_energy_wh", "idle_gpu_seconds", "gpu_util_mean_pct"] {
+            assert!(
+                !coarse.contrasts.iter().any(|c| c.metric == withheld),
+                "undersampled contrast `{withheld}` must be withheld"
+            );
+            for group_label in ["all included runs", "factor=1", "factor=2"] {
+                let agg = coarse
+                    .aggregates
+                    .iter()
+                    .find(|a| a.metric == withheld && a.group_label == group_label)
+                    .unwrap_or_else(|| panic!("missing aggregate {withheld} / {group_label}"));
+                assert!(
+                    !agg.comparable,
+                    "{withheld} ({group_label}) must be not_comparable"
+                );
+                assert_eq!(agg.summary_kind, "not_comparable");
+                assert_eq!(
+                    agg.not_comparable_reason.as_deref(),
+                    Some(
+                        "too few telemetry samples (6 samples, every 30s): energy and idle time are not comparable"
+                    )
+                );
+            }
+        }
+        assert_eq!(
+            coarse.sampling_interval_warning.as_deref(),
+            Some(
+                "too few telemetry samples (6 samples, every 30s): energy and idle time are not comparable"
+            )
+        );
+        assert!(
+            coarse
+                .verdict
+                .detail
+                .contains("Too few telemetry samples (6 samples, every 30s)")
+                && coarse
+                    .verdict
+                    .detail
+                    .contains("wall time remains comparable"),
+            "{}",
+            coarse.verdict.detail
+        );
+
+        // Two 5s runs with 27 samples each (wall 135s -> 5/135 = 0.037 < 0.15)
+        // must remain comparable for GPU energy, idle time, and GPU utilization.
+        let mut fine_runs = vec![
+            level_run("175", "1", 135.0, true),
+            level_run("182", "2", 136.0, true),
+        ];
+        for r in &mut fine_runs {
+            r.evidence.sampler_interval_seconds = Some(5);
+            r.evidence.wall_seconds = Some(135);
+            r.evidence.sample_count = Some(27);
+            r.gpu_energy_wh = Some(9.3);
+            r.gpu_util_mean_pct = Some(52.0);
+            r.idle_gpu_seconds = Some(60.0);
+        }
+        let fine = analyze(Some("services.app.environment.TP"), &fine_runs, &rows);
+        assert_eq!(fine.sampling_interval_warning, None);
+        for metric in [
+            "wall_seconds",
+            "gpu_energy_wh",
+            "idle_gpu_seconds",
+            "gpu_util_mean_pct",
+        ] {
+            assert!(
+                fine.contrasts.iter().any(|c| c.metric == metric),
+                "5s 27-sample runs must allow `{metric}` contrast"
+            );
+        }
+
+        // Interval-to-wall ratio >= 0.15 also blocks even if sample_count is >= 11.
+        let mut ratio_runs = fine_runs.clone();
+        for r in &mut ratio_runs {
+            r.evidence.sampler_interval_seconds = Some(30);
+            r.evidence.wall_seconds = Some(180);
+            r.evidence.sample_count = Some(15);
+        }
+        let ratio_blocked = analyze(Some("services.app.environment.TP"), &ratio_runs, &rows);
+        assert!(
+            ratio_blocked
+                .sampling_interval_warning
+                .as_deref()
+                .is_some_and(|w| w.contains("too few telemetry samples (15 samples, every 30s)")),
+            "{:?}",
+            ratio_blocked.sampling_interval_warning
+        );
+        assert!(
+            !ratio_blocked
+                .contrasts
+                .iter()
+                .any(|c| c.metric == "gpu_energy_wh")
+        );
+    }
+
+    #[test]
     fn ana18_teardown_only_anchor_falls_back_to_job_start_and_ci_legend_reflects_group_sizes() {
         let phase = |name: &str, runs: &[usize], duration: f64| SharedPhase {
             name: name.to_string(),
@@ -7228,5 +7444,157 @@ mod tests {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound && skip_allowed => {}
             Err(err) => panic!("failed to run node for excludesZero parity check: {err}"),
         }
+    }
+
+    #[test]
+    fn cpu_only_short_runs_three_level_partial_undersampling_and_mixed_interval_precedence() {
+        let rows_2 = [matrix_row(
+            "config",
+            "services.app.environment.TP",
+            &[Some("1"), Some("2")],
+        )];
+
+        // 1. Short CPU-only / GPU-less runs (4 samples, 5s, 15s wall, NO GPU metrics):
+        //    must NOT emit sampling_interval_warning or withheld verdict detail.
+        let mut cpu_runs = vec![
+            level_run("901", "1", 15.0, true),
+            level_run("902", "2", 12.0, true),
+        ];
+        for r in &mut cpu_runs {
+            r.evidence.sampler_interval_seconds = Some(5);
+            r.evidence.wall_seconds = Some(15);
+            r.evidence.sample_count = Some(4);
+            r.gpu_energy_wh = None;
+            r.gpu_util_mean_pct = None;
+            r.idle_gpu_seconds = None;
+        }
+        let cpu_analysis = analyze(Some("services.app.environment.TP"), &cpu_runs, &rows_2);
+        assert_eq!(cpu_analysis.sampling_interval_warning, None);
+        assert!(
+            !cpu_analysis.verdict.detail.contains("withheld")
+                && !cpu_analysis
+                    .verdict
+                    .detail
+                    .contains("too few telemetry samples"),
+            "CPU-only verdict must not claim GPU contrasts were withheld: {}",
+            cpu_analysis.verdict.detail
+        );
+        for metric in ["gpu_energy_wh", "gpu_util_mean_pct", "idle_gpu_seconds"] {
+            let agg = cpu_analysis
+                .aggregates
+                .iter()
+                .find(|a| a.metric == metric && a.group_label == "all included runs")
+                .expect("gpu aggregate");
+            assert!(
+                agg.comparable,
+                "CPU-only {metric} aggregate must not be marked not_comparable: {agg:?}"
+            );
+            assert_eq!(agg.included_count, 0);
+        }
+
+        // 2. 3-level partial undersampling: TP=1 (31 samples), TP=2 (25 samples),
+        //    TP=4 (7 samples). Global warning fires for the header pill, but the
+        //    TP=2 vs TP=1 verdict and GPU contrasts are NOT contradicted by TP=4.
+        let mk_gpu_run = |id: &str, tp: &str, wall: f64, samples: usize, wh: f64, util: f64| {
+            let mut r = level_run(id, tp, wall, true);
+            r.evidence.sampler_interval_seconds = Some(5);
+            r.evidence.wall_seconds = Some(wall as u64);
+            r.evidence.sample_count = Some(samples);
+            r.gpu_energy_wh = Some(wh);
+            r.gpu_util_mean_pct = Some(util);
+            r.idle_gpu_seconds = Some(10.0);
+            r
+        };
+        let partial_runs = vec![
+            mk_gpu_run("911", "1", 150.0, 31, 45.0, 60.0),
+            mk_gpu_run("912", "1", 152.0, 31, 46.0, 61.0),
+            mk_gpu_run("913", "1", 148.0, 31, 44.0, 59.0),
+            mk_gpu_run("914", "2", 120.0, 25, 32.0, 82.0),
+            mk_gpu_run("915", "2", 121.0, 25, 33.0, 83.0),
+            mk_gpu_run("916", "2", 119.0, 25, 31.0, 81.0),
+            mk_gpu_run("917", "4", 30.0, 7, 9.0, 90.0),
+        ];
+        let rows_3 = [matrix_row(
+            "config",
+            "services.app.environment.TP",
+            &[
+                Some("1"),
+                Some("1"),
+                Some("1"),
+                Some("2"),
+                Some("2"),
+                Some("2"),
+                Some("4"),
+            ],
+        )];
+        let partial = analyze(Some("services.app.environment.TP"), &partial_runs, &rows_3);
+        assert_eq!(
+            partial.sampling_interval_warning.as_deref(),
+            Some(
+                "too few telemetry samples (7 samples, every 5s): energy and idle time are not comparable"
+            )
+        );
+        assert!(
+            partial
+                .contrasts
+                .iter()
+                .any(|c| c.metric == "gpu_energy_wh" && c.treatment_level == "2"),
+            "TP=2 vs TP=1 GPU energy contrast must be kept"
+        );
+        assert!(
+            !partial
+                .contrasts
+                .iter()
+                .any(|c| c.metric == "gpu_energy_wh" && c.treatment_level == "4"),
+            "TP=4 vs TP=1 GPU energy contrast must be withheld"
+        );
+        assert_eq!(partial.verdict.id, "significant");
+        assert!(
+            !partial.verdict.detail.contains("were withheld")
+                && !partial.verdict.detail.contains("7 samples"),
+            "TP=2 vs TP=1 verdict must not be contradicted by TP=4: {}",
+            partial.verdict.detail
+        );
+
+        // 3. Mixed-interval precedence (5s/27 vs 30s/6) & 1 adequate vs 1 undersampled at same interval.
+        let mut mixed_runs = vec![
+            mk_gpu_run("921", "1", 135.0, 27, 40.0, 65.0),
+            mk_gpu_run("922", "2", 150.0, 6, 30.0, 50.0),
+        ];
+        mixed_runs[1].evidence.sampler_interval_seconds = Some(30);
+        let mixed = analyze(Some("services.app.environment.TP"), &mixed_runs, &rows_2);
+        assert_eq!(
+            mixed.sampling_interval_warning.as_deref(),
+            Some(
+                "measured with different sampling (5s vs 30s): energy and idle time are not comparable"
+            )
+        );
+        assert!(
+            mixed.verdict.detail.contains("5s vs 30s"),
+            "{}",
+            mixed.verdict.detail
+        );
+
+        let one_short_runs = vec![
+            mk_gpu_run("923", "1", 135.0, 27, 40.0, 65.0),
+            mk_gpu_run("924", "2", 25.0, 6, 8.0, 50.0),
+        ];
+        let one_short = analyze(
+            Some("services.app.environment.TP"),
+            &one_short_runs,
+            &rows_2,
+        );
+        assert_eq!(
+            one_short.sampling_interval_warning.as_deref(),
+            Some(
+                "too few telemetry samples (6 samples, every 5s): energy and idle time are not comparable"
+            )
+        );
+        assert!(
+            !one_short
+                .contrasts
+                .iter()
+                .any(|c| c.metric == "gpu_energy_wh")
+        );
     }
 }

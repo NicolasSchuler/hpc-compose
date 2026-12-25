@@ -1,0 +1,94 @@
+*******************************************************
+sdiag output at Thu Dec 17 14:06:33 2026 (1797512793)
+Data since      Thu Dec 17 01:00:00 2026 (1797465600)
+*******************************************************
+Server thread count:  1
+RPC queue enabled:    0
+Agent queue size:     0
+Agent count:          0
+Agent thread count:   0
+DBD Agent queue size: 0
+
+Jobs submitted: 38
+Jobs started:   38
+Jobs completed: 38
+Jobs canceled:  0
+Jobs failed:    0
+
+Job states ts:  Thu Dec 17 14:06:25 2026 (1797512785)
+Jobs pending:   0
+Jobs running:   1
+
+Main schedule statistics (microseconds):
+	Last cycle:   5
+	Max cycle:    308
+	Total cycles: 859
+	Mean cycle:   14
+	Mean depth cycle:  0
+	Cycles per minute: 1
+	Last queue length: 0
+
+Main scheduler exit:
+	End of job queue:859
+	Hit default_queue_depth: 0
+	Hit sched_max_job_start: 0
+	Blocked on licenses: 0
+	Hit max_rpc_cnt: 0
+	Timeout (max_sched_time): 0
+
+Backfilling stats
+	Total backfilled jobs (since last slurm start): 4
+	Total backfilled jobs (since last stats cycle start): 4
+	Total backfilled heterogeneous job components: 0
+	Total cycles: 4
+	Last cycle when: Thu Dec 17 13:00:06 2026 (1797508806)
+	Last cycle: 226
+	Max cycle:  600
+	Mean cycle: 329
+	Last depth cycle: 1
+	Last depth cycle (try sched): 1
+	Depth Mean: 1
+	Depth Mean (try depth): 1
+	Last queue length: 1
+	Queue length mean: 1
+	Last table size: 1
+	Mean table size: 1
+
+Backfill exit
+	End of job queue: 4
+	Hit bf_max_job_start: 0
+	Hit bf_max_job_test: 0
+	System state changed: 0
+	Hit table size limit (bf_node_space_size): 0
+	Timeout (bf_max_time): 0
+
+Latency for 1000 calls to gettimeofday(): 15 microseconds
+
+Remote Procedure Call statistics by message type
+	REQUEST_FED_INFO                        ( 2049) count:3021   ave_time:30     total_time:92546
+	REQUEST_JOB_STEP_INFO                   ( 2005) count:1788   ave_time:34     total_time:61041
+	REQUEST_PARTITION_INFO                  ( 2009) count:1213   ave_time:29     total_time:35614
+	REQUEST_JOB_INFO_SINGLE                 ( 2021) count:1206   ave_time:37     total_time:45708
+	REQUEST_JOB_STEP_CREATE                 ( 5001) count:65     ave_time:298    total_time:19433
+	REQUEST_STEP_COMPLETE                   ( 5016) count:65     ave_time:104    total_time:6823
+	REQUEST_HET_JOB_ALLOC_INFO              ( 4027) count:61     ave_time:458    total_time:27945
+	MESSAGE_NODE_REGISTRATION_STATUS        ( 1002) count:44     ave_time:50     total_time:2202
+	MESSAGE_EPILOG_COMPLETE                 ( 6012) count:38     ave_time:82     total_time:3151
+	REQUEST_SUBMIT_BATCH_JOB                ( 4003) count:34     ave_time:1356   total_time:46105
+	REQUEST_COMPLETE_BATCH_SCRIPT           ( 5018) count:34     ave_time:293    total_time:9962
+	REQUEST_JOB_INFO                        ( 2003) count:31     ave_time:35     total_time:1115
+	REQUEST_STATS_INFO                      ( 2035) count:25     ave_time:39     total_time:988
+	REQUEST_RESOURCE_ALLOCATION             ( 4001) count:4      ave_time:3318   total_time:13272
+	REQUEST_JOB_READY                       ( 4019) count:4      ave_time:28     total_time:112
+	REQUEST_COMPLETE_JOB_ALLOCATION         ( 5017) count:4      ave_time:431    total_time:1725
+	REQUEST_NODE_INFO                       ( 2007) count:3      ave_time:67     total_time:202
+	REQUEST_BUILD_INFO                      ( 2001) count:2      ave_time:66     total_time:133
+	REQUEST_PING                            ( 1008) count:2      ave_time:27     total_time:54
+	REQUEST_UPDATE_NODE                     ( 3002) count:1      ave_time:111    total_time:111
+
+Remote Procedure Call statistics by user
+	researcher         (    1004) count:7461   ave_time:46     total_time:345849
+	root            (       0) count:184    ave_time:121    total_time:22393
+
+Pending RPC statistics
+	No pending RPCs

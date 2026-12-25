@@ -1,0 +1,16 @@
+\begin{tabular}{@{}llcccc@{}}
+\toprule
+Scenario / Check & Tier & $n$ & Naive (B/D/G) & Careful (B/D/G) & \texttt{hpc-compose} (B/D/G) \\
+\midrule
+RTX 4090 30s undersampled (6--7 samples) & replay, real RTX 4090 & 11 & --- / 0/11 / 0/11 & --- / 0/11 / 0/11 & --- / 11/11 / 11/11 \\
+RTX 4090 30s load-transition blackout & replay, real RTX 4090 & 5 & 0/5 / 0/5 / 0/5 & 5/5 / 5/5 / 5/5 & 5/5 / 5/5 / 5/5 \\
+RTX 4090 120s load-transition blackout & replay, real RTX 4090 & 5 & 0/5 / 0/5 / 0/5 & 5/5 / 5/5 / 5/5 & 5/5 / 5/5 / 5/5 \\
+\midrule
+Pyxis vs. Apptainer (Pyxis $-$ Apptainer) & replay, real RTX 4090 & 2x2 & \multicolumn{3}{l}{model\_load: +14.5 s (+2520 J); eval: -1.5 s (-140 J, -1.0\%)} \\
+\midrule
+1-byte bundle tamper & audit & \multicolumn{4}{l}{rejected} \\
+Single-field spec drift (slurm.time) & audit & \multicolumn{4}{l}{detected} \\
+RO-Crate 1.1 (Process Run Crate 0.5) + SHA256SUMS & audit & \multicolumn{4}{l}{valid} \\
+Redaction canaries (in-policy / boundaries) & audit & \multicolumn{4}{l}{15/15 caught; 2/2 documented boundaries verified} \\
+\bottomrule
+\end{tabular}

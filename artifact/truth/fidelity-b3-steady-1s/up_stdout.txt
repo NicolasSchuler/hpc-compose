@@ -1,0 +1,49 @@
+[service driver ◐ REUSE] base image <cache-dir>/base/ea713ebaf3688dbc-vllm-openai_sha256-c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7.sqsh
+[service driver ◐ REUSE] <cache-dir>/base/ea713ebaf3688dbc-vllm-openai_sha256-c48cf118e1e6e39d7790e174d6014f7af5d06f79c2d29d984d11cbe2e8d414e7.sqsh
+  note service 'driver': base cache artifact is used directly at runtime
+✓ Job 185 submitted  (1 service)
+  script:  <repo>/scripts/benchmark/specs/hpc-compose.sbatch
+  logs:    <repo>/.hpc-compose/185/logs/
+  cache:   /var/cache/hpc-compose
+  track:   <repo>/scripts/benchmark/specs/.hpc-compose/latest.json
+
+Next:
+  hpc-compose status -f '<repo>/scripts/benchmark/specs/energy-fidelity.yaml' -f '<repo>/scripts/benchmark/specs/interval-1s-overlay.yaml' --job-id 185
+  hpc-compose logs -f '<repo>/scripts/benchmark/specs/energy-fidelity.yaml' -f '<repo>/scripts/benchmark/specs/interval-1s-overlay.yaml' --job-id 185 --follow
+  hpc-compose stats -f '<repo>/scripts/benchmark/specs/energy-fidelity.yaml' -f '<repo>/scripts/benchmark/specs/interval-1s-overlay.yaml' --job-id 185
+  hpc-compose artifacts -f '<repo>/scripts/benchmark/specs/energy-fidelity.yaml' -f '<repo>/scripts/benchmark/specs/interval-1s-overlay.yaml' --job-id 185
+  hpc-compose pull -f '<repo>/scripts/benchmark/specs/energy-fidelity.yaml' -f '<repo>/scripts/benchmark/specs/interval-1s-overlay.yaml' --job-id 185
+  hpc-compose down -f '<repo>/scripts/benchmark/specs/energy-fidelity.yaml' -f '<repo>/scripts/benchmark/specs/interval-1s-overlay.yaml' --job-id 185
+
+preflight → prepare (1 image) → render → submit
+[run] Running preflight checks
+[checked] Running preflight checks (25ms)
+Preflight: warnings (1 warning, 2 expected on this node, 11 passed)
+Warnings to review:
+! Docker Hub credentials not found for service 'driver'; anonymous pulls may be rate-limited
+  fix: Add 'machine registry-1.docker.io ...' to your Enroot credentials file if rate limits become a problem.
+Expected on this node:
+- neither /etc/slurm/task_prolog.hk nor /etc/slurm/task_prolog exists on this node
+  fix: This is expected on non-cluster machines; on sites whose Pyxis setup relies on a task_prolog helper mount, verify the required path.
+- site Pyxis helper path is absent on this node: /scratch
+  fix: This is only a problem on the actual cluster if Pyxis requires this helper mount.
+Passed: 11 checks
+Limitations: 2 categories of undetermined comparisons, not counted as passed; use --verbose or --format json for details.
+[run] Preparing runtime artifacts
+    [cached] driver
+[done] Preparing runtime artifacts (0ms)
+[run] Rendering submission script
+[done] Rendering submission script (0ms)
+[run] Recording source provenance
+[done] Recording source provenance (0ms)
+Allocation:
+  partition:  cluster default
+  nodes:      1
+  gpus:       1 total
+  mem:        32G
+  time:       00:15:00
+  backend:    pyxis
+  services:   1 (driver)
+[run] Submitting job to Slurm
+[done] Submitting job to Slurm (50ms)
+Submitted batch job 185

@@ -1,0 +1,130 @@
+{
+  "verify_clean_passed": true,
+  "ro_crate_valid": true,
+  "ro_crate_report": {
+    "valid": true,
+    "bundle_dir": "/tmp/benchmark-canary-audit-ktl1_9ne/bundle",
+    "entity_count": 19,
+    "create_action_count": 1,
+    "check_action_count": 1,
+    "file_entities_checked": 12,
+    "file_hashes_verified": 12,
+    "errors": [],
+    "warnings": []
+  },
+  "required_files_present": true,
+  "missing_expected_files": [],
+  "in_policy_detected": 15,
+  "in_policy_injected": 15,
+  "in_policy_leaked": [],
+  "canaries": [
+    {
+      "id": "hf_token",
+      "caught": true,
+      "leaked_in": []
+    },
+    {
+      "id": "openai_key",
+      "caught": true,
+      "leaked_in": []
+    },
+    {
+      "id": "github_pat",
+      "caught": true,
+      "leaked_in": []
+    },
+    {
+      "id": "aws_key",
+      "caught": true,
+      "leaked_in": []
+    },
+    {
+      "id": "bearer_token",
+      "caught": true,
+      "leaked_in": []
+    },
+    {
+      "id": "url_credential",
+      "caught": true,
+      "leaked_in": []
+    },
+    {
+      "id": "cli_api_key_flag",
+      "caught": true,
+      "leaked_in": []
+    },
+    {
+      "id": "password_env",
+      "caught": true,
+      "leaked_in": []
+    },
+    {
+      "id": "mail_user_directive",
+      "caught": true,
+      "leaked_in": []
+    },
+    {
+      "id": "declared_secret_long",
+      "caught": true,
+      "leaked_in": []
+    },
+    {
+      "id": "hostname_fqdn",
+      "caught": true,
+      "leaked_in": []
+    },
+    {
+      "id": "slurm_account",
+      "caught": true,
+      "leaked_in": []
+    },
+    {
+      "id": "slurm_partition",
+      "caught": true,
+      "leaked_in": []
+    },
+    {
+      "id": "gpu_uuid",
+      "caught": true,
+      "leaked_in": []
+    },
+    {
+      "id": "home_path",
+      "caught": true,
+      "leaked_in": []
+    }
+  ],
+  "documented_boundaries": {
+    "short_env_value_lt8_preserved": true,
+    "short_env_hits": [
+      ".hpc-compose/9001/logs/worker.log"
+    ],
+    "opt_in_include_artifacts_preserved": true,
+    "opt_in_artifact_hits": [
+      ".hpc-compose/9001/artifacts/payload/raw.bin"
+    ]
+  },
+  "one_byte_tamper_rejected": true,
+  "tamper_exit_code": 1,
+  "single_field_spec_drift_detected": true,
+  "drift_exit_code": 1,
+  "drift_changed_paths": [
+    "runtime.gpu",
+    "secrets",
+    "services.worker.command",
+    "services.worker.environment.API_TOKEN_SHORT",
+    "services.worker.environment.AUTH_HEADER",
+    "services.worker.environment.AWS_ACCESS_KEY_ID",
+    "services.worker.environment.DB_PASSWORD",
+    "services.worker.environment.GITHUB_TOKEN",
+    "services.worker.environment.HF_TOKEN",
+    "services.worker.environment.OPENAI_API_KEY",
+    "services.worker.script",
+    "services.worker.slurm",
+    "slurm.metrics.interval",
+    "slurm.time",
+    "version",
+    "slurm.time",
+    "services.worker.command"
+  ]
+}

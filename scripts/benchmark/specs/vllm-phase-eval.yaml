@@ -6,7 +6,7 @@ runtime:
 
 slurm:
   job_name: bench-phase-eval
-  time: "00:30:00"
+  time: "00:40:00"
   mem: 48G
   cpus_per_task: 8
   gpus: 1
@@ -34,8 +34,8 @@ slurm:
       enter: client:marker
       exit: client:exited
       min: 10s
-      expect: 10m
-      warn_after: 25m
+      expect: 25m
+      warn_after: 35m
     - name: teardown
       enter: client:exited
       exit: vllm:exited

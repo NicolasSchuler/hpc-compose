@@ -263,20 +263,32 @@ jobs:
           tar -xJf /tmp/shellcheck.tar.xz -C /tmp
           echo "/tmp/shellcheck-v${SHELLCHECK_VERSION}" >> "$GITHUB_PATH"
 
-      - name: Validate and render all shipped examples
+      - name: Validate and render all shipped examples and artifact specs
         shell: bash
         run: |
           set -euo pipefail
           cargo build --locked --bin hpc-compose
           tmpdir="$(mktemp -d)"
           trap 'rm -rf "$tmpdir"' EXIT
-          for f in examples/*.yaml; do
+          for f in examples/*.yaml artifact/specs/*.yaml; do
             echo "Checking $f"
             env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" ./target/debug/hpc-compose validate -f "$f"
-            out="$tmpdir/$(basename "$f" .yaml).sbatch"
+            case "$f" in
+              artifact/specs/*)
+                env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" ./target/debug/hpc-compose lint -f "$f"
+                ;;
+            esac
+            stem="${f%.yaml}"
+            out="$tmpdir/${stem//\//_}.sbatch"
             env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" ./target/debug/hpc-compose render -f "$f" --output "$out"
           done
           printf '%s\0' "$tmpdir"/*.sbatch | xargs -0 -n 4 -P 4 shellcheck -e SC2034 -x -s bash
+
+      - name: Verify offline ICPE 2027 artifact bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          HPC_COMPOSE_BIN=./target/debug/hpc-compose ./artifact/check.sh offline
 
       - name: Check docs links
         shell: bash
@@ -433,7 +445,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          shellcheck install.sh docs/brand/render.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_engine.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_eval_drills.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh scripts/test_linux.sh dev-cluster/entrypoint.sh dev-cluster/otp-sim.sh dev-cluster/simgpu/nvidia-smi companions/hpc-compose-bar/macos/scripts/bundle-app.sh
+          shellcheck install.sh docs/brand/render.sh artifact/check.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_engine.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_eval_drills.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh scripts/test_linux.sh dev-cluster/entrypoint.sh dev-cluster/otp-sim.sh dev-cluster/simgpu/nvidia-smi companions/hpc-compose-bar/macos/scripts/bundle-app.sh
 
   macos-authoring:
     name: macOS Authoring (${{ matrix.os }})

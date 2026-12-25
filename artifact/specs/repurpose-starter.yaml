@@ -1,0 +1,52 @@
+version: "2"
+name: repurpose-starter
+
+# Starter specification for the 10-minute ICPE 2027 Repurpose Exercise.
+# Goal: add semantic `slurm.phases` (startup + warmup + compute + teardown)
+# and a `slurm.extract` rule capturing `Throughput: <N> items/s` from `client`.
+
+runtime:
+  backend: pyxis
+
+slurm:
+  job_name: repurpose-starter
+  time: "00:10:00"
+  mem: 4G
+  cpus_per_task: 2
+  cache_dir: ${CACHE_DIR:-/var/cache/hpc-compose}
+  metrics:
+    enabled: true
+    interval: 5s
+    collectors: [slurm, cpu]
+  complete_on: [client]
+
+services:
+  server:
+    image: docker://python:3.11-slim
+    readiness:
+      type: http
+      url: http://127.0.0.1:8080/
+      timeout: 30s
+    script: |
+      exec python3 -m http.server 8080
+
+  client:
+    image: docker://python:3.11-slim
+    depends_on:
+      server:
+        condition: service_healthy
+    script: |
+      python3 -c '
+      import json, os, time, urllib.request
+      marker_path = os.environ.get("HPC_COMPOSE_PHASE_FILE")
+      time.sleep(2)
+      if marker_path:
+          with open(marker_path, "a", encoding="utf-8") as fh:
+              fh.write(json.dumps({"ts": time.time(), "phase": "compute", "service": "client"}) + "\n")
+      t0 = time.monotonic()
+      for _ in range(20):
+          with urllib.request.urlopen("http://127.0.0.1:8080/", timeout=5) as resp:
+              resp.read()
+      rate = 20.0 / max(time.monotonic() - t0, 1e-6)
+      print(f"Throughput: {rate:.2f} items/s", flush=True)
+      '
