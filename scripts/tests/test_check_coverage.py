@@ -238,6 +238,41 @@ fn another() {}
         )
         self.assertFalse(check_coverage._is_standalone_test_file("src/report/mod.rs"))
 
+    def test_handles_escaped_char_literals_before_cfg_test_mod(self) -> None:
+        source = """\
+pub fn normalize(path: &str) -> String {
+    let slash = path.replace('\\\\', "/");
+    let quote = slash.replace('\\'', "");
+    let byte_slash = b'\\\\';
+    let byte_quote = b'\\'';
+    let _ = (byte_slash, byte_quote);
+    quote
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::normalize("a\\\\b'c"), "a/bc");
+    }
+}
+"""
+        self.assertEqual(check_coverage.find_cfg_test_ranges(source), [(10, 16)])
+
+        series_rs = (REPO_ROOT / "src/report/series.rs").read_text(encoding="utf-8")
+        series_ranges = check_coverage.find_cfg_test_ranges(series_rs)
+        mod_tests_line = next(
+            idx
+            for idx, line in enumerate(series_rs.splitlines(), 1)
+            if line.strip() == "mod tests {"
+        )
+        cfg_test_line = mod_tests_line - 1
+        total_lines = len(series_rs.splitlines())
+        self.assertTrue(
+            any(start <= cfg_test_line and end == total_lines for start, end in series_ranges),
+            f"src/report/series.rs #[cfg(test)] mod tests at line {cfg_test_line}..={total_lines} not covered: {series_ranges}",
+        )
+
 
 class TestFilterLcov(unittest.TestCase):
     def test_filters_inline_tests_and_standalone_test_files_and_enforces_floors(self) -> None:

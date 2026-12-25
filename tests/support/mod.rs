@@ -133,13 +133,32 @@ pub(crate) const SENSITIVE_ENV_NAME_NEEDLES: &[&str] = &[
     "BEARER",
 ];
 
-/// Clears the global-option defaults and every inherited variable whose name
-/// the CLI treats as a credential. Bundle export redacts any value equal to
-/// such a variable's, so a developer's `SOMETHING_SESSION=1` would turn every
-/// `"1"` of an exported spec into `<redacted>` and make results depend on the
-/// machine running the tests; tests that need one pass it explicitly.
+/// Terminal emulator and notification environment variables cleared for every
+/// spawned CLI so the developer's terminal (for example Ghostty or tmux) cannot
+/// override OSC dialect detection in tests; callers pass them explicitly when needed.
+pub(crate) const TERMINAL_NOTIFY_ENV_VARS: &[&str] = &[
+    "GHOSTTY_RESOURCES_DIR",
+    "KITTY_WINDOW_ID",
+    "VTE_VERSION",
+    "WEZTERM_EXECUTABLE",
+    "WT_SESSION",
+    "TMUX",
+    "TERM_PROGRAM",
+    "HPC_COMPOSE_NOTIFY_DIALECT",
+    "HPC_COMPOSE_NOTIFY_TMUX",
+];
+
+/// Clears the global-option defaults, terminal notification hints, and every
+/// inherited variable whose name the CLI treats as a credential. Bundle export
+/// redacts any value equal to such a variable's, so a developer's
+/// `SOMETHING_SESSION=1` would turn every `"1"` of an exported spec into
+/// `<redacted>` and make results depend on the machine running the tests; tests
+/// that need one pass it explicitly.
 pub(crate) fn clear_global_option_env(command: &mut Command) {
     for name in GLOBAL_OPTION_ENV_VARS {
+        command.env_remove(name);
+    }
+    for name in TERMINAL_NOTIFY_ENV_VARS {
         command.env_remove(name);
     }
     for (name, _) in std::env::vars_os() {
@@ -595,11 +614,129 @@ pub(crate) fn assert_failure(output: &Output) {
     );
 }
 
-pub(crate) fn write_script(path: &Path, body: &str) {
+fn script_body_path(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".body");
+    PathBuf::from(os)
+}
+
+fn write_script_direct(path: &Path, body: &str) {
+    let _ = fs::remove_file(script_body_path(path));
     fs::write(path, body).expect("write script");
     let mut perms = fs::metadata(path).expect("meta").permissions();
     perms.set_mode(0o755);
     fs::set_permissions(path, perms).expect("chmod");
+}
+
+#[cfg(target_os = "macos")]
+fn ensure_cached_trampoline(name: &str, content: &str) -> std::io::Result<PathBuf> {
+    use std::sync::atomic::AtomicUsize;
+
+    static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    let dir = std::env::temp_dir().join("hpc-compose-test-trampolines-v1");
+    let tramp = dir.join(name);
+    if tramp.is_file() {
+        return Ok(tramp);
+    }
+    fs::create_dir_all(&dir)?;
+    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+
+    let tmp = dir.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        TMP_COUNTER.fetch_add(1, Ordering::Relaxed),
+    ));
+    fs::write(&tmp, content)?;
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
+    match fs::hard_link(&tmp, &tramp) {
+        Ok(()) => {
+            let _ = fs::remove_file(&tmp);
+            Ok(tramp)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(&tmp);
+            Ok(tramp)
+        }
+        Err(_) => {
+            fs::rename(&tmp, &tramp)?;
+            Ok(tramp)
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn write_script_trampoline(path: &Path, body: &str) -> std::io::Result<bool> {
+    let Some((tramp_name, tramp_content)) = (if body.starts_with("#!/bin/sh\n") {
+        Some(("tramp-sh", "#!/bin/sh\nexec /bin/sh \"$0.body\" \"$@\"\n"))
+    } else if body.starts_with("#!/bin/bash\n") {
+        Some((
+            "tramp-bin-bash",
+            "#!/bin/sh\nexec /bin/bash \"$0.body\" \"$@\"\n",
+        ))
+    } else if body.starts_with("#!/usr/bin/env bash\n") {
+        Some((
+            "tramp-env-bash",
+            "#!/bin/sh\nexec /usr/bin/env bash \"$0.body\" \"$@\"\n",
+        ))
+    } else {
+        None
+    }) else {
+        return Ok(false);
+    };
+
+    let tramp = ensure_cached_trampoline(tramp_name, tramp_content)?;
+    let body_path = script_body_path(path);
+    fs::write(&body_path, body)?;
+    fs::set_permissions(&body_path, fs::Permissions::from_mode(0o644))?;
+
+    let _ = fs::remove_file(path);
+    let link_result = match fs::hard_link(&tramp, path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let tramp = ensure_cached_trampoline(tramp_name, tramp_content)?;
+            fs::hard_link(&tramp, path)
+        }
+        Err(err) => Err(err),
+    };
+    match link_result {
+        Ok(()) => Ok(true),
+        Err(err) if err.raw_os_error() == Some(libc::EXDEV) => {
+            std::os::unix::fs::symlink(&tramp, path)?;
+            Ok(true)
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&body_path);
+            Err(err)
+        }
+    }
+}
+
+/// Writes an executable test helper script.
+///
+/// On macOS, freshly created `0o755` scripts trigger synchronous `syspolicyd`
+/// scanning on first execution. When `body` uses a standard shell shebang,
+/// link a cached trampoline at `path` and store the non-executable body at
+/// `<path>.body` so repeated test runs reuse the already-scanned inode.
+pub(crate) fn write_script(path: &Path, body: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        if matches!(write_script_trampoline(path, body), Ok(true)) {
+            return;
+        }
+    }
+    write_script_direct(path, body);
+}
+
+/// Reads the script text written by [`write_script`], resolving the sidecar
+/// `<path>.body` file when the macOS trampoline is in use.
+pub(crate) fn read_script_body(path: &Path) -> String {
+    let body_path = script_body_path(path);
+    if body_path.is_file() {
+        fs::read_to_string(&body_path).expect("read script body")
+    } else {
+        fs::read_to_string(path).expect("read script")
+    }
 }
 
 pub(crate) fn test_bash_path() -> PathBuf {
@@ -1715,7 +1852,7 @@ pub(crate) fn write_fake_watch_sbatch(
     final_log_line: &str,
     include_sacct_gap: bool,
 ) -> PathBuf {
-    let gap_delay = if include_sacct_gap { "0.15" } else { "0" };
+    let gap_delay = if include_sacct_gap { "0.06" } else { "0" };
     write_fake_watch_sbatch_with_delays(
         tmpdir,
         job_id,
@@ -1723,8 +1860,8 @@ pub(crate) fn write_fake_watch_sbatch(
         sacct_state,
         terminal_state,
         final_log_line,
-        "0.15",
-        "0.15",
+        "0.06",
+        "0.06",
         gap_delay,
     )
 }

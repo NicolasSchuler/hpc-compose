@@ -317,7 +317,7 @@ def _tokenize_rust(source: str) -> list[_Token]:
         if ch == "'":
             if i + 1 < n and source[i + 1] == "\\":
                 start_line = line
-                i += 2
+                i += 1
                 while i < n:
                     if source[i] == "\\":
                         i += 2

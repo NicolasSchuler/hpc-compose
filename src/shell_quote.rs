@@ -393,42 +393,71 @@ mod tests {
             prop_assert_eq!(split_shell_words(&joined).unwrap(), words);
         }
 
-        /// Real-bash oracle: `bash -c "printf -- '%s' $(quote(s))"` must print
+    }
+
+    #[cfg(unix)]
+    fn real_bash_batch_cases() -> u32 {
+        std::env::var("PROPTEST_CASES")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .map(|n| n.div_ceil(64).max(1))
+            .unwrap_or(1)
+    }
+
+    #[cfg(unix)]
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: real_bash_batch_cases(),
+            ..ProptestConfig::default()
+        })]
+
+        /// Real-bash oracle: `bash -c "printf -- '%s\0' ..."` must print
         /// arbitrary non-NUL UTF-8 strings (including newlines, quotes, `$()`,
-        /// backticks, backslashes, leading dashes, and Unicode) verbatim.
-        #[cfg(unix)]
+        /// backticks, backslashes, leading dashes, and Unicode) verbatim for
+        /// both `quote` and `quote_always_with_backslash_apostrophe`.
         #[test]
         fn quoted_values_round_trip_through_real_bash(
-            s in prop::collection::vec(
-                prop::char::any().prop_filter("non-NUL", |ch| *ch != '\0'),
-                0..64,
+            values in prop::collection::vec(
+                prop::collection::vec(
+                    prop::char::any().prop_filter("non-NUL", |ch| *ch != '\0'),
+                    0..64,
+                )
+                .prop_map(|chars| chars.into_iter().collect::<String>()),
+                64..=64,
             )
-            .prop_map(|chars| chars.into_iter().collect::<String>())
         ) {
-            let script = format!("printf -- '%s' {}", quote(&s));
+            let mut script = String::from("printf -- '%s\\0'");
+            for s in &values {
+                script.push(' ');
+                script.push_str(&quote(s));
+                script.push(' ');
+                script.push_str(&quote_always_with_backslash_apostrophe(s));
+            }
             let output = std::process::Command::new("bash")
                 .args(["-c", &script])
                 .output()
                 .expect("spawn bash");
             prop_assert!(
                 output.status.success(),
-                "bash failed for {s:?}: status={:?}, stderr={}",
+                "bash failed for batch: status={:?}, stderr={}",
                 output.status,
                 String::from_utf8_lossy(&output.stderr)
             );
-            let actual = String::from_utf8(output.stdout).expect("bash output is valid UTF-8");
-            prop_assert_eq!(actual, s.clone());
+            let trimmed = output
+                .stdout
+                .strip_suffix(b"\0")
+                .expect("printf output ends with NUL");
+            let parts: Vec<&[u8]> = trimmed.split(|&b| b == 0).collect();
+            prop_assert_eq!(parts.len(), values.len() * 2);
+            for (idx, expected) in values.iter().enumerate() {
+                let actual = String::from_utf8(parts[idx * 2].to_vec())
+                    .expect("quote bash output is valid UTF-8");
+                prop_assert_eq!(actual, expected.clone());
 
-            let backslash_script =
-                format!("printf -- '%s' {}", quote_always_with_backslash_apostrophe(&s));
-            let backslash_output = std::process::Command::new("bash")
-                .args(["-c", &backslash_script])
-                .output()
-                .expect("spawn bash");
-            prop_assert!(backslash_output.status.success());
-            let backslash_actual =
-                String::from_utf8(backslash_output.stdout).expect("bash output is valid UTF-8");
-            prop_assert_eq!(backslash_actual, s);
+                let backslash_actual = String::from_utf8(parts[idx * 2 + 1].to_vec())
+                    .expect("backslash-apostrophe bash output is valid UTF-8");
+                prop_assert_eq!(backslash_actual, expected.clone());
+            }
         }
     }
 }

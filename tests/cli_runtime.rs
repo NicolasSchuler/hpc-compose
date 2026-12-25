@@ -206,7 +206,7 @@ fn batch_signal_is_forwarded_to_the_running_service_step() {
             if done() {
                 return true;
             }
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(Duration::from_millis(10));
         }
         done()
     }
@@ -256,7 +256,7 @@ if [[ " $* " != *"--job-name=hpc-compose:app"* ]]; then
 fi
 trap 'echo USR1 >> {signals}' USR1
 touch {started}
-while [[ ! -e {stop} ]]; do sleep 0.1; done
+while [[ ! -e {stop} ]]; do sleep 0.02; done
 exit 0
 "#,
             signals = shell_quote(&signals.display().to_string()),
@@ -300,6 +300,7 @@ exit 0
         .env("SLURM_JOB_ID", "12345")
         .env("SLURM_JOB_NODELIST", "node01")
         .env("SLURM_SUBMIT_DIR", tmpdir.path())
+        .env("HPC_COMPOSE_INTERNAL_POLL_SECONDS", "0.05")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)
@@ -1300,12 +1301,17 @@ services:
         ),
     );
     let sbatch = tmpdir.path().join("sbatch-slow");
-    // Genuine wall-clock wait: the first `up` must still hold the submission
-    // lock while the second `up` races for it, so sbatch stalls long enough for
-    // the concurrent attempt below to observe the lock as held.
+    let sbatch_started = tmpdir.path().join("sbatch.started");
+    let sbatch_release = tmpdir.path().join("sbatch.release");
+    // Hold the first `up` inside sbatch via a sentinel handshake until the
+    // second `up` observes the submission lock and fails fast.
     write_script(
         &sbatch,
-        "#!/bin/bash\nset -euo pipefail\nsleep 2\necho 'Submitted batch job 12345'\n",
+        &format!(
+            "#!/bin/bash\nset -euo pipefail\n: > '{}'\nn=0\nwhile [[ ! -e '{}' ]] && (( n < 250 )); do sleep 0.02; n=$((n + 1)); done\necho 'Submitted batch job 12345'\n",
+            sbatch_started.display(),
+            sbatch_release.display(),
+        ),
     );
     let first = Command::new(bin_path())
         .current_dir(tmpdir.path())
@@ -1323,18 +1329,13 @@ services:
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn first up");
-    let lock_dir = tmpdir.path().join(".hpc-compose/locks");
-    for _ in 0..50 {
-        if lock_dir
-            .read_dir()
-            .ok()
-            .and_then(|mut entries| entries.next())
-            .is_some()
-        {
+    for _ in 0..200 {
+        if sbatch_started.exists() {
             break;
         }
-        thread::sleep(Duration::from_millis(20));
+        thread::sleep(Duration::from_millis(10));
     }
+    assert!(sbatch_started.exists(), "first up never reached sbatch");
     let second = run_cli(
         tmpdir.path(),
         &[
@@ -1348,6 +1349,7 @@ services:
             sbatch.to_str().expect("path"),
         ],
     );
+    fs::write(&sbatch_release, "").expect("release first sbatch");
     assert_failure(&second);
     assert!(stderr_text(&second).contains("another hpc-compose up appears to be running"));
     let first_output = first.wait_with_output().expect("first output");
@@ -2124,6 +2126,9 @@ fn submit_restart_on_failure_window_limit_blocks_crash_loop() {
         "compose.yaml",
         &format!(
             r#"
+slurm:
+  metrics:
+    enabled: false
 services:
   loopy:
     image: {}
@@ -2137,6 +2142,16 @@ services:
         max_restarts_in_window: 2
 "#,
             local_image.display()
+        ),
+    );
+    // This test verifies the 2/2 rolling-window crash-loop limit (window: 60s),
+    // not wall-clock backoff duration; record and accelerate `sleep 1` backoff calls.
+    let backoff_log = tmpdir.path().join("backoff-sleep.log");
+    write_script(
+        &tmpdir.path().join("sleep"),
+        &format!(
+            "#!/bin/sh\nif [ \"${{1:-}}\" = \"1\" ]; then\n  printf '%s\\n' \"$1\" >> '{}'\n  command -p sleep 0.02\nelse\n  command -p sleep \"$@\"\nfi\n",
+            backoff_log.display(),
         ),
     );
     let srun = write_fake_srun_failure_policy_plan(
@@ -2166,6 +2181,8 @@ services:
         combined.contains("2/2 restart-triggering exits"),
         "combined:\n{combined}"
     );
+    let sleeps = fs::read_to_string(&backoff_log).expect("backoff sleep log");
+    assert_eq!(sleeps.lines().collect::<Vec<_>>(), vec!["1", "1"]);
 }
 
 #[test]
@@ -2178,6 +2195,9 @@ fn submit_restart_on_failure_window_ages_out_failures() {
         "compose.yaml",
         &format!(
             r#"
+slurm:
+  metrics:
+    enabled: false
 services:
   spaced:
     image: {}
@@ -2187,7 +2207,7 @@ services:
         mode: restart_on_failure
         max_restarts: 5
         backoff: 1
-        window: 2
+        window: 1
         max_restarts_in_window: 1
 "#,
             local_image.display()
@@ -2196,7 +2216,7 @@ services:
     let srun = write_fake_srun_failure_policy_plan(
         tmpdir.path(),
         "hpc-compose:spaced",
-        &[(51, 0), (52, 2), (0, 2)],
+        &[(51, 0), (52, 0), (0, 0)],
     );
     let sbatch = write_fake_sbatch_runs_script_with_job_output(tmpdir.path());
     let submit = run_cli(
@@ -2247,7 +2267,7 @@ services:
         .expect("spaced service");
     assert_eq!(spaced["restart_count"], 2);
     assert_eq!(spaced["max_restarts"], 5);
-    assert_eq!(spaced["window_seconds"], 2);
+    assert_eq!(spaced["window_seconds"], 1);
     assert_eq!(spaced["max_restarts_in_window"], 1);
     assert_eq!(spaced["restart_failures_in_window"], 0);
     assert_eq!(spaced["last_exit_code"], 0);
@@ -7455,31 +7475,63 @@ impl WatchedRuns {
         scheduler_state: &str,
         extra: &[&str],
     ) -> std::process::Output {
-        let (squeue_state, sacct_state, squeue, sacct) = self.scheduler_for(job_id);
-        let scheduler_sbatch = write_fake_watch_sbatch(
-            self.root(),
-            job_id,
-            &squeue_state,
-            &sacct_state,
-            scheduler_state,
-            "ready",
-            scheduler_state == "COMPLETED",
+        let (squeue_state, sacct_state, real_squeue, sacct) = self.scheduler_for(job_id);
+        let counter_file = self.root().join(format!("receipt-{job_id}-squeue.count"));
+        let squeue_up = self.root().join(format!("squeue-receipt-{job_id}"));
+        write_script(
+            &squeue_up,
+            &format!(
+                r#"#!/bin/sh
+set -eu
+count="$(cat '{counter}' 2>/dev/null || echo 0)"
+if [ "$count" = "0" ]; then
+  printf '1\n' > '{counter}'
+  printf 'NONE\n' > '{squeue_state}'
+  printf 'RUNNING\n'
+  exit 0
+fi
+exec '{real_squeue}' "$@"
+"#,
+                counter = counter_file.display(),
+                squeue_state = squeue_state.display(),
+                real_squeue = real_squeue.display(),
+            ),
         );
         let evidence_dir = write_tracked_evidence(self.root(), job_id, evidence, tracked_succeeded);
+        let job_dir = self.root().join(".hpc-compose").join(job_id);
+        let log_dir = job_dir.join("logs");
+        let service_log = log_dir.join(log_file_name_for_service("app"));
         let sbatch = self.root().join(format!("sbatch-with-evidence-{job_id}"));
         write_script(
             &sbatch,
             &format!(
-                "#!/bin/sh\nset -eu\nmkdir -p '{job_dir}'\ncp -R '{evidence}/.' '{job_dir}/'\nexec '{scheduler_sbatch}' \"$@\"\n",
-                job_dir = self.root().join(".hpc-compose").join(job_id).display(),
+                r#"#!/bin/sh
+set -eu
+mkdir -p '{job_dir}' '{log_dir}'
+cp -R '{evidence}/.' '{job_dir}/'
+printf 'booting\nready\n' > '{service_log}'
+printf '0\n' > '{counter}'
+printf 'RUNNING\n' > '{squeue_state}'
+printf '%s\n' '{scheduler_state}' > '{sacct_state}'
+echo "Submitted batch job {job_id}"
+"#,
+                job_dir = job_dir.display(),
+                log_dir = log_dir.display(),
                 evidence = evidence_dir.display(),
-                scheduler_sbatch = scheduler_sbatch.display(),
+                service_log = service_log.display(),
+                counter = counter_file.display(),
+                squeue_state = squeue_state.display(),
+                sacct_state = sacct_state.display(),
+                scheduler_state = scheduler_state,
+                job_id = job_id,
             ),
         );
         let mut args = vec![
             "up",
             "-f",
             self.compose.to_str().expect("path"),
+            "--skip-prepare",
+            "--no-preflight",
             "--watch-mode",
             "line",
             "--enroot-bin",
@@ -7489,12 +7541,14 @@ impl WatchedRuns {
             "--sbatch-bin",
             sbatch.to_str().expect("path"),
             "--squeue-bin",
-            squeue.to_str().expect("path"),
+            squeue_up.to_str().expect("path"),
             "--sacct-bin",
             sacct.to_str().expect("path"),
         ];
         args.extend_from_slice(extra);
-        run_cli_with_env(self.root(), &args, UTF8_TERMINAL)
+        let mut envs = UTF8_TERMINAL.to_vec();
+        envs.push(("HPC_COMPOSE_INTERNAL_POLL_MS", "10"));
+        run_cli_with_env(self.root(), &args, &envs)
     }
 
     /// A watched `up` whose scheduler and tracked evidence agree.
@@ -8422,11 +8476,10 @@ fn submit_watch_queue_warns_once_when_pending_past_threshold() {
     let log_dir = tmpdir.path().join(".hpc-compose/12345/logs");
     let service_log = log_dir.join(log_file_name_for_service("app"));
 
-    // Invocation-counted squeue (see `submit_watch_queue_waits_for_running_...`
-    // for the pattern). Keeping the job PENDING for two polls guarantees the
-    // wait loop polls twice while pending; the second poll is one `POLL_INTERVAL`
-    // (1s) after the first, so the >=1s queue-warn threshold is crossed
-    // deterministically instead of relying on a wall-clock `sleep`.
+    // Invocation-counted squeue: poll 1 returns PENDING immediately; poll 2
+    // sleeps just past the 1s `--queue-warn-after` threshold so the warning
+    // fires once deterministically, then poll 3 transitions to RUNNING and
+    // poll 4 finishes cleanly at the fast internal poll interval (20ms).
     let counter_file = tmpdir.path().join("watch-queue-pending-squeue.count");
     let latch_file = tmpdir.path().join("watch-queue-pending-squeue.latch");
     let squeue = tmpdir.path().join("squeue-counter-pending");
@@ -8441,6 +8494,9 @@ printf '%s\n' "$count" > '{counter}'
 if [[ -e '{latch}' ]]; then
   printf 'NONE\n' > '{squeue_state}'
 elif (( count <= 2 )); then
+  if (( count == 2 )); then
+    sleep 1.05 2>/dev/null || sleep 1
+  fi
   cat > '{squeue_state}' <<'PENDING_STATE'
 STATE=PENDING
 REASON=Priority
@@ -8508,7 +8564,7 @@ echo "Submitted batch job 12345"
             "--sacct-bin",
             sacct.to_str().expect("path"),
         ],
-        &[("HPC_COMPOSE_INTERNAL_POLL_MS", "1000")],
+        &[("HPC_COMPOSE_INTERNAL_POLL_MS", "20")],
     );
     assert_success(&output);
     // Queue-wait progress (state, pending reason, start estimate) is written to
@@ -10034,35 +10090,68 @@ fn lint_and_up_dry_run_emit_static_advisories_without_tool_or_state_writes() {
 
 #[test]
 fn up_static_advisories_preserve_launch_requests_and_are_not_duplicated_by_preflight() {
-    for no_preflight in [true, false] {
+    // Compute expected static advisory counts once from `lint`, then run both
+    // `--no-preflight` and full-preflight `up` cases in parallel.
+    let lint_tmpdir = tempfile::tempdir().expect("lint tmpdir");
+    let lint_cache_root = safe_cache_dir();
+    let lint_compose = write_static_advisory_compose(lint_tmpdir.path(), lint_cache_root.path());
+    let lint = run_cli(
+        lint_tmpdir.path(),
+        &[
+            "lint",
+            "-f",
+            lint_compose.to_str().expect("path"),
+            "--allow-warnings",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&lint);
+    let lint: Value = serde_json::from_str(&stdout_text(&lint)).expect("lint JSON");
+    let mut expected_counts = BTreeMap::new();
+    for finding in lint["findings"].as_array().expect("lint findings") {
+        *expected_counts
+            .entry(finding["code"].as_str().expect("code").to_string())
+            .or_default() += 1;
+    }
+    expected_counts.insert("HPC014".to_string(), 1);
+
+    let run_case = |no_preflight: bool| {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let cache_root = safe_cache_dir();
         let compose = write_static_advisory_compose(tmpdir.path(), cache_root.path());
         let enroot = write_fake_enroot(tmpdir.path());
         let srun_log = tmpdir.path().join("srun.log");
-        let srun = write_fake_srun_capture(tmpdir.path(), &srun_log);
+        let worker_started = tmpdir.path().join("worker.started");
+        let srun = tmpdir.path().join("srun");
+        write_script(
+            &srun,
+            &format!(
+                r#"#!/bin/bash
+set -euo pipefail
+if [[ "${{1:-}}" == "--help" ]]; then
+  echo "usage: srun --container-image=IMAGE"
+  exit 0
+fi
+printf 'args:%s\n' "$*" >> '{srun_log}'
+if [[ "$*" == *"--job-name=hpc-compose:worker"* ]]; then
+  : > '{worker_started}'
+elif [[ "$*" == *"--job-name=hpc-compose:bootstrap"* ]]; then
+  n=0
+  while [[ ! -e '{worker_started}' ]] && (( n < 250 )); do
+    sleep 0.02
+    n=$((n + 1))
+  done
+fi
+exit 0
+"#,
+                srun_log = srun_log.display(),
+                worker_started = worker_started.display(),
+            ),
+        );
+        write_fake_scontrol(tmpdir.path());
         let sbatch = write_fake_sbatch_runs_script(tmpdir.path());
         let script_out = tmpdir.path().join("submitted.sbatch");
-        let lint = run_cli(
-            tmpdir.path(),
-            &[
-                "lint",
-                "-f",
-                compose.to_str().expect("path"),
-                "--allow-warnings",
-                "--format",
-                "json",
-            ],
-        );
-        assert_success(&lint);
-        let lint: Value = serde_json::from_str(&stdout_text(&lint)).expect("lint JSON");
-        let mut expected_counts = BTreeMap::new();
-        for finding in lint["findings"].as_array().expect("lint findings") {
-            *expected_counts
-                .entry(finding["code"].as_str().expect("code").to_string())
-                .or_default() += 1;
-        }
-        expected_counts.insert("HPC014".to_string(), 1);
         let mut args = vec![
             "up",
             "--detach",
@@ -10103,7 +10192,13 @@ fn up_static_advisories_preserve_launch_requests_and_are_not_duplicated_by_prefl
             assert!(launch.contains("--cpus-per-task=3"), "{launch}");
             assert!(launch.contains("--gpus=1"), "{launch}");
         }
-    }
+    };
+
+    std::thread::scope(|scope| {
+        let with_preflight = scope.spawn(|| run_case(false));
+        run_case(true);
+        with_preflight.join().expect("preflight case thread");
+    });
 }
 
 #[test]
@@ -16337,11 +16432,15 @@ services:
       - -lc
       - |
         set -euo pipefail
-        sleep 2
+        n=0
+        while ! grep -q '"phase.overrun"' "$$HPC_COMPOSE_JOB_DIR/events.jsonl" 2>/dev/null && (( n < 100 )); do
+          sleep 0.05
+          n=$((n + 1))
+        done
         printf '{{"phase":"boot","event":"exit"}}\n' >> "$$HPC_COMPOSE_PHASE_FILE"
         printf '0%%|   |\rcompute: start\n'
         printf '{{"phase":"flush","event":"enter"}}\n' >> "$$HPC_COMPOSE_PHASE_FILE"
-        sleep 1
+        sleep 0.1
         printf '{{"phase":"flush","event":"exit"}}\n' >> "$$HPC_COMPOSE_PHASE_FILE"
         printf 'compute: done\n'
 "#,
@@ -18279,7 +18378,7 @@ esac
         &quoted_dir,
     )
     .expect("fake tmux server");
-    let wrapper_text = fs::read_to_string(&server.wrapper).expect("wrapper");
+    let wrapper_text = read_script_body(&server.wrapper);
     assert!(wrapper_text.contains("unset TMUX"), "{wrapper_text}");
     let out = server.query(&["ok"]);
     assert_eq!(
@@ -18329,8 +18428,8 @@ fn write_fake_watch_sbatch_uses_distinct_scripts_per_job_id() {
         false,
     );
     assert_ne!(first, second);
-    let first_body = fs::read_to_string(&first).expect("first sbatch");
-    let second_body = fs::read_to_string(&second).expect("second sbatch");
+    let first_body = read_script_body(&first);
+    let second_body = read_script_body(&second);
     assert!(
         first_body.contains("Submitted batch job 77001"),
         "{first_body}"
@@ -19059,5 +19158,479 @@ fn notebook_marimo_and_rstudio_presets_and_reach_ssh_config_work_via_cli() {
     assert!(
         ssh_stdout.contains("LocalForward 127.0.0.1:8000 127.0.0.1:8000"),
         "{ssh_stdout}"
+    );
+}
+
+#[test]
+fn test_submit_dev_cluster_forwards_all_options_and_enforces_usage_errors() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let log = write_fake_devcluster_checkout(root, 0);
+    let cache_dir = root.join("cache");
+    let compose = write_compose(
+        root,
+        "compose.yaml",
+        &format!(
+            concat!(
+                "name: dev-cluster-full\n",
+                "runtime:\n  backend: host\n",
+                "slurm:\n  cache_dir: {}\n",
+                "services:\n  app:\n    command: /bin/true\n",
+            ),
+            cache_dir.display()
+        ),
+    );
+    let overlay = write_compose(
+        root,
+        "overlay.yaml",
+        "services:\n  app:\n    environment:\n      EXTRA: '1'\n",
+    );
+    let settings = root.join("settings.toml");
+    fs::write(
+        &settings,
+        "[profiles.dev]\n[profiles.dev.binaries]\nsbatch = \"sbatch\"\n",
+    )
+    .expect("settings");
+    let script_out = root.join("out.sbatch");
+
+    let output = run_cli(
+        root,
+        &[
+            "--quiet",
+            "--settings-file",
+            settings.to_str().expect("settings path"),
+            "--profile",
+            "dev",
+            "test",
+            "--submit",
+            "--dev-cluster",
+            "--time",
+            "00:03:00",
+            "--timeout",
+            "55s",
+            "--script-out",
+            script_out.to_str().expect("script out"),
+            "--wrap",
+            "app=echo",
+            "--keep-failed-prep",
+            "--skip-prepare",
+            "--force-rebuild",
+            "--no-preflight",
+            "--format",
+            "json",
+            "-f",
+            compose.to_str().expect("compose"),
+            "-f",
+            overlay.to_str().expect("overlay"),
+        ],
+    );
+    assert_success(&output);
+    let logged = fs::read_to_string(&log).expect("devcluster log");
+    let canonical_root = fs::canonicalize(root).expect("canonical root");
+    assert!(
+        logged.contains(&format!("up <--project> <{}>", canonical_root.display())),
+        "{logged}"
+    );
+    for expected in [
+        "<--quiet>",
+        "<--settings-file> </workspace/settings.toml>",
+        "<--profile> <dev>",
+        "<test> <--submit> <--time> <00:03:00> <--timeout> <55s>",
+        "<-f> </workspace/compose.yaml>",
+        "<-f> </workspace/overlay.yaml>",
+        "<--script-out> </workspace/out.sbatch>",
+        "<--wrap> <app=echo>",
+        "<--keep-failed-prep>",
+        "<--skip-prepare>",
+        "<--force-rebuild>",
+        "<--no-preflight>",
+        "<--format> <json>",
+    ] {
+        assert!(
+            logged.contains(expected),
+            "missing '{expected}' in:\n{logged}"
+        );
+    }
+    assert!(!logged.contains("--dev-cluster"), "{logged}");
+
+    // Out-of-tree --script-out must be rejected before invoking devcluster.sh.
+    let outside_dir = tempfile::tempdir().expect("outside tempdir");
+    let outside_script = outside_dir.path().join("outside.sbatch");
+    let oot = run_cli(
+        root,
+        &[
+            "test",
+            "--submit",
+            "--dev-cluster",
+            "--script-out",
+            outside_script.to_str().expect("outside script"),
+            "-f",
+            compose.to_str().expect("compose"),
+        ],
+    );
+    assert_failure(&oot);
+    assert!(
+        stderr_text(&oot).contains("--script-out"),
+        "{}",
+        stderr_text(&oot)
+    );
+
+    // Usage errors (exit code 2).
+    let usage_cases: &[(&[&str], &str)] = &[
+        (&["test", "--dev-cluster", "-f", "compose.yaml"], "--submit"),
+        (
+            &["test", "-f", "compose.yaml"],
+            "test requires exactly one execution mode",
+        ),
+        (
+            &["test", "--local", "--submit", "-f", "compose.yaml"],
+            "--local",
+        ),
+        (
+            &[
+                "test",
+                "--submit",
+                "--preemption-grace",
+                "5s",
+                "-f",
+                "compose.yaml",
+            ],
+            "--preemption-grace",
+        ),
+        (
+            &[
+                "test",
+                "--preemption",
+                "--dev-cluster",
+                "-f",
+                "compose.yaml",
+            ],
+            "--submit",
+        ),
+    ];
+    for (args, needle) in usage_cases {
+        let out = run_cli(root, args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected usage exit 2 for {args:?}, stderr: {}",
+            stderr_text(&out)
+        );
+        assert!(
+            stderr_text(&out).contains(needle),
+            "expected '{needle}' in stderr for {args:?}: {}",
+            stderr_text(&out)
+        );
+    }
+}
+
+#[test]
+fn test_preemption_runs_end_to_end_with_stateful_fake_slurm_and_handles_timeout_cancellation() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let root = tmpdir.path();
+    let cache_root = safe_cache_dir();
+    let cache_dir = cache_root.path().to_path_buf();
+    let resume_dir = root.join("resume");
+    fs::create_dir_all(&resume_dir).expect("resume dir");
+    let fake_bin = root.join("bin");
+    fs::create_dir_all(&fake_bin).expect("fake bin");
+
+    let compose_body = |cache: &Path, resume: &Path| {
+        format!(
+            concat!(
+                "name: preemption-e2e\n",
+                "runtime:\n  backend: host\n",
+                "slurm:\n",
+                "  cache_dir: {}\n",
+                "  requeue: true\n",
+                "  signal: B:USR1@30\n",
+                "  resume:\n    path: {}\n",
+                "services:\n",
+                "  worker:\n",
+                "    command: [\"bash\", \"-lc\", \"echo READY\"]\n",
+                "    readiness:\n",
+                "      type: log\n",
+                "      pattern: READY\n",
+                "      timeout: 5\n",
+                "    assert:\n",
+                "      exit_code: 0\n",
+            ),
+            cache.display(),
+            resume.display()
+        )
+    };
+    let compose = write_compose(
+        root,
+        "preemption.yaml",
+        &compose_body(&cache_dir, &resume_dir),
+    );
+
+    let phase_file = root.join("scheduler.phase");
+    let scancel_log = root.join("scancel.log");
+    let scontrol_log = root.join("scontrol.log");
+    let state_json = root.join(".hpc-compose/88101/state.json");
+
+    let fake_sbatch = fake_bin.join("sbatch");
+    write_script(
+        &fake_sbatch,
+        &format!(
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "{state_dir}"
+cat > "{state_json}" <<'JSON'
+{{
+  "state_schema_version": 1,
+  "backend": "slurm",
+  "job_status": "RUNNING",
+  "attempt": 0,
+  "is_resume": false,
+  "resume_dir": "{resume_dir}",
+  "services": [
+    {{
+      "service_name": "worker",
+      "launcher_pid": 1234,
+      "started_at": 1700000000,
+      "readiness_configured": true,
+      "healthy": true,
+      "completed_successfully": false,
+      "status": "running"
+    }}
+  ]
+}}
+JSON
+echo "running" > "{phase_file}"
+echo "Submitted batch job 88101"
+"#,
+            state_dir = state_json.parent().expect("state dir").display(),
+            state_json = state_json.display(),
+            resume_dir = resume_dir.display(),
+            phase_file = phase_file.display(),
+        ),
+    );
+
+    let fake_squeue = fake_bin.join("squeue");
+    write_script(
+        &fake_squeue,
+        &format!(
+            r#"#!/usr/bin/env bash
+if [[ -f "{phase_file}" ]] && [[ "$(cat "{phase_file}")" == "completed" ]]; then
+  exit 0
+fi
+echo "RUNNING"
+"#,
+            phase_file = phase_file.display(),
+        ),
+    );
+
+    let fake_sacct = fake_bin.join("sacct");
+    write_script(
+        &fake_sacct,
+        &format!(
+            r#"#!/usr/bin/env bash
+if [[ -f "{phase_file}" ]] && [[ "$(cat "{phase_file}")" == "completed" ]]; then
+  echo "COMPLETED|0:0"
+fi
+exit 0
+"#,
+            phase_file = phase_file.display(),
+        ),
+    );
+
+    let fake_scancel = fake_bin.join("scancel");
+    write_script(
+        &fake_scancel,
+        &format!(
+            "#!/usr/bin/env bash\necho \"$*\" >> '{}'\nexit 0\n",
+            scancel_log.display()
+        ),
+    );
+
+    let fake_scontrol = fake_bin.join("scontrol");
+    write_script(
+        &fake_scontrol,
+        &format!(
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >> "{scontrol_log}"
+cat > "{state_json}" <<'JSON'
+{{
+  "state_schema_version": 1,
+  "backend": "slurm",
+  "job_status": "COMPLETED",
+  "attempt": 1,
+  "is_resume": true,
+  "resume_dir": "{resume_dir}",
+  "services": [
+    {{
+      "service_name": "worker",
+      "launcher_pid": 2345,
+      "started_at": 1700000010,
+      "readiness_configured": true,
+      "healthy": true,
+      "completed_successfully": true,
+      "last_exit_code": 0,
+      "status": "exited",
+      "assertions": {{
+        "configured": true,
+        "status": "passed",
+        "failures": []
+      }}
+    }}
+  ]
+}}
+JSON
+echo "completed" > "{phase_file}"
+"#,
+            scontrol_log = scontrol_log.display(),
+            state_json = state_json.display(),
+            resume_dir = resume_dir.display(),
+            phase_file = phase_file.display(),
+        ),
+    );
+
+    // Prepare the timeout cancellation fixture in an isolated tempdir so both
+    // 1s wall-clock scenarios (`--preemption-grace 1s` and `--timeout 1s`) run in parallel.
+    let timeout_tmpdir = tempfile::tempdir().expect("timeout tmpdir");
+    let timeout_root = timeout_tmpdir.path();
+    let timeout_resume_dir = timeout_root.join("resume");
+    let timeout_bin = timeout_root.join("bin");
+    fs::create_dir_all(&timeout_resume_dir).expect("timeout resume dir");
+    fs::create_dir_all(&timeout_bin).expect("timeout bin");
+    let timeout_compose = write_compose(
+        timeout_root,
+        "preemption-timeout.yaml",
+        &compose_body(&cache_dir, &timeout_resume_dir),
+    );
+    let timeout_scancel_log = timeout_root.join("timeout-scancel.log");
+    let timeout_sbatch = timeout_bin.join("sbatch-timeout");
+    write_script(
+        &timeout_sbatch,
+        "#!/usr/bin/env bash\necho 'Submitted batch job 88102'\n",
+    );
+    let timeout_squeue = timeout_bin.join("squeue-timeout");
+    write_script(&timeout_squeue, "#!/usr/bin/env bash\necho 'RUNNING'\n");
+    let timeout_sacct = timeout_bin.join("sacct-timeout");
+    write_script(&timeout_sacct, "#!/usr/bin/env bash\nexit 0\n");
+    let timeout_scancel = timeout_bin.join("scancel-timeout");
+    write_script(
+        &timeout_scancel,
+        &format!(
+            "#!/usr/bin/env bash\necho \"$*\" >> '{}'\nexit 0\n",
+            timeout_scancel_log.display()
+        ),
+    );
+
+    let (out, timeout_out) = std::thread::scope(|scope| {
+        let timeout_handle = scope.spawn(|| {
+            run_cli_with_env(
+                timeout_root,
+                &[
+                    "test",
+                    "--submit",
+                    "--timeout",
+                    "1s",
+                    "--skip-prepare",
+                    "--no-preflight",
+                    "--format",
+                    "json",
+                    "-f",
+                    timeout_compose.to_str().expect("timeout compose"),
+                    "--sbatch-bin",
+                    timeout_sbatch.to_str().expect("sbatch timeout"),
+                    "--squeue-bin",
+                    timeout_squeue.to_str().expect("squeue timeout"),
+                    "--sacct-bin",
+                    timeout_sacct.to_str().expect("sacct timeout"),
+                    "--scancel-bin",
+                    timeout_scancel.to_str().expect("scancel timeout"),
+                ],
+                &[("HPC_COMPOSE_INTERNAL_POLL_MS", "20")],
+            )
+        });
+
+        let out = run_cli_with_env(
+            root,
+            &[
+                "test",
+                "--preemption",
+                "--preemption-grace",
+                "1s",
+                "--timeout",
+                "15s",
+                "--skip-prepare",
+                "--no-preflight",
+                "--format",
+                "json",
+                "-f",
+                compose.to_str().expect("compose"),
+                "--sbatch-bin",
+                fake_sbatch.to_str().expect("sbatch"),
+                "--squeue-bin",
+                fake_squeue.to_str().expect("squeue"),
+                "--sacct-bin",
+                fake_sacct.to_str().expect("sacct"),
+                "--scancel-bin",
+                fake_scancel.to_str().expect("scancel"),
+                "--scontrol-bin",
+                fake_scontrol.to_str().expect("scontrol"),
+            ],
+            &[("HPC_COMPOSE_INTERNAL_POLL_MS", "20")],
+        );
+        (out, timeout_handle.join().expect("timeout test thread"))
+    });
+
+    assert_success(&out);
+    let report: Value = serde_json::from_str(&stdout_text(&out)).expect("preemption json");
+    assert_eq!(report["ok"], true, "{report:#}");
+    assert_eq!(report["mode"], "preemption");
+    assert_eq!(report["job_id"], "88101");
+    assert_eq!(report["preemption"]["signal"], "USR1");
+    assert_eq!(report["preemption"]["signal_target"], "batch");
+    assert_eq!(report["preemption"]["grace_seconds"], 1);
+    assert_eq!(report["preemption"]["observed_attempt"], 1);
+    assert_eq!(report["preemption"]["observed_is_resume"], true);
+    let phases = report["phases"].as_array().expect("phases array");
+    for name in [
+        "launch",
+        "running",
+        "signal",
+        "requeue",
+        "attempt_2",
+        "terminal",
+        "evaluate",
+    ] {
+        assert!(
+            phases
+                .iter()
+                .any(|p| p["name"] == name && p["status"] == "ok"),
+            "missing ok phase '{name}' in {phases:#?}"
+        );
+    }
+    assert!(
+        fs::read_to_string(&scancel_log)
+            .expect("scancel log")
+            .contains("--signal=USR1 --batch 88101")
+    );
+    assert!(
+        fs::read_to_string(&scontrol_log)
+            .expect("scontrol log")
+            .contains("requeue 88101")
+    );
+
+    assert_failure(&timeout_out);
+    let timeout_json: Value =
+        serde_json::from_str(&stdout_text(&timeout_out)).expect("timeout json");
+    assert_eq!(timeout_json["ok"], false, "{timeout_json:#}");
+    assert!(
+        timeout_json["failure_reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("timed out after 1s")),
+        "{timeout_json:#}"
+    );
+    assert!(
+        fs::read_to_string(&timeout_scancel_log)
+            .expect("timeout scancel log")
+            .contains("88102"),
+        "timed-out smoke test must invoke scancel on job 88102"
     );
 }

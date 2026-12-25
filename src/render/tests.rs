@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -179,10 +178,7 @@ fn shell_function_definitions<'a>(script: &'a str, name: &str) -> Vec<&'a str> {
 }
 
 fn write_executable(path: &std::path::Path, body: &str) {
-    fs::write(path, body).expect("write script");
-    let mut perms = fs::metadata(path).expect("meta").permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(path, perms).expect("chmod");
+    crate::platform::write_test_script(path, body);
 }
 
 fn write_fake_runtime_srun(tmpdir: &std::path::Path) {
@@ -2435,7 +2431,7 @@ fn rendered_single_node_script_derives_allocation_metadata_without_scontrol() {
     };
     let script = render_script(&plan).expect("script");
     let script_path = tmpdir.path().join("single-node.sbatch");
-    write_executable(&script_path, &script);
+    fs::write(&script_path, &script).expect("write script");
 
     run_rendered_script(tmpdir.path(), &script_path, 0);
 
@@ -3160,7 +3156,7 @@ fn rendered_resume_script_preserves_prior_attempts_and_updates_latest_links() {
     };
     let script = render_script(&plan).expect("script");
     let script_path = tmpdir.path().join("resume.sbatch");
-    write_executable(&script_path, &script);
+    fs::write(&script_path, &script).expect("write script");
 
     run_rendered_script(tmpdir.path(), &script_path, 0);
     run_rendered_script(tmpdir.path(), &script_path, 1);
@@ -3257,7 +3253,7 @@ fn rendered_resume_script_detects_existing_resume_metadata() {
     };
     let script = render_script(&plan).expect("script");
     let script_path = tmpdir.path().join("resume-detect.sbatch");
-    write_executable(&script_path, &script);
+    fs::write(&script_path, &script).expect("write script");
 
     run_rendered_script(tmpdir.path(), &script_path, 0);
     let log = fs::read_to_string(
@@ -3330,7 +3326,7 @@ fn rendered_script_restarts_failed_dependency_before_healthy_dependents_launch()
     };
     let script = render_script(&plan).expect("script");
     let script_path = tmpdir.path().join("restart-dependency.sbatch");
-    write_executable(&script_path, &script);
+    fs::write(&script_path, &script).expect("write script");
 
     run_rendered_script(tmpdir.path(), &script_path, 0);
 
@@ -3432,7 +3428,7 @@ wrap: None,
     };
     let script = render_script(&plan).expect("script");
     let script_path = tmpdir.path().join("hooks-restart.sbatch");
-    write_executable(&script_path, &script);
+    fs::write(&script_path, &script).expect("write script");
 
     run_rendered_script(tmpdir.path(), &script_path, 0);
 
@@ -3487,7 +3483,7 @@ wrap: None,
     };
     let script = render_script(&plan).expect("script");
     let script_path = tmpdir.path().join("restart-event-hook.sbatch");
-    write_executable(&script_path, &script);
+    fs::write(&script_path, &script).expect("write script");
 
     run_rendered_script(tmpdir.path(), &script_path, 0);
 
@@ -3545,7 +3541,7 @@ wrap: None,
     };
     let script = render_script(&plan).expect("script");
     let script_path = tmpdir.path().join("window-event-hook.sbatch");
-    write_executable(&script_path, &script);
+    fs::write(&script_path, &script).expect("write script");
 
     let output = run_rendered_script_output(tmpdir.path(), &script_path, 0);
     assert!(
@@ -4745,7 +4741,7 @@ exec "$@"
     let script = render_script(&plan).expect("render script");
     assert_bash_syntax(&script);
     let script_path = tmpdir.path().join("complete-on.sbatch");
-    write_executable(&script_path, &script);
+    fs::write(&script_path, &script).expect("write script");
 
     let output = Command::new(bash_executable())
         .arg(&script_path)
@@ -4842,7 +4838,7 @@ exec "$@"
     };
     let sigkill_script = render_script(&sigkill_plan).expect("render sigkill script");
     let sigkill_path = tmpdir.path().join("sigkill.sbatch");
-    write_executable(&sigkill_path, &sigkill_script);
+    fs::write(&sigkill_path, &sigkill_script).expect("write script");
     let start = std::time::Instant::now();
     let output = Command::new(bash_executable())
         .arg(&sigkill_path)
@@ -4968,7 +4964,7 @@ exec "$@"
     let script = render_script(&plan).expect("render script");
     assert_bash_syntax(&script);
     let script_path = tmpdir.path().join("scancel-teardown.sbatch");
-    write_executable(&script_path, &script);
+    fs::write(&script_path, &script).expect("write script");
 
     let output = Command::new(bash_executable())
         .arg(&script_path)
@@ -5060,7 +5056,7 @@ fn write_host_facts_emits_allowlisted_host_json_without_gpu_uuids() {
     };
     let script = render_script(&plan).expect("render script");
     let script_path = tmpdir.path().join("host-facts.sbatch");
-    write_executable(&script_path, &script);
+    fs::write(&script_path, &script).expect("write script");
 
     let output = Command::new(bash_executable())
         .arg(&script_path)
@@ -5212,7 +5208,7 @@ fn write_host_facts_labels_pyxis_enroot_version_without_double_prefix() {
         let script = render_script(&plan).expect("render script");
         assert_bash_syntax(&script);
         let script_path = tmpdir.path().join("runtime-host-facts.sbatch");
-        write_executable(&script_path, &script);
+        fs::write(&script_path, &script).expect("write script");
 
         let output = Command::new(bash_executable())
             .arg(&script_path)
@@ -5377,7 +5373,7 @@ fn live_slurm_control_restart_and_graceful_stop_collects_artifacts_and_writes_st
     };
     let script = render_script(&plan).expect("render script");
     let script_path = tmpdir.path().join("control.sbatch");
-    write_executable(&script_path, &script);
+    fs::write(&script_path, &script).expect("write script");
 
     let mut child = Command::new(bash_executable())
         .arg(&script_path)
@@ -5765,7 +5761,7 @@ fn write_host_facts_emits_allowlisted_amd_rocm_and_nvidia_mig_without_uuids() {
     let script = render_script(&plan).expect("render script");
     assert_bash_syntax(&script);
     let script_path = tmp_mig.path().join("mig.sbatch");
-    write_executable(&script_path, &script);
+    fs::write(&script_path, &script).expect("write script");
     let out = Command::new(bash_executable())
         .arg(&script_path)
         .current_dir(tmp_mig.path())
@@ -5818,7 +5814,7 @@ JSON
         "#!/usr/bin/env bash\nwhile (( $# > 0 )); do case \"$1\" in sh|/bin/sh|bash|/bin/bash) exec \"$@\" ;; *) shift ;; esac; done\nexit 0\n",
     );
     let amd_script_path = tmp_amd.path().join("amd.sbatch");
-    write_executable(&amd_script_path, &script);
+    fs::write(&amd_script_path, &script).expect("write script");
     let out_amd = Command::new(bash_executable())
         .arg(&amd_script_path)
         .current_dir(tmp_amd.path())
@@ -6215,16 +6211,10 @@ fn leaf_service_readiness_executes_and_sets_ready_at_without_dependents() {
     let fake_bin = tmpdir.path().join("bin");
     fs::create_dir_all(&fake_bin).expect("fake bin");
     let fake_srun = fake_bin.join("srun");
-    fs::write(
+    write_executable(
         &fake_srun,
         "#!/usr/bin/env bash\nwhile (( $# > 0 )); do case \"$1\" in sh|/bin/sh|bash|/bin/bash) exec \"$@\" ;; *) shift ;; esac; done\nexit 0\n",
-    )
-    .expect("write fake srun");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&fake_srun, fs::Permissions::from_mode(0o755)).expect("chmod srun");
-    }
+    );
 
     let mut svc = runtime_service();
     svc.working_dir = None;
@@ -6288,16 +6278,10 @@ fn leaf_service_readiness_timeout_fails_job_without_dependents() {
     let fake_bin = tmpdir.path().join("bin");
     fs::create_dir_all(&fake_bin).expect("fake bin");
     let fake_srun = fake_bin.join("srun");
-    fs::write(
+    write_executable(
         &fake_srun,
         "#!/usr/bin/env bash\nwhile (( $# > 0 )); do case \"$1\" in sh|/bin/sh|bash|/bin/bash) exec \"$@\" ;; *) shift ;; esac; done\nexit 0\n",
-    )
-    .expect("write fake srun");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&fake_srun, fs::Permissions::from_mode(0o755)).expect("chmod srun");
-    }
+    );
 
     let mut svc = runtime_service();
     svc.working_dir = None;
@@ -6352,16 +6336,10 @@ fn cleanup_writes_terminal_status_once_after_stage_out_and_swaps_dir_symlinks_at
     let fake_bin = tmpdir.path().join("bin");
     fs::create_dir_all(&fake_bin).expect("fake bin");
     let fake_srun = fake_bin.join("srun");
-    fs::write(
+    write_executable(
         &fake_srun,
         "#!/usr/bin/env bash\nwhile (( $# > 0 )); do case \"$1\" in sh|/bin/sh|bash|/bin/bash) exec \"$@\" ;; *) shift ;; esac; done\nexit 0\n",
-    )
-    .expect("write fake srun");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&fake_srun, fs::Permissions::from_mode(0o755)).expect("chmod srun");
-    }
+    );
 
     let mut svc = runtime_service();
     svc.working_dir = None;
@@ -7122,10 +7100,11 @@ fn phase_crash_and_cleanup_suppress_too_short_and_manual_restart_emits_service_e
         ordered_services: vec![restartable],
     };
     let restart_script = tmpdir.path().join("restart.sbatch");
-    write_executable(
+    fs::write(
         &restart_script,
-        &render_script(&restart_plan).expect("render"),
-    );
+        render_script(&restart_plan).expect("render"),
+    )
+    .expect("write script");
     let mut child = Command::new(bash_executable())
         .arg(&restart_script)
         .current_dir(tmpdir.path())

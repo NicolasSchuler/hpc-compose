@@ -514,10 +514,7 @@ mod tests {
 
     #[cfg(unix)]
     fn write_executable_script(path: &Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
-
-        fs::write(path, body).expect("write script");
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod +x");
+        crate::platform::write_test_script(path, body);
     }
 
     fn write_dummy_key(path: &Path, contents: &str) {

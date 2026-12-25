@@ -377,6 +377,23 @@ build_pyxis_mounts
 
 #[test]
 fn stage_out_attempts_all_eligible_paths_and_retains_failed_exports() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_executable(
+        &root.join("cp"),
+        r#"#!/usr/bin/env bash
+printf '%s\n' "${!#}" >> "$SLURM_SUBMIT_DIR/copies"
+case "${!#}" in */fail-42) exit 42 ;; */fail-43) exit 43 ;; esac
+exec /bin/cp "$@"
+"#,
+    );
+    write_executable(
+        &root.join("mkdir"),
+        r#"#!/usr/bin/env bash
+if [[ "${!#}" == */blocked ]]; then exit 44; fi
+exec /bin/mkdir "$@"
+"#,
+    );
     for (scope, workload, targets, first_failure) in [
         (ScratchScope::Shared, 0, ["fail-42", "ok"], 42),
         (ScratchScope::Shared, 0, ["ok", "fail-43"], 43),
@@ -385,23 +402,12 @@ fn stage_out_attempts_all_eligible_paths_and_retains_failed_exports() {
         (ScratchScope::NodeLocal, 0, ["fail-42", "ok"], 42),
         (ScratchScope::NodeLocal, 0, ["ok", "fail-43"], 43),
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        write_executable(
-            &root.join("cp"),
-            r#"#!/usr/bin/env bash
-printf '%s\n' "${!#}" >> "$SLURM_SUBMIT_DIR/copies"
-case "${!#}" in */fail-42) exit 42 ;; */fail-43) exit 43 ;; esac
-exec /bin/cp "$@"
-"#,
-        );
-        write_executable(
-            &root.join("mkdir"),
-            r#"#!/usr/bin/env bash
-if [[ "${!#}" == */blocked ]]; then exit 44; fi
-exec /bin/mkdir "$@"
-"#,
-        );
+        for file in ["copies", "ok", "fail-42", "fail-43", "skip"] {
+            let _ = fs::remove_file(root.join(file));
+        }
+        for subdir in ["blocked", "scratch", ".hpc-compose"] {
+            let _ = fs::remove_dir_all(root.join(subdir));
+        }
         let mut plan = scratch_plan(root, scope, workload);
         let skipped = if workload == 0 {
             StageOutWhen::OnFailure

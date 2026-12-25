@@ -2,6 +2,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::UNIX_EPOCH;
 
 use sha2::{Digest, Sha256};
 use tempfile::tempdir;
@@ -40,11 +41,100 @@ fn copy_file(src: &Path, dst: &Path) {
     });
 }
 
-fn build_fake_release_asset(dist_dir: &Path, version: &str) -> String {
-    let stage_dir = dist_dir
-        .parent()
-        .expect("dist directory should have parent")
-        .join("stage");
+fn create_staged_tar_gz(stage_dir: &Path, archive_path: &Path) {
+    let run_tar = |with_bsdtar_fast_gzip: bool| {
+        let mut command = Command::new("tar");
+        command.env("GZIP", "-1");
+        if with_bsdtar_fast_gzip {
+            command.args(["--options", "gzip:compression-level=1"]);
+        }
+        command
+            .arg("-C")
+            .arg(stage_dir)
+            .arg("-czf")
+            .arg(archive_path)
+            .arg(BINARY_NAME)
+            .arg("README.md")
+            .arg("share/man/man1")
+            .status()
+            .expect("run tar to create staged release archive")
+    };
+
+    let status = if cfg!(target_os = "macos") {
+        let fast = run_tar(true);
+        if fast.success() { fast } else { run_tar(false) }
+    } else {
+        run_tar(false)
+    };
+    assert!(
+        status.success(),
+        "tar failed creating {}",
+        archive_path.display()
+    );
+}
+
+fn hash_file_stat(hasher: &mut Sha256, label: &str, path: &Path) {
+    let meta =
+        fs::metadata(path).unwrap_or_else(|err| panic!("failed to stat {}: {err}", path.display()));
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    hasher.update(label.as_bytes());
+    hasher.update([0]);
+    hasher.update(meta.len().to_le_bytes());
+    hasher.update(mtime_nanos.to_le_bytes());
+}
+
+fn release_archive_cache_key() -> String {
+    let mut hasher = Sha256::new();
+    let binary = built_binary_path();
+    hasher.update(host_release_target().as_bytes());
+    hasher.update([0]);
+    hash_file_stat(&mut hasher, &binary.to_string_lossy(), &binary);
+    hash_file_stat(&mut hasher, "README.md", &repo_root().join("README.md"));
+
+    let mut man_entries: Vec<(String, PathBuf)> = fs::read_dir(repo_root().join("man/man1"))
+        .expect("read man/man1")
+        .map(|entry| {
+            let entry = entry.expect("manpage entry");
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                entry.path(),
+            )
+        })
+        .filter(|(_, path)| path.is_file())
+        .collect();
+    man_entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, path) in man_entries {
+        hash_file_stat(&mut hasher, &name, &path);
+    }
+
+    let full = hex::encode(hasher.finalize());
+    full[..32].to_string()
+}
+
+fn ensure_cached_release_archive() -> (PathBuf, String) {
+    let cache_dir = std::env::temp_dir().join("hpc-compose-test-install-assets-v1");
+    fs::create_dir_all(&cache_dir).expect("create install asset cache dir");
+
+    let key = release_archive_cache_key();
+    let archive_path = cache_dir.join(format!("{key}.tar.gz"));
+    let sha_path = cache_dir.join(format!("{key}.sha256"));
+
+    if archive_path.is_file()
+        && let Ok(digest) = fs::read_to_string(&sha_path)
+    {
+        let digest = digest.trim();
+        if digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return (archive_path, digest.to_string());
+        }
+    }
+
+    let temp = tempdir().expect("create release archive staging tempdir");
+    let stage_dir = temp.path().join("stage");
     fs::create_dir_all(stage_dir.join("share/man/man1")).expect("create staged manpage directory");
 
     let staged_binary = stage_dir.join(BINARY_NAME);
@@ -68,26 +158,61 @@ fn build_fake_release_asset(dist_dir: &Path, version: &str) -> String {
         }
     }
 
+    let unique = format!(
+        "{}.{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let tmp_archive = cache_dir.join(format!("{key}.{unique}.tar.gz.tmp"));
+    create_staged_tar_gz(&stage_dir, &tmp_archive);
+    let digest = sha256_hex(&tmp_archive);
+    fs::rename(&tmp_archive, &archive_path).expect("publish cached release archive");
+
+    let tmp_sha = cache_dir.join(format!("{key}.{unique}.sha256.tmp"));
+    fs::write(&tmp_sha, format!("{digest}\n")).expect("write temp cached archive sha256");
+    fs::rename(&tmp_sha, &sha_path).expect("publish cached archive sha256");
+
+    (archive_path, digest)
+}
+
+fn build_fake_release_asset(dist_dir: &Path, version: &str) -> (String, String) {
     let asset = format!("{BINARY_NAME}-{version}-{}.tar.gz", host_release_target());
     let archive_path = dist_dir.join(&asset);
+    let (cached_archive, digest) = ensure_cached_release_archive();
+    if fs::hard_link(&cached_archive, &archive_path).is_err() {
+        copy_file(&cached_archive, &archive_path);
+    }
+    (asset, digest)
+}
 
-    let status = Command::new("tar")
-        .arg("-C")
-        .arg(&stage_dir)
-        .arg("-czf")
-        .arg(&archive_path)
-        .arg(BINARY_NAME)
-        .arg("README.md")
-        .arg("share/man/man1")
-        .status()
-        .expect("run tar to create staged release archive");
-    assert!(
-        status.success(),
-        "tar failed creating {}",
-        archive_path.display()
+fn build_stub_release_asset(dist_dir: &Path, version: &str) -> (String, String) {
+    let asset = format!("{BINARY_NAME}-{version}-{}.tar.gz", host_release_target());
+    let archive_path = dist_dir.join(&asset);
+    let temp = tempdir().expect("create stub release staging tempdir");
+    let stage_dir = temp.path().join("stage");
+    fs::create_dir_all(stage_dir.join("share/man/man1")).expect("create stub manpage dir");
+
+    let staged_binary = stage_dir.join(BINARY_NAME);
+    fs::write(&staged_binary, "#!/bin/sh\necho 'hpc-compose 0.0.0-stub'\n")
+        .expect("write stub binary");
+    let mut perms = fs::metadata(&staged_binary)
+        .expect("stub binary metadata")
+        .permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&staged_binary, perms).expect("chmod stub binary");
+
+    copy_file(&repo_root().join("README.md"), &stage_dir.join("README.md"));
+    copy_file(
+        &repo_root().join("man/man1/hpc-compose.1"),
+        &stage_dir.join("share/man/man1/hpc-compose.1"),
     );
 
-    asset
+    create_staged_tar_gz(&stage_dir, &archive_path);
+    let digest = sha256_hex(&archive_path);
+    (asset, digest)
 }
 
 fn sha256_hex(path: &Path) -> String {
@@ -98,9 +223,7 @@ fn sha256_hex(path: &Path) -> String {
     hex::encode(hasher.finalize())
 }
 
-fn write_checksum_file(dist_dir: &Path, asset: &str, include_dist_prefix: bool) {
-    let archive_path = dist_dir.join(asset);
-    let digest = sha256_hex(&archive_path);
+fn write_checksum_file(dist_dir: &Path, asset: &str, digest: &str, include_dist_prefix: bool) {
     let listed_name = if include_dist_prefix {
         format!("dist/{asset}")
     } else {
@@ -133,21 +256,28 @@ fn assert_success(output: &Output) {
     );
 }
 
-fn setup_release_fixture(include_dist_prefix: bool) -> (tempfile::TempDir, PathBuf, String) {
+fn setup_release_fixture(
+    include_dist_prefix: bool,
+    use_real_binary: bool,
+) -> (tempfile::TempDir, PathBuf, String) {
     let temp = tempdir().expect("create tempdir");
     let dist_dir = temp.path().join("dist");
     fs::create_dir_all(&dist_dir).expect("create dist directory");
 
     let version = "v0.0.0-installer-test".to_string();
-    let asset = build_fake_release_asset(&dist_dir, &version);
-    write_checksum_file(&dist_dir, &asset, include_dist_prefix);
+    let (asset, digest) = if use_real_binary {
+        build_fake_release_asset(&dist_dir, &version)
+    } else {
+        build_stub_release_asset(&dist_dir, &version)
+    };
+    write_checksum_file(&dist_dir, &asset, &digest, include_dist_prefix);
 
     (temp, dist_dir, version)
 }
 
 #[test]
 fn installer_places_binary_in_requested_directory_and_makes_it_executable() {
-    let (_temp, dist_dir, version) = setup_release_fixture(false);
+    let (_temp, dist_dir, version) = setup_release_fixture(false, true);
 
     let install_dir = dist_dir
         .parent()
@@ -204,7 +334,7 @@ fn installer_places_binary_in_requested_directory_and_makes_it_executable() {
 
 #[test]
 fn installer_accepts_checksums_that_list_dist_prefixed_paths() {
-    let (_temp, dist_dir, version) = setup_release_fixture(true);
+    let (_temp, dist_dir, version) = setup_release_fixture(true, false);
 
     let install_dir = dist_dir
         .parent()
