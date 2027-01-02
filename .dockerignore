@@ -22,6 +22,7 @@ venv/
 *.profraw
 *.profdata
 lcov.info
+lcov.prod.info
 .lycheecache
 docs/site-guides/
 tests/

@@ -940,10 +940,12 @@ jobs:
 
       - name: Enforce coverage gate
         run: |
-          # Gate core planner/runtime logic at a high bar, excluding presentation-only
-          # CLI/UI surfaces. Complemented by the strict whole-crate floor below.
+          # Gate core library logic (spec/planner/render/job/insight/report) at a
+          # high bar, excluding the runtime command orchestration layer
+          # (`commands/runtime/`), CLI entrypoints, and terminal/output glue.
+          # Complemented by the strict whole-crate floor below.
           cargo llvm-cov report --json --summary-only --locked \
-            --ignore-filename-regex 'commands/runtime/|output/mod\.rs|term\.rs|progress\.rs|manpages\.rs|main\.rs|cli/' \
+            --ignore-filename-regex '(^|/)commands/runtime/|(^|/)output/mod\.rs$|(^|/)term\.rs$|(^|/)progress\.rs$|(^|/)manpages\.rs$|(^|/)main\.rs$|(^|/)cli/' \
             --fail-under-lines 95 \
             --fail-under-regions 94 \
             --fail-under-functions 93
@@ -965,13 +967,13 @@ jobs:
         run: cargo llvm-cov report --lcov --locked --output-path lcov.info
 
       - name: Enforce production-only coverage gate (excluding inline tests)
-        run: python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --fail-under-lines 94 --by-module
+        run: python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --fail-under-lines 94 --fail-under-functions 92 --write-filtered lcov.prod.info --by-module
 
       - name: Upload LCOV coverage artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-lcov
-          path: lcov.info
+          path: lcov.prod.info
           if-no-files-found: error
           retention-days: 14
 

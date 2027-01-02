@@ -26,6 +26,7 @@ __pycache__/
 
 # Local coverage and link-checker outputs
 lcov.info
+lcov.prod.info
 *.profraw
 *.profdata
 .lycheecache

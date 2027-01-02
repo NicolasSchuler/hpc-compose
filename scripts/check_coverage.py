@@ -48,6 +48,7 @@ class FileCoverage:
     path: str
     lines: MetricCounts = field(default_factory=MetricCounts)
     functions: MetricCounts = field(default_factory=MetricCounts)
+    instantiations: MetricCounts = field(default_factory=MetricCounts)
     branches: MetricCounts = field(default_factory=MetricCounts)
     excluded_test_lines: int = 0
     excluded_test_functions: int = 0
@@ -58,6 +59,7 @@ class FileCoverage:
 class CoverageReport:
     lines: MetricCounts = field(default_factory=MetricCounts)
     functions: MetricCounts = field(default_factory=MetricCounts)
+    instantiations: MetricCounts = field(default_factory=MetricCounts)
     branches: MetricCounts = field(default_factory=MetricCounts)
     raw_lines: MetricCounts = field(default_factory=MetricCounts)
     excluded_test_lines: int = 0
@@ -73,6 +75,7 @@ class CoverageReport:
             "production": {
                 "lines": self.lines.to_dict(),
                 "functions": self.functions.to_dict(),
+                "instantiations": self.instantiations.to_dict(),
                 "branches": self.branches.to_dict(),
             },
             "raw_before_inline_test_filter": {
@@ -791,9 +794,14 @@ def filter_lcov(
         kept_da_lines: list[str] = []
         kept_brda_lines: list[str] = []
         fn_hits_by_name: dict[str, int] = {}
+        fn_line_by_name: dict[str, int] = {}
+        fn_hits_by_line: dict[int, int] = {}
+        unmapped_fn_hits: dict[str, int] = {}
         fn_order: list[str] = []
 
-        # First pass: collect FN definitions so FNDA can be filtered consistently.
+        # First pass: collect FN definitions so FNDA can be filtered consistently
+        # and deduplicated by (file, start_line) to match LLVM's `functions`
+        # metric rather than per-crate-hash / generic `instantiations`.
         for line in rec_lines:
             if line.startswith("FN:"):
                 payload = line[3:]
@@ -819,6 +827,8 @@ def filter_lcov(
                     kept_fn_lines.append(line)
                     fn_order.append(fn_name)
                     fn_hits_by_name.setdefault(fn_name, 0)
+                    fn_line_by_name[fn_name] = fn_line
+                    fn_hits_by_line.setdefault(fn_line, 0)
 
         for line in rec_lines:
             if line.startswith("FNDA:"):
@@ -832,6 +842,11 @@ def filter_lcov(
                     continue
                 kept_fnda_lines.append(line)
                 fn_hits_by_name[fn_name] = max(fn_hits_by_name.get(fn_name, 0), hits)
+                fn_line = fn_line_by_name.get(fn_name)
+                if fn_line is not None:
+                    fn_hits_by_line[fn_line] = fn_hits_by_line.get(fn_line, 0) + hits
+                else:
+                    unmapped_fn_hits[fn_name] = unmapped_fn_hits.get(fn_name, 0) + hits
             elif line.startswith("DA:"):
                 parts = line[3:].split(",")
                 if len(parts) < 2:
@@ -868,11 +883,18 @@ def filter_lcov(
                 if taken != "-" and taken.isdigit() and int(taken) > 0:
                     file_cov.branches.covered += 1
 
-        file_cov.functions.total = len(fn_hits_by_name)
-        file_cov.functions.covered = sum(1 for hits in fn_hits_by_name.values() if hits > 0)
+        file_cov.functions.total = len(fn_hits_by_line) + len(unmapped_fn_hits)
+        file_cov.functions.covered = sum(
+            1 for hits in fn_hits_by_line.values() if hits > 0
+        ) + sum(1 for hits in unmapped_fn_hits.values() if hits > 0)
+        file_cov.instantiations.total = len(fn_hits_by_name)
+        file_cov.instantiations.covered = sum(
+            1 for hits in fn_hits_by_name.values() if hits > 0
+        )
 
         report.lines.add(file_cov.lines)
         report.functions.add(file_cov.functions)
+        report.instantiations.add(file_cov.instantiations)
         report.branches.add(file_cov.branches)
         report.excluded_test_lines += file_cov.excluded_test_lines
         report.excluded_test_functions += file_cov.excluded_test_functions
@@ -885,8 +907,8 @@ def filter_lcov(
         out_lines = [f"SF:{sf_raw}"]
         out_lines.extend(kept_fn_lines)
         out_lines.extend(kept_fnda_lines)
-        out_lines.append(f"FNF:{file_cov.functions.total}")
-        out_lines.append(f"FNH:{file_cov.functions.covered}")
+        out_lines.append(f"FNF:{file_cov.instantiations.total}")
+        out_lines.append(f"FNH:{file_cov.instantiations.covered}")
         out_lines.extend(kept_da_lines)
         out_lines.append(f"LF:{file_cov.lines.total}")
         out_lines.append(f"LH:{file_cov.lines.covered}")
@@ -908,7 +930,9 @@ def _format_human(report: CoverageReport, *, by_module: bool) -> str:
         f"  [raw incl. inline tests: {report.raw_lines.covered}/{report.raw_lines.total}"
         f" ({report.raw_lines.percent:.2f}%)]",
         f"  functions: {report.functions.covered}/{report.functions.total}"
-        f" ({report.functions.percent:.2f}%)",
+        f" ({report.functions.percent:.2f}%)"
+        f"  [instantiations: {report.instantiations.covered}/{report.instantiations.total}"
+        f" ({report.instantiations.percent:.2f}%)]",
     ]
     if report.branches.total > 0:
         lines_out.append(
@@ -997,6 +1021,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.write_filtered is not None:
+        args.write_filtered.parent.mkdir(parents=True, exist_ok=True)
         args.write_filtered.write_text(report.filtered_lcov, encoding="utf-8")
 
     if args.json:
@@ -1009,21 +1034,26 @@ def main(argv: list[str] | None = None) -> int:
         failures.append(
             f"production line coverage {report.lines.percent:.2f}% < floor {args.fail_under_lines:.2f}%"
         )
-    if (
-        args.fail_under_functions is not None
-        and report.functions.percent < args.fail_under_functions
-    ):
-        failures.append(
-            f"production function coverage {report.functions.percent:.2f}% < floor {args.fail_under_functions:.2f}%"
-        )
-    if (
-        args.fail_under_branches is not None
-        and report.branches.total > 0
-        and report.branches.percent < args.fail_under_branches
-    ):
-        failures.append(
-            f"production branch coverage {report.branches.percent:.2f}% < floor {args.fail_under_branches:.2f}%"
-        )
+    if args.fail_under_functions is not None:
+        if report.functions.total == 0:
+            failures.append(
+                "production function coverage floor requested (--fail-under-functions), "
+                "but LCOV contains no FN/FNDA function records"
+            )
+        elif report.functions.percent < args.fail_under_functions:
+            failures.append(
+                f"production function coverage {report.functions.percent:.2f}% < floor {args.fail_under_functions:.2f}%"
+            )
+    if args.fail_under_branches is not None:
+        if report.branches.total == 0:
+            failures.append(
+                "production branch coverage floor requested (--fail-under-branches), "
+                "but LCOV contains no BRDA branch records"
+            )
+        elif report.branches.percent < args.fail_under_branches:
+            failures.append(
+                f"production branch coverage {report.branches.percent:.2f}% < floor {args.fail_under_branches:.2f}%"
+            )
 
     if failures:
         for msg in failures:

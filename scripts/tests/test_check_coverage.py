@@ -471,6 +471,230 @@ end_of_record
             self.assertEqual(out_buf2.getvalue(), "")
             self.assertIn("no instrumented production lines or functions found", err_buf2.getvalue())
 
+    def test_enforces_function_floor_on_production_functions_and_writes_filtered_lcov(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src_dir = root / "src" / "domain_mod"
+            src_dir.mkdir(parents=True)
+            prod_file = src_dir / "mod.rs"
+            prod_file.write_text(
+                "\n".join(
+                    [
+                        "pub fn covered() -> i32 { 1 }",  # 1
+                        "pub fn uncovered() -> i32 { 2 }",  # 2
+                        "#[cfg(test)]",  # 3
+                        "mod tests {",  # 4
+                        "    fn t1() {}",  # 5
+                        "    fn t2() {}",  # 6
+                        "}",  # 7
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            # Raw functions: 3/4 (75%), but production functions: 1/2 (50%).
+            lcov = f"""\
+TN:
+SF:{prod_file}
+FN:1,crate::domain_mod::covered
+FN:2,crate::domain_mod::uncovered
+FN:5,crate::domain_mod::tests::t1
+FN:6,crate::domain_mod::tests::t2
+FNDA:1,crate::domain_mod::covered
+FNDA:0,crate::domain_mod::uncovered
+FNDA:1,crate::domain_mod::tests::t1
+FNDA:1,crate::domain_mod::tests::t2
+DA:1,1
+DA:2,0
+DA:5,1
+DA:6,1
+end_of_record
+"""
+            lcov_path = root / "lcov.info"
+            lcov_path.write_text(lcov, encoding="utf-8")
+            filtered_path = root / "out" / "lcov.prod.info"
+
+            err_buf = io.StringIO()
+            with patch("sys.stdout", io.StringIO()), patch("sys.stderr", err_buf):
+                rc_fail = check_coverage.main(
+                    [
+                        str(lcov_path),
+                        "--repo-root",
+                        str(root),
+                        "--fail-under-functions",
+                        "60",
+                        "--write-filtered",
+                        str(filtered_path),
+                    ]
+                )
+            self.assertEqual(rc_fail, 1)
+            self.assertIn("production function coverage 50.00% < floor 60.00%", err_buf.getvalue())
+            self.assertTrue(filtered_path.is_file())
+            filtered_text = filtered_path.read_text(encoding="utf-8")
+            self.assertIn("FNF:2\nFNH:1", filtered_text)
+            self.assertNotIn("tests::t1", filtered_text)
+
+            with patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()):
+                rc_pass = check_coverage.main(
+                    [
+                        str(lcov_path),
+                        "--repo-root",
+                        str(root),
+                        "--fail-under-functions",
+                        "50",
+                    ]
+                )
+            self.assertEqual(rc_pass, 0)
+
+    def test_fail_under_branches_fails_loudly_when_lcov_has_no_brda_records(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src_dir = root / "src"
+            src_dir.mkdir(parents=True)
+            prod_file = src_dir / "lib.rs"
+            prod_file.write_text("pub fn ok() -> i32 { 1 }\n", encoding="utf-8")
+
+            lcov_no_brda = f"""\
+TN:
+SF:{prod_file}
+FN:1,crate::ok
+FNDA:1,crate::ok
+DA:1,1
+end_of_record
+"""
+            lcov_path = root / "lcov.info"
+            lcov_path.write_text(lcov_no_brda, encoding="utf-8")
+
+            err_buf = io.StringIO()
+            with patch("sys.stdout", io.StringIO()), patch("sys.stderr", err_buf):
+                rc = check_coverage.main(
+                    [
+                        str(lcov_path),
+                        "--repo-root",
+                        str(root),
+                        "--fail-under-branches",
+                        "80",
+                    ]
+                )
+            self.assertEqual(rc, 1)
+            self.assertIn("no BRDA branch records", err_buf.getvalue())
+
+            # With BRDA records present, threshold enforcement works normally.
+            lcov_with_brda = lcov_no_brda.replace(
+                "end_of_record", "BRDA:1,0,0,1\nBRDA:1,0,1,0\nend_of_record"
+            )
+            lcov_path.write_text(lcov_with_brda, encoding="utf-8")
+            err_buf2 = io.StringIO()
+            with patch("sys.stdout", io.StringIO()), patch("sys.stderr", err_buf2):
+                rc_low = check_coverage.main(
+                    [
+                        str(lcov_path),
+                        "--repo-root",
+                        str(root),
+                        "--fail-under-branches",
+                        "60",
+                    ]
+                )
+            self.assertEqual(rc_low, 1)
+            self.assertIn("production branch coverage 50.00% < floor 60.00%", err_buf2.getvalue())
+
+            with patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()):
+                rc_ok = check_coverage.main(
+                    [
+                        str(lcov_path),
+                        "--repo-root",
+                        str(root),
+                        "--fail-under-branches",
+                        "50",
+                    ]
+                )
+            self.assertEqual(rc_ok, 0)
+
+    def test_deduplicates_crate_hash_and_generic_instantiations_by_source_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src_dir = root / "src" / "cache"
+            src_dir.mkdir(parents=True)
+            prod_file = src_dir / "mod.rs"
+            prod_file.write_text(
+                "\n".join(
+                    [
+                        "pub fn helper<T>(x: T) -> T { x }",  # 1
+                        "pub fn unused() -> i32 { 0 }",  # 2
+                        "#[cfg(test)]",  # 3
+                        "mod tests {",  # 4
+                        "    fn t() { let _ = super::helper(1); }",  # 5
+                        "}",  # 6
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            # Line 1 has 3 LLVM instantiations (unit-test crate hash covered,
+            # integration-test crate hash uncovered, and another generic copy covered).
+            # Line 2 has 2 uncovered instantiations.
+            # Deduplicated source functions: 1/2 (50%), raw instantiations: 2/5 (40%).
+            lcov = f"""\
+TN:
+SF:{prod_file}
+FN:1,_RNvNtCsAAAA_11hpc_compose5cache6helper
+FN:1,_RNvNtCsBBBB_11hpc_compose5cache6helper
+FN:1,_RINvNtCsAAAA_11hpc_compose5cache6helperuE
+FN:2,_RNvNtCsAAAA_11hpc_compose5cache6unused
+FN:2,_RNvNtCsBBBB_11hpc_compose5cache6unused
+FN:5,_RNvNtNtCsAAAA_11hpc_compose5cache5tests1t
+FNDA:2,_RNvNtCsAAAA_11hpc_compose5cache6helper
+FNDA:0,_RNvNtCsBBBB_11hpc_compose5cache6helper
+FNDA:3,_RINvNtCsAAAA_11hpc_compose5cache6helperuE
+FNDA:0,_RNvNtCsAAAA_11hpc_compose5cache6unused
+FNDA:0,_RNvNtCsBBBB_11hpc_compose5cache6unused
+FNDA:1,_RNvNtNtCsAAAA_11hpc_compose5cache5tests1t
+DA:1,5
+DA:2,0
+DA:5,1
+end_of_record
+"""
+            lcov_path = root / "lcov.info"
+            lcov_path.write_text(lcov, encoding="utf-8")
+
+            report = check_coverage.filter_lcov(lcov, repo_root=root)
+            self.assertEqual((report.functions.covered, report.functions.total), (1, 2))
+            self.assertEqual((report.instantiations.covered, report.instantiations.total), (2, 5))
+            self.assertIn("FNF:5\nFNH:2", report.filtered_lcov)
+
+            out_buf = io.StringIO()
+            with patch("sys.stdout", out_buf):
+                rc_pass = check_coverage.main(
+                    [
+                        str(lcov_path),
+                        "--repo-root",
+                        str(root),
+                        "--fail-under-functions",
+                        "50",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc_pass, 0)
+            payload = json.loads(out_buf.getvalue())
+            self.assertEqual(payload["production"]["functions"]["percent"], 50.0)
+            self.assertEqual(payload["production"]["instantiations"]["percent"], 40.0)
+
+            err_buf = io.StringIO()
+            with patch("sys.stdout", io.StringIO()), patch("sys.stderr", err_buf):
+                rc_fail = check_coverage.main(
+                    [
+                        str(lcov_path),
+                        "--repo-root",
+                        str(root),
+                        "--fail-under-functions",
+                        "55",
+                    ]
+                )
+            self.assertEqual(rc_fail, 1)
+            self.assertIn("production function coverage 50.00% < floor 55.00%", err_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

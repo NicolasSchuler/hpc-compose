@@ -472,20 +472,22 @@ artifact-check:
     HPC_COMPOSE_BIN="${CARGO_TARGET_DIR}/debug/hpc-compose" ./artifact/check.sh offline
 
 [group('gates')]
-[doc('Run cargo-deny and dual llvm-cov coverage floors across root and companions')]
+[doc('Run cargo-deny across root/companions and root-crate llvm-cov coverage floors')]
 release-check: _require-cargo-subcommands
     cargo deny check
     cargo deny --manifest-path companions/hpc-compose-bar/Cargo.toml check
     cargo deny --manifest-path companions/hpc-compose-mcp/Cargo.toml check
     if cargo nextest --version >/dev/null 2>&1; then PROPTEST_CASES="${PROPTEST_CASES:-32}" cargo llvm-cov nextest --workspace --locked --no-report && cargo test --workspace --doc --locked; else PROPTEST_CASES="${PROPTEST_CASES:-32}" cargo llvm-cov --workspace --locked --no-report; fi
-    # Broad core-logic gate (mirrors the CI Coverage job): excludes presentation
-    # surfaces so a regression in core planner/runtime/job logic trips here first.
-    cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex 'commands/runtime/|output/mod\.rs|term\.rs|progress\.rs|manpages\.rs|main\.rs|cli/' --fail-under-lines 95 --fail-under-regions 94 --fail-under-functions 93
+    # Core-library coverage gate (mirrors the CI Coverage job): excludes the
+    # runtime command orchestration layer (`commands/runtime/`), CLI entrypoints,
+    # and terminal/output glue so regressions in core planner/render/job logic
+    # trip here first. Complemented by the strict whole-crate floor below.
+    cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex '(^|/)commands/runtime/|(^|/)output/mod\.rs$|(^|/)term\.rs$|(^|/)progress\.rs$|(^|/)manpages\.rs$|(^|/)main\.rs$|(^|/)cli/' --fail-under-lines 95 --fail-under-regions 94 --fail-under-functions 93
     # Strict whole-crate floor (only the two thin declarative shells excluded).
     cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --fail-under-lines 94 --fail-under-regions 93 --fail-under-functions 92
-    # Production-only coverage gate excluding inline #[cfg(test)] modules (TST-01).
+    # Production-only coverage gate excluding inline #[cfg(test)] modules.
     cargo llvm-cov report --lcov --locked --output-path lcov.info
-    python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --fail-under-lines 94 --by-module
+    python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --fail-under-lines 94 --fail-under-functions 92 --write-filtered lcov.prod.info --by-module
     cargo llvm-cov clean --workspace
 
 # `release-check` runs the full workspace test suite under `cargo llvm-cov`, so
@@ -619,7 +621,7 @@ bump-version VERSION:
 [group('maintenance')]
 [doc('Remove Cargo/Swift build targets and coverage files (keeps .tmp/ and .hpc-compose/)')]
 clean:
-    rm -rf target companions/hpc-compose-bar/target companions/hpc-compose-mcp/target companions/hpc-compose-bar/macos/.build coverage htmlcov tarpaulin-report.html lcov.info *.profraw *.profdata
+    rm -rf target companions/hpc-compose-bar/target companions/hpc-compose-mcp/target companions/hpc-compose-bar/macos/.build coverage htmlcov tarpaulin-report.html lcov.info lcov.prod.info *.profraw *.profdata
 
 [group('maintenance')]
 [doc('Remove the local .tmp/ scratch directory')]

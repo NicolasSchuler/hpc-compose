@@ -1271,14 +1271,17 @@ fn root_generated_sbatch_artifacts_stay_out_of_the_repo() {
     );
 }
 
+const PINNED_BROAD_COVERAGE_REGEX: &str = "(^|/)commands/runtime/|(^|/)output/mod\\.rs$|(^|/)term\\.rs$|(^|/)progress\\.rs$|(^|/)manpages\\.rs$|(^|/)main\\.rs$|(^|/)cli/";
+const PINNED_STRICT_COVERAGE_REGEX: &str = "(^|/)cli/commands\\.rs$|(^|/)main\\.rs$";
+
 #[test]
 fn coverage_gate_strict_and_broad_run_in_both_justfile_and_ci() {
     let justfile = fs::read_to_string(repo_root().join("justfile")).expect("read justfile");
     let ci_workflow =
         fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read ci.yml");
 
-    let strict_floor = "--ignore-filename-regex '(^|/)cli/commands\\.rs$|(^|/)main\\.rs$'";
-    let broad_core_gate = "--ignore-filename-regex 'commands/runtime/|output/mod\\.rs|term\\.rs|progress\\.rs|manpages\\.rs|main\\.rs|cli/'";
+    let strict_floor = format!("--ignore-filename-regex '{PINNED_STRICT_COVERAGE_REGEX}'");
+    let broad_core_gate = format!("--ignore-filename-regex '{PINNED_BROAD_COVERAGE_REGEX}'");
 
     // Both gates must run in CI AND be mirrored by `just release-check`, so a green
     // `just ci` cannot hide a core-logic coverage regression that only the broad
@@ -1286,12 +1289,12 @@ fn coverage_gate_strict_and_broad_run_in_both_justfile_and_ci() {
     // recipes mirror the main CI gates"; this keeps that promise honest.
     for (label, content) in [("justfile", &justfile), ("ci.yml", &ci_workflow)] {
         assert!(
-            content.contains(strict_floor),
+            content.contains(&strict_floor),
             "{label} should enforce the strict whole-crate coverage floor (94/93/92)"
         );
         assert!(
-            content.contains(broad_core_gate),
-            "{label} should enforce the broad core-logic coverage gate (95/94/93)"
+            content.contains(&broad_core_gate),
+            "{label} should enforce the anchored broad core-logic coverage gate (95/94/93)"
         );
     }
 }
@@ -1318,8 +1321,8 @@ fn coverage_gate_exclusion_lists_are_pinned_verbatim() {
     // on purpose. Any addition/removal is a DELIBERATE, REVIEWED decision --
     // update this test in the SAME PR that changes the gate and justify the
     // exclusion in the commit message. Do not "just make the test pass".
-    let broad_exclusion = "--ignore-filename-regex 'commands/runtime/|output/mod\\.rs|term\\.rs|progress\\.rs|manpages\\.rs|main\\.rs|cli/'";
-    let strict_exclusion = "--ignore-filename-regex '(^|/)cli/commands\\.rs$|(^|/)main\\.rs$'";
+    let broad_exclusion = format!("--ignore-filename-regex '{PINNED_BROAD_COVERAGE_REGEX}'");
+    let strict_exclusion = format!("--ignore-filename-regex '{PINNED_STRICT_COVERAGE_REGEX}'");
 
     let justfile = normalize_shell_command(
         &fs::read_to_string(repo_root().join("justfile")).expect("read justfile"),
@@ -1330,13 +1333,13 @@ fn coverage_gate_exclusion_lists_are_pinned_verbatim() {
 
     for (label, content) in [("justfile", &justfile), ("ci.yml", &ci_workflow)] {
         assert!(
-            content.contains(broad_exclusion),
+            content.contains(&broad_exclusion),
             "{label} broad-gate exclusion list drifted from the pinned value. If this \
              was intentional, update coverage_gate_exclusion_lists_are_pinned_verbatim \
              in this PR and justify the exclusion change in the commit message."
         );
         assert!(
-            content.contains(strict_exclusion),
+            content.contains(&strict_exclusion),
             "{label} strict-gate exclusion list drifted from the pinned value. If this \
              was intentional, update coverage_gate_exclusion_lists_are_pinned_verbatim \
              in this PR and justify the exclusion change in the commit message."
@@ -1351,37 +1354,172 @@ fn coverage_gate_thresholds_are_pinned_against_silent_lowering() {
     // attaching the wrong regex to a set of floors) breaks the build. To
     // deliberately RAISE a floor (ratcheting is future work), update only the
     // pinned numbers below -- that is the sole intended edit to this test.
-    let broad_gate = "--ignore-filename-regex 'commands/runtime/|output/mod\\.rs|term\\.rs|progress\\.rs|manpages\\.rs|main\\.rs|cli/' --fail-under-lines 95 --fail-under-regions 94 --fail-under-functions 93";
-    let strict_gate = "--ignore-filename-regex '(^|/)cli/commands\\.rs$|(^|/)main\\.rs$' --fail-under-lines 94 --fail-under-regions 93 --fail-under-functions 92";
-    let prod_only_gate = "python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '(^|/)cli/commands\\.rs$|(^|/)main\\.rs$' --fail-under-lines 94 --by-module";
+    let broad_gate = format!(
+        "--ignore-filename-regex '{PINNED_BROAD_COVERAGE_REGEX}' --fail-under-lines 95 --fail-under-regions 94 --fail-under-functions 93"
+    );
+    let strict_gate = format!(
+        "--ignore-filename-regex '{PINNED_STRICT_COVERAGE_REGEX}' --fail-under-lines 94 --fail-under-regions 93 --fail-under-functions 92"
+    );
+    let prod_only_gate = format!(
+        "python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '{PINNED_STRICT_COVERAGE_REGEX}' --fail-under-lines 94 --fail-under-functions 92 --write-filtered lcov.prod.info --by-module"
+    );
 
-    let justfile = normalize_shell_command(
-        &fs::read_to_string(repo_root().join("justfile")).expect("read justfile"),
-    );
-    let ci_workflow = normalize_shell_command(
-        &fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read ci.yml"),
-    );
+    let justfile_raw = fs::read_to_string(repo_root().join("justfile")).expect("read justfile");
+    let ci_raw =
+        fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read ci.yml");
+    let justfile = normalize_shell_command(&justfile_raw);
+    let ci_workflow = normalize_shell_command(&ci_raw);
 
     for (label, content) in [("justfile", &justfile), ("ci.yml", &ci_workflow)] {
         assert!(
-            content.contains(broad_gate),
+            content.contains(&broad_gate),
             "{label} broad gate must keep floors lines>=95/regions>=94/functions>=93 on \
              its pinned exclusion regex; a threshold was lowered or the regex changed. \
              Raising a floor is fine -- update the pinned numbers here in the same PR."
         );
         assert!(
-            content.contains(strict_gate),
+            content.contains(&strict_gate),
             "{label} strict gate must keep floors lines>=94/regions>=93/functions>=92 on \
              its pinned exclusion regex; a threshold was lowered or the regex changed. \
              Raising a floor is fine -- update the pinned numbers here in the same PR."
         );
         assert!(
-            content.contains(prod_only_gate),
-            "{label} production-only coverage gate must keep lines>=94 on its pinned \
-             exclusion regex; a threshold was lowered or the regex changed. \
-             Raising a floor is fine -- update the pinned numbers here in the same PR."
+            content.contains(&prod_only_gate),
+            "{label} production-only coverage gate must keep lines>=94, functions>=92, \
+             and --write-filtered lcov.prod.info on its pinned exclusion regex; \
+             a threshold was lowered or the flags changed."
         );
     }
+
+    assert!(
+        ci_raw.contains("path: lcov.prod.info"),
+        "CI coverage job should upload the filtered production-only lcov.prod.info artifact"
+    );
+}
+
+fn collect_rs_files_under(dir: &Path, out: &mut Vec<PathBuf>) {
+    if !dir.is_dir() {
+        return;
+    }
+    for entry in fs::read_dir(dir).expect("read Rust source directory") {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            collect_rs_files_under(&path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn parse_architecture_layers() -> Vec<(String, u8)> {
+    let source = fs::read_to_string(repo_root().join("tests/architecture_contracts.rs"))
+        .expect("read tests/architecture_contracts.rs");
+    let marker = "const LAYERS: &[(&str, u8)] = &[";
+    let start = source
+        .find(marker)
+        .expect("LAYERS table in tests/architecture_contracts.rs")
+        + marker.len();
+    let end = source[start..]
+        .find("];")
+        .expect("closing ]; of LAYERS table");
+    let entry_re =
+        regex::Regex::new(r#"\("([a-z0-9_]+)",\s*(\d+)\)"#).expect("compile layer regex");
+    let layers: Vec<(String, u8)> = entry_re
+        .captures_iter(&source[start..start + end])
+        .map(|caps| {
+            (
+                caps[1].to_string(),
+                caps[2].parse::<u8>().expect("u8 layer"),
+            )
+        })
+        .collect();
+    assert!(!layers.is_empty(), "expected non-empty LAYERS table");
+    layers
+}
+
+#[test]
+fn broad_coverage_exclusion_regex_excludes_zero_layer_0_to_2_core_files() {
+    let broad_re =
+        regex::Regex::new(PINNED_BROAD_COVERAGE_REGEX).expect("compile pinned broad regex");
+
+    // Verify anchored branches do not silently swallow suffix-matching files.
+    for must_be_covered in [
+        "src/domain.rs",
+        "/repo/src/domain.rs",
+        "src/bin/gen-manpages.rs",
+        "/repo/src/bin/gen-manpages.rs",
+        "src/custom_term.rs",
+        "src/custom_progress.rs",
+        "src/my_cli/mod.rs",
+    ] {
+        assert!(
+            !broad_re.is_match(must_be_covered),
+            "broad coverage regex must not exclude {must_be_covered}"
+        );
+    }
+    for must_be_excluded in [
+        "src/main.rs",
+        "/repo/src/main.rs",
+        "src/cli/commands.rs",
+        "src/commands/runtime/mod.rs",
+        "src/output/mod.rs",
+        "src/term.rs",
+        "src/progress.rs",
+        "src/manpages.rs",
+    ] {
+        assert!(
+            broad_re.is_match(must_be_excluded),
+            "broad coverage regex should still exclude {must_be_excluded}"
+        );
+    }
+
+    let layers = parse_architecture_layers();
+    let src_root = repo_root().join("src");
+    let mut violations = Vec::new();
+    let mut checked_files = 0usize;
+
+    for (module, layer_idx) in layers {
+        // Layer indices in tests/architecture_contracts.rs:
+        //   0 = Layer 0 (pure leaves: domain, findings)
+        //   1 = Layer 0b (shared primitives; `term` is explicitly excluded by `(^|/)term\.rs$`)
+        //   2 = Layer 1 (authoring core: spec, planner, diagnostics, ...)
+        //   3 = Layer 2 (runtime/cluster/checks: render, job, cache, ...)
+        if layer_idx > 3 || (layer_idx == 1 && module == "term") {
+            continue;
+        }
+        let mut files = Vec::new();
+        let file_path = src_root.join(format!("{module}.rs"));
+        if file_path.is_file() {
+            files.push(file_path);
+        }
+        collect_rs_files_under(&src_root.join(&module), &mut files);
+        assert!(
+            !files.is_empty(),
+            "Layer 0-2 module `{module}` should have at least one source file under src/"
+        );
+        for abs_path in files {
+            checked_files += 1;
+            let rel = abs_path
+                .strip_prefix(repo_root())
+                .expect("relative to repo root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            let abs_str = abs_path.to_string_lossy().replace('\\', "/");
+            if broad_re.is_match(&rel) || broad_re.is_match(&abs_str) {
+                violations.push(format!("{rel} (module `{module}`, layer_idx {layer_idx})"));
+            }
+        }
+    }
+
+    assert!(
+        checked_files > 50,
+        "expected to inspect Layer 0-2 core Rust files, only saw {checked_files}"
+    );
+    assert!(
+        violations.is_empty(),
+        "Layer 0-2 core files matched the broad coverage exclusion regex:\n{}",
+        violations.join("\n")
+    );
 }
 
 #[test]
