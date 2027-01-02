@@ -69,13 +69,29 @@ fn rust_sources_under(root: &Path) -> Vec<PathBuf> {
     sources
 }
 
-fn is_unit_test_source(path: &Path) -> bool {
+fn is_unit_test_source(path: &Path, root: &Path) -> bool {
     let file_name = path.file_name().and_then(|name| name.to_str());
+    let relative = path.strip_prefix(root).unwrap_or(path);
     matches!(file_name, Some("tests.rs"))
         || file_name.is_some_and(|name| name.ends_with("_tests.rs"))
-        || path
+        || relative
             .components()
             .any(|component| component.as_os_str() == "tests")
+}
+
+#[test]
+fn is_unit_test_source_ignores_ancestor_tests_directory_outside_root() {
+    let root = Path::new("/tmp/tests/hpc-compose/src/commands");
+    assert!(!is_unit_test_source(&root.join("runtime/stats.rs"), root));
+    assert!(is_unit_test_source(&root.join("runtime/tests.rs"), root));
+    assert!(is_unit_test_source(
+        &root.join("runtime/stats_tests.rs"),
+        root
+    ));
+    assert!(is_unit_test_source(
+        &root.join("runtime/tests/helpers.rs"),
+        root
+    ));
 }
 
 fn production_prefix(source: &str) -> &str {
@@ -89,7 +105,7 @@ fn command_json_uses_the_output_serialization_boundary() {
     let commands = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands");
     let offenders: Vec<_> = rust_sources_under(&commands)
         .into_iter()
-        .filter(|path| !is_unit_test_source(path))
+        .filter(|path| !is_unit_test_source(path, &commands))
         .filter(|path| {
             let source = fs::read_to_string(path).expect("read command source");
             production_prefix(&source).contains("serde_json::to_string_pretty")
@@ -107,7 +123,7 @@ fn runtime_children_use_explicit_dependencies() {
     let offenders: Vec<_> = rust_sources_under(&runtime)
         .into_iter()
         .filter(|path| {
-            !is_unit_test_source(path)
+            !is_unit_test_source(path, &runtime)
                 && path.file_name().and_then(|name| name.to_str()) != Some("mod.rs")
         })
         .filter(|path| {
