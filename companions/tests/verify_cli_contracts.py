@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -180,12 +181,61 @@ def check_local_job(project):
     bar = [binary(BAR_DIR), "--config-dir", config, "--state-dir", project / "state"]
     snapshot = run(project, *bar, "poll", "--json", "--no-desktop-notify")
     snap_data = json.loads(snapshot)
+    bar_snapshot_schema = json.loads((ROOT / "schema/bar-snapshot.schema.json").read_text())
+    assert_matches_output_schema(snap_data, bar_snapshot_schema, "snapshot")
     card, = snap_data["jobs"]
     assert card["job_id"] == LOCAL_JOB and card["terminal"]
     assert card["rerun_file"] == str(project / "train.yaml")
+    assert snap_data.get("pet_state") == "celebrating", snap_data.get("pet_state")
+    assert card.get("cluster_label") == "local", card
+
+    ctx_out = json.loads(
+        run(project, binary(ROOT), "context", "-f", "train.yaml", "--format", "json")
+    )
+    expected_watch_paths = [
+        ctx_out["runtime_paths"]["metadata_root"]["value"],
+        ctx_out["runtime_paths"]["jobs_dir"]["value"],
+    ]
+    assert len(snap_data["projects"]) == 1, snap_data["projects"]
+    assert snap_data["projects"][0]["watch_paths"] == expected_watch_paths, (
+        snap_data["projects"][0]["watch_paths"],
+        expected_watch_paths,
+    )
+
+    config_json = run(project, *bar, "config", "--json")
+    config_data = json.loads(config_json)
+    assert config_data["schema_version"] == 1, config_data
+    assert config_data["hpc_compose_bin"] == str(binary(ROOT)), config_data
+    assert config_data["poll_interval_seconds"] >= 5, config_data
+    assert isinstance(config_data["keepalive_policy"], dict), config_data
+    assert config_data["keepalive_policy"].get("mode") in {
+        "manual",
+        "while_jobs_active",
+        "cap_hours",
+    }, config_data
+    assert isinstance(config_data["quiet_hours"], dict), config_data
+    assert isinstance(config_data["notifications"], dict), config_data
+
+    demo_bar = [binary(BAR_DIR), "--config-dir", config, "--state-dir", project / "demo-state"]
+    demo_snapshot = run(project, *demo_bar, "poll", "--demo", "--json", "--no-desktop-notify")
+    demo_data = json.loads(demo_snapshot)
+    assert_matches_output_schema(demo_data, bar_snapshot_schema, "demo_snapshot")
+    assert demo_data.get("pet_state") == "alert", demo_data.get("pet_state")
+    assert all(job.get("cluster_label") for job in demo_data["jobs"]), demo_data["jobs"]
+    failed_demo_jobs = [job for job in demo_data["jobs"] if job.get("post_mortem")]
+    assert failed_demo_jobs, demo_data["jobs"]
+    assert all(job.get("failure_headline") for job in failed_demo_jobs), failed_demo_jobs
+    assert all(
+        (job.get("post_mortem") or {}).get("next_command") for job in failed_demo_jobs
+    ), failed_demo_jobs
+    auth_demo_sessions = [
+        sess for sess in demo_data["sessions"] if sess["freshness"] == "auth_required"
+    ]
+    assert auth_demo_sessions, demo_data["sessions"]
+    assert all(sess.get("sign_in_detail") for sess in auth_demo_sessions), auth_demo_sessions
 
     # Pin the compact `prompt.json` digest written alongside `snapshot.json` against
-    # `schema/bar-prompt.schema.json` and core `hpc-compose prompt --source bar` (INT-12 / PERF-12).
+    # `schema/bar-prompt.schema.json` and core `hpc-compose prompt --source bar`.
     prompt_digest_path = project / "state" / "prompt.json"
     assert prompt_digest_path.is_file(), "bar poll must write prompt.json alongside snapshot.json"
     prompt_digest = json.loads(prompt_digest_path.read_text())
@@ -208,8 +258,15 @@ def check_local_job(project):
     if sys.platform == "darwin" and shutil.which("swift"):
         path = project / "snapshot.json"
         path.write_text(snapshot)
+        demo_path = project / "demo-snapshot.json"
+        demo_path.write_text(demo_snapshot)
+        config_path = project / "effective-config.json"
+        config_path.write_text(config_json)
         decoder = BAR_DIR / "macos/.build/debug/hpc-compose-bar-selftest"
         run(project, decoder, "--snapshot", path)
+        run(project, decoder, "--snapshot", demo_path)
+        run(project, decoder, "--snapshot-schema", ROOT / "schema/bar-snapshot.schema.json")
+        run(project, decoder, "--effective-config", config_path)
         run(project, decoder, "--design-tokens", ROOT / "schema/design-tokens.json")
     preview = run(project, *bar, "open", "--action", "rerun", "--dry-run",
                   "--job", LOCAL_JOB, "--project-root", project,
@@ -309,7 +366,26 @@ def check_comparisons(project):
     assert any("doctor_phases_ok=true" in case["detail"] for case in benchmark["scenarios"])
 
 
-def assert_matches_output_schema(value, schema, path="$"):
+def assert_matches_output_schema(value, schema, path="$", root_schema=None):
+    if root_schema is None:
+        root_schema = schema
+    if "$ref" in schema:
+        ref = schema["$ref"]
+        assert ref.startswith("#/$defs/"), f"unsupported $ref {ref!r} at {path}"
+        target = root_schema["$defs"][ref.removeprefix("#/$defs/")]
+        assert_matches_output_schema(value, target, path, root_schema)
+        return
+    if "anyOf" in schema:
+        errors = []
+        for branch in schema["anyOf"]:
+            try:
+                assert_matches_output_schema(value, branch, path, root_schema)
+                return
+            except AssertionError as exc:
+                errors.append(str(exc))
+        raise AssertionError(
+            f"schema anyOf mismatch at {path}: {value!r} matched none of {errors}"
+        )
     expected_types = schema.get("type")
     if isinstance(expected_types, str):
         expected_types = [expected_types]
@@ -334,17 +410,36 @@ def assert_matches_output_schema(value, schema, path="$"):
         assert any(matches(t) for t in expected_types), (
             f"schema type mismatch at {path}: expected {expected_types}, got {value!r}"
         )
+    if "const" in schema:
+        expected_const = schema["const"]
+        assert type(value) is type(expected_const) and value == expected_const, (
+            f"schema const mismatch at {path}: expected {expected_const!r}, got {value!r}"
+        )
+    if "enum" in schema:
+        assert value in schema["enum"], (
+            f"schema enum mismatch at {path}: {value!r} not in {schema['enum']!r}"
+        )
     if "minimum" in schema and isinstance(value, (int, float)) and not isinstance(value, bool):
         assert value >= schema["minimum"], f"{path}: {value} < {schema['minimum']}"
+    if "maximum" in schema and isinstance(value, (int, float)) and not isinstance(value, bool):
+        assert value <= schema["maximum"], f"{path}: {value} > {schema['maximum']}"
+    if "minLength" in schema and isinstance(value, str):
+        assert len(value) >= schema["minLength"], (
+            f"{path}: len({value!r}) < {schema['minLength']}"
+        )
+    if "maxItems" in schema and isinstance(value, list):
+        assert len(value) <= schema["maxItems"], (
+            f"{path}: len={len(value)} > {schema['maxItems']}"
+        )
     if isinstance(value, dict):
         for req in schema.get("required", []):
             assert req in value, f"missing required key {req!r} at {path}: {value!r}"
         for key, prop_schema in schema.get("properties", {}).items():
             if key in value:
-                assert_matches_output_schema(value[key], prop_schema, f"{path}.{key}")
+                assert_matches_output_schema(value[key], prop_schema, f"{path}.{key}", root_schema)
     if isinstance(value, list) and "items" in schema:
         for idx, item in enumerate(value):
-            assert_matches_output_schema(item, schema["items"], f"{path}[{idx}]")
+            assert_matches_output_schema(item, schema["items"], f"{path}[{idx}]", root_schema)
 
 
 def check_mcp_protocol_and_errors(project):
@@ -519,8 +614,180 @@ def check_swift_design_palette_parity():
             )
 
 
+def check_bar_snapshot_schema_parity():
+    """Verify Swift Models.swift enums match schema/bar-snapshot.schema.json $defs."""
+    schema = json.loads((ROOT / "schema/bar-snapshot.schema.json").read_text())
+    models_src = (BAR_DIR / "macos/Sources/HpcComposeBarCore/Models.swift").read_text()
+    enum_names = (
+        "VisualAttention",
+        "Freshness",
+        "PetState",
+        "TransitionKind",
+        "SessionTransitionKind",
+        "MonitoringState",
+        "ProjectPollState",
+    )
+    for name in enum_names:
+        header = re.search(rf"^public enum {name}:[^{{]+\{{\n", models_src, re.MULTILINE)
+        assert header, f"missing public enum {name} in Models.swift"
+        # Extract the enum body by tracking brace depth starting at the opening `{`.
+        depth = 1
+        pos = header.end()
+        while pos < len(models_src) and depth > 0:
+            ch = models_src[pos]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            pos += 1
+        body = models_src[header.end() : pos - 1]
+        swift_values = []
+        for line in body.splitlines():
+            m = re.match(r'^    case\s+([A-Za-z_]\w*)(?:\s*=\s*"([^"]+)")?\s*$', line)
+            if m:
+                swift_values.append(m.group(2) if m.group(2) is not None else m.group(1))
+        schema_values = schema["$defs"][name]["enum"]
+        assert swift_values == schema_values, (
+            f"Models.swift enum {name} ({swift_values}) != "
+            f"schema/bar-snapshot.schema.json $defs.{name} ({schema_values})"
+        )
+
+
+def _parse_rust_safe_next_subcommand_spec():
+    src = (BAR_DIR / "src/fetch_guard.rs").read_text()
+    match = re.search(
+        r"fn safe_next_subcommand_spec\b.*?match subcmd \{(.*?)\n        _ => None,",
+        src,
+        re.DOTALL,
+    )
+    assert match, "missing safe_next_subcommand_spec in fetch_guard.rs"
+    arms_src = match.group(1)
+    specs = {}
+    arm_re = re.compile(
+        r'"([a-z0-9-]+)"\s*=>\s*Some\(\(\s*&\[(.*?)\],\s*&\[(.*?)\],\s*(\d+),?\s*\)\),',
+        re.DOTALL,
+    )
+    for arm in arm_re.finditer(arms_src):
+        subcmd = arm.group(1)
+        val_flags = re.findall(r'"([a-z0-9-]+)"', arm.group(2))
+        bool_flags = re.findall(r'"([a-z0-9-]+)"', arm.group(3))
+        max_pos = int(arm.group(4))
+        specs[subcmd] = (val_flags, bool_flags, max_pos)
+    assert specs, "failed to parse any arms from safe_next_subcommand_spec"
+    return specs
+
+
+def _parse_swift_allowed_next_subcommands():
+    src = (BAR_DIR / "macos/Sources/HpcComposeBarCore/JobPresentation.swift").read_text()
+    match = re.search(
+        r"let allowedNextSubcommands:\s*Set<String>\s*=\s*\[(.*?)\]",
+        src,
+        re.DOTALL,
+    )
+    assert match, "missing allowedNextSubcommands in JobPresentation.swift"
+    return set(re.findall(r'"([a-z0-9-]+)"', match.group(1)))
+
+
+def check_safe_next_subcommand_spec_against_core_cli():
+    """Verify safe_next_subcommand_spec against Swift, agent-command-policy.toml, and core CLI --help."""
+    specs = _parse_rust_safe_next_subcommand_spec()
+    swift_subcommands = _parse_swift_allowed_next_subcommands()
+    assert set(specs) == swift_subcommands, (
+        f"Rust safe_next_subcommand_spec ({sorted(specs)}) != "
+        f"Swift allowedNextSubcommands ({sorted(swift_subcommands)})"
+    )
+
+    policy = tomllib.loads((ROOT / "agent-command-policy.toml").read_text())
+    commands_by_path = {cmd["path"]: cmd for cmd in policy["commands"]}
+    forbidden_flags = {
+        "remote",
+        "profile",
+        "file",
+        "settings-file",
+        "archive-root",
+        "yes",
+        "html",
+        "svg",
+        "open",
+        "receipt-svg",
+        "badge",
+        "export-cast",
+        "tmux",
+    }
+    # `debug --preflight` is an intentional diagnostic check explicitly tested by fetch_guard.rs.
+    allowed_non_readonly_override_flags = {("debug", "preflight")}
+
+    for subcmd, (val_flags, bool_flags, max_pos) in specs.items():
+        cmd_policy = commands_by_path.get(subcmd)
+        assert cmd_policy is not None, f"subcommand {subcmd!r} missing from agent-command-policy.toml"
+        assert cmd_policy["authorization_tier"] == "automatic-read-only", (
+            f"safe_next_subcommand_spec allows non-read-only subcommand {subcmd!r}: "
+            f"{cmd_policy['authorization_tier']}"
+        )
+
+        # Verify no mutating, target-overriding, or tool-binary override flags are allowlisted.
+        all_flags = set(val_flags) | set(bool_flags)
+        assert set(val_flags).isdisjoint(bool_flags), (subcmd, val_flags, bool_flags)
+        for flag in all_flags:
+            assert flag not in forbidden_flags, (subcmd, flag)
+            assert not flag.endswith("-bin") and not flag.endswith("-ssh-opts"), (subcmd, flag)
+
+        for override in cmd_policy.get("overrides", []):
+            tier = override.get("authorization_tier")
+            if tier and tier != "automatic-read-only":
+                override_flags = {f.lstrip("-") for f in override.get("flags", [])}
+                if len(override_flags) == 1:
+                    flag = next(iter(override_flags))
+                    if flag in all_flags and (subcmd, flag) not in allowed_non_readonly_override_flags:
+                        raise AssertionError(
+                            f"safe_next_subcommand_spec allows {subcmd} --{flag}, "
+                            f"which has policy tier {tier!r}"
+                        )
+
+        # Verify every flag exists with the exact arity (value vs boolean) in core `hpc-compose <subcmd> --help`.
+        help_text = run(ROOT, binary(ROOT), subcmd, "--help")
+        help_before_examples = help_text.split("\nExamples:\n", 1)[0]
+        cli_value_flags = set()
+        cli_bool_flags = set()
+        for line in help_before_examples.splitlines():
+            m = re.match(
+                r"^(?:  -[A-Za-z], |      )--([a-z0-9-]+)(?: (<[^>]+>)|\[=<[^>]+>\])?\s*$",
+                line,
+            )
+            if not m:
+                continue
+            name = m.group(1)
+            if m.group(2) is not None:
+                cli_value_flags.add(name)
+            elif "[=<" not in line:
+                cli_bool_flags.add(name)
+
+        for flag in val_flags:
+            assert flag in cli_value_flags, (
+                f"safe_next_subcommand_spec value flag {subcmd} --{flag} not found as a "
+                f"value-taking option in `hpc-compose {subcmd} --help` (found: {sorted(cli_value_flags)})"
+            )
+        for flag in bool_flags:
+            assert flag in cli_bool_flags, (
+                f"safe_next_subcommand_spec bool flag {subcmd} --{flag} not found as a "
+                f"boolean option in `hpc-compose {subcmd} --help` (found: {sorted(cli_bool_flags)})"
+            )
+        if max_pos > 0:
+            usage_line = next(
+                (line for line in help_before_examples.splitlines() if line.startswith("Usage:")),
+                "",
+            )
+            after_options = usage_line.split("[OPTIONS]", 1)[-1].strip()
+            assert after_options, (
+                f"safe_next_subcommand_spec allows {max_pos} positional(s) for {subcmd}, "
+                f"but Usage line has none: {usage_line!r}"
+            )
+
+
 if __name__ == "__main__":
     check_swift_design_palette_parity()
+    check_bar_snapshot_schema_parity()
+    check_safe_next_subcommand_spec_against_core_cli()
     with tempfile.TemporaryDirectory() as temporary:
         base = Path(temporary).resolve()
         check_local_job(base / "local project")
