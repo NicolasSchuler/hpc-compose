@@ -1262,11 +1262,12 @@ struct WhatHappenedGrid: View {
                 if let check = postMortem.recordsCheck, !check.hasPrefix("OK") {
                     row("Records check") { Text(check) }
                 }
-                if let fix = postMortem.fix, fix != job.suggestedRemedy {
+                if let fix = postMortem.fix, fix != job.suggestedRemedy,
+                   let next = postMortem.fixCommand ?? qualifiedNextCommand(fix, for: job)
+                {
                     // Shown and copied as it must run for this job: in its
                     // project folder, against its profile and login host,
                     // as the poller resolved it when it did.
-                    let next = postMortem.fixCommand ?? qualifiedNextCommand(fix, for: job)
                     row("Next") {
                         // The copy button drops below the command rather than
                         // forcing a line break inside a flag (`--job-` / `id`).

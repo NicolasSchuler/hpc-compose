@@ -753,11 +753,12 @@ public extension JobCardSnapshot {
     }
 }
 
-/// `2h`, `14m`, `45s`: a short age.
+/// `45s`, `14m`, `2h`, `1d`: a short age (mirrors `format_age` in
+/// `render_text.rs`).
 public func shortAge(_ seconds: UInt64) -> String {
     if seconds < 60 { return "\(seconds)s" }
     if seconds < 3600 { return "\(seconds / 60)m" }
-    if seconds < 172_800 { return "\(seconds / 3600)h" }
+    if seconds < 86_400 { return "\(seconds / 3600)h" }
     return "\(seconds / 86_400)d"
 }
 
@@ -816,10 +817,11 @@ public func menuBarSuffix(freshness: Freshness, ageSeconds: UInt64?, hasActiveJo
 }
 
 /// When the text of `menuBarSuffix` next changes for data `ageSeconds` old:
-/// at the next whole minute within the first hour, then at the next hour.
+/// at the next whole minute within the first hour, then at the next hour,
+/// then at the next day from 24 hours onward.
 public func secondsUntilAgeLabelChanges(ageSeconds: UInt64) -> UInt64 {
     if ageSeconds < 3600 { return 60 - ageSeconds % 60 }
-    if ageSeconds < 172_800 { return 3600 - ageSeconds % 3600 }
+    if ageSeconds < 86_400 { return 3600 - ageSeconds % 3600 }
     return 86_400 - ageSeconds % 86_400
 }
 
@@ -1412,36 +1414,32 @@ public struct RerunCommandSummary: Equatable, Sendable {
     }
 }
 
-/// Tracked-job commands of `hpc-compose` that take `--profile` and
-/// `--remote` (`RemoteArgs` in the core CLI).
-let trackedJobVerbs: Set<String> = ["status", "stats", "pull", "logs", "ps", "watch", "debug", "events", "diff"]
+/// Read-only tracked-job subcommands of `hpc-compose` allowed in a `Next`
+/// command (mirrors `safe_next_subcommand_spec` in `fetch_guard.rs`).
+let allowedNextSubcommands: Set<String> = [
+    "status", "logs", "stats", "debug", "events", "diff", "watch",
+]
 
 /// The `Next` command of a failure as it must run for `job`: in the job's
-/// project folder and against its verified profile and login host, stripping
-/// any remote-supplied `--profile` or `--remote` flags so a copied command
-/// always reaches the same job as the card's own buttons. Commands that are
-/// not tracked-job commands of `hpc-compose` are returned unchanged.
-public func qualifiedNextCommand(_ command: String, for job: JobCardSnapshot) -> String {
+/// project folder and against its verified profile and login host. Fails
+/// closed (`nil`) for non-`hpc-compose` commands, disallowed subcommands
+/// (including `pull` and `ps`), any remote-supplied `--profile` or `--remote`
+/// flag, or a `projectRoot` containing control characters (mirrors
+/// `safe_next_subcommand_spec` in `fetch_guard.rs` and `resolved_fix_command`
+/// in `launcher.rs`).
+public func qualifiedNextCommand(_ command: String, for job: JobCardSnapshot) -> String? {
     let words = shellWords(command)
-    guard words.count >= 2, words[0] == "hpc-compose", trackedJobVerbs.contains(words[1]) else { return command }
-    var out: [String] = [words[0], words[1]]
-    var index = 2
-    while index < words.count {
-        let word = words[index]
-        if word == "--profile" || word == "--remote" {
-            index += 1
-            if index < words.count, !words[index].hasPrefix("-") {
-                index += 1
-            }
-            continue
-        }
-        if word.hasPrefix("--profile=") || word.hasPrefix("--remote=") {
-            index += 1
-            continue
-        }
-        out.append(word)
-        index += 1
+    guard words.count >= 2, words[0] == "hpc-compose", allowedNextSubcommands.contains(words[1]) else {
+        return nil
     }
+    for word in words.dropFirst(2) {
+        if word == "--profile" || word == "--remote"
+            || word.hasPrefix("--profile=") || word.hasPrefix("--remote=")
+        {
+            return nil
+        }
+    }
+    var out = words
     if let profile = job.profile, !profile.isEmpty {
         out += ["--profile", profile]
     }
@@ -1449,7 +1447,10 @@ public func qualifiedNextCommand(_ command: String, for job: JobCardSnapshot) ->
         out.append("--remote=\(remote)")
     }
     let line = out.map(quoteShellArg).joined(separator: " ")
-    guard !job.projectRoot.isEmpty, words.first != "cd" else { return line }
+    guard !job.projectRoot.isEmpty else { return line }
+    if job.projectRoot.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+        return nil
+    }
     return "cd \(quoteShellArg(job.projectRoot)) && \(line)"
 }
 

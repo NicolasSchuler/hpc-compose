@@ -1217,8 +1217,8 @@ final class BarViewModel: ObservableObject {
         guard let command = postMortem.fix else { return }
         if let action = launcherAction(forNextCommand: command, job: job) {
             copyCommand(action, job: job)
-        } else {
-            copyText(qualifiedNextCommand(command, for: job))
+        } else if let qualified = qualifiedNextCommand(command, for: job) {
+            copyText(qualified)
         }
     }
 

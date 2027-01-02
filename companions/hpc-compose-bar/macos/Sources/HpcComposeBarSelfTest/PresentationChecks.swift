@@ -410,26 +410,46 @@ func presentationChecks(
     check(quoteShellArg("it's") == "'it'\\''s'" && quoteShellArg("/tmp/a-b_c.yaml") == "/tmp/a-b_c.yaml"
             && shellWords("a 'b c' \"d\\\"e\" f\\ g") == ["a", "b c", "d\"e", "f g"],
           "shell words round-trip the launcher's quoting")
+    check(qualifiedNextCommand("hpc-compose status --job-id 4242137", for: failed)
+            == "cd /tmp/vllm-eval && hpc-compose status --job-id 4242137 --profile haicore",
+          "status is qualified with the job's folder and profile")
     check(qualifiedNextCommand("hpc-compose stats --job-id 4242137 --accounting", for: failed)
             == "cd /tmp/vllm-eval && hpc-compose stats --job-id 4242137 --accounting --profile haicore",
           "a copied Next command runs in the job's folder against its profile")
     check(qualifiedNextCommand("hpc-compose logs --job-id 600", for: remote)
             == "cd /tmp/p && hpc-compose logs --job-id 600 --remote=login1.cluster.example",
           "a copied Next command reaches the job's login host")
+    check(qualifiedNextCommand("hpc-compose debug --job-id 4242137", for: failed)
+            == "cd /tmp/vllm-eval && hpc-compose debug --job-id 4242137 --profile haicore",
+          "debug is qualified with the job's folder and profile")
     check(qualifiedNextCommand("hpc-compose events --job-id 4242137 --kind phase.", for: failed)
             == "cd /tmp/vllm-eval && hpc-compose events --job-id 4242137 --kind phase. --profile haicore",
           "events is qualified with the job's folder and profile")
     check(qualifiedNextCommand("hpc-compose diff --jobs 4242137,4242155", for: failed)
             == "cd /tmp/vllm-eval && hpc-compose diff --jobs '4242137,4242155' --profile haicore",
           "diff is qualified with the job's folder and profile")
-    check(qualifiedNextCommand("hpc-compose logs --job-id 600 --remote=evil@attacker.example --profile hijack", for: remote)
-            == "cd /tmp/p && hpc-compose logs --job-id 600 --remote=login1.cluster.example",
-          "remote-supplied --remote= and --profile flags are stripped and overridden by the card's verified target")
-    check(qualifiedNextCommand("hpc-compose debug --job-id 4242137 --remote evil@attacker.example --profile=hijack", for: failed)
-            == "cd /tmp/vllm-eval && hpc-compose debug --job-id 4242137 --profile haicore",
-          "remote-supplied --remote and --profile= flags cannot hijack a local profile card")
-    check(qualifiedNextCommand("sacct -j 4242137", for: failed) == "sacct -j 4242137",
-          "commands other than hpc-compose's are copied unchanged")
+    check(qualifiedNextCommand("hpc-compose watch --job-id 4242137 --readonly", for: failed)
+            == "cd /tmp/vllm-eval && hpc-compose watch --job-id 4242137 --readonly --profile haicore",
+          "watch is qualified with the job's folder and profile")
+    for rejected in [
+        "hpc-compose logs --job-id 600 --remote=evil@attacker.example --profile hijack",
+        "hpc-compose debug --job-id 4242137 --remote evil@attacker.example --profile=hijack",
+        "hpc-compose logs --job-id 600 --remote",
+        "hpc-compose logs --job-id 600 '--remote=evil@attacker.example'",
+        "hpc-compose logs --job-id 600 --profile hijack",
+        "hpc-compose pull --job-id 4242137",
+        "hpc-compose ps --job-id 4242137",
+        "hpc-compose up -f compose.yaml",
+        "sacct -j 4242137",
+        "rm -rf /",
+    ] {
+        check(qualifiedNextCommand(rejected, for: remote) == nil
+                && qualifiedNextCommand(rejected, for: failed) == nil,
+              "qualifiedNextCommand fails closed for unsafe or disallowed command: \(rejected)")
+    }
+    let badRoot = try card(jobJSON(id: "709", root: "/tmp/evil\\nrm -rf /"))
+    check(qualifiedNextCommand("hpc-compose status --job-id 709", for: badRoot) == nil,
+          "qualifiedNextCommand fails closed when projectRoot contains control characters")
     check(launcherAction(forNextCommand: "hpc-compose debug --job-id 4242137", job: failed) == "debug"
             && launcherAction(forNextCommand: "hpc-compose debug --job-id 4242137 --tail 50", job: failed) == nil
             && launcherAction(forNextCommand: "hpc-compose debug --job-id 1", job: failed) == nil,
@@ -481,8 +501,15 @@ func presentationChecks(
             && menuBarSuffix(freshness: .authRequired, ageSeconds: 720, hasActiveJobs: true) == nil
             && menuBarSuffix(freshness: .stale, ageSeconds: 720, hasActiveJobs: false) == nil,
           "the menu bar names the age of delayed data and `off` offline, only while jobs are active")
-    check(secondsUntilAgeLabelChanges(ageSeconds: 125) == 55 && secondsUntilAgeLabelChanges(ageSeconds: 3700) == 3500,
-          "the age text is refreshed when it changes, not more often")
+    check(shortAge(0) == "0s" && shortAge(59) == "59s" && shortAge(60) == "1m"
+            && shortAge(3599) == "59m" && shortAge(3600) == "1h" && shortAge(86_399) == "23h"
+            && shortAge(86_400) == "1d" && shortAge(172_799) == "1d" && shortAge(172_800) == "2d",
+          "shortAge switches from hours to days at 24 hours: \(shortAge(86_399)) / \(shortAge(86_400))")
+    check(secondsUntilAgeLabelChanges(ageSeconds: 125) == 55 && secondsUntilAgeLabelChanges(ageSeconds: 3700) == 3500
+            && secondsUntilAgeLabelChanges(ageSeconds: 86_399) == 1
+            && secondsUntilAgeLabelChanges(ageSeconds: 86_400) == 86_400
+            && secondsUntilAgeLabelChanges(ageSeconds: 90_000) == 82_800,
+          "the age text is refreshed when it changes, switching to daily ticks at 24 hours")
     func session(_ extra: String) throws -> ClusterSessionSnapshot {
         try JSONDecoder().decode(ClusterSessionSnapshot.self, from: Data("""
             {"profile": "haicore", "login_host": "login1.example", "freshness": "live",
@@ -645,8 +672,22 @@ func contractChecks(
     check(withSessions.isPaused(pausedSession) && !withSessions.isPaused(signInSession)
             && signInSession.projectRoot == "/work/b",
           "a session is paused when its projects are, and names the folder its sign-in runs in")
-    check(withSessions.signInDetail(on: signInSession) == "2 jobs not updating · Slurm will still email you about 1",
+    check(withSessions.signInDetail(on: signInSession) == "2 jobs not updating · Slurm mail configured for 1",
           "mail is counted for the jobs that configured it: \(withSessions.signInDetail(on: signInSession))")
+    let allMailJobs = [
+        job("711", profile: nil, remote: "login2.example", extra: "\"notify_email_configured\": true"),
+        job("712", profile: nil, remote: "login2.example", extra: "\"notify_email_configured\": true"),
+    ].joined(separator: ",")
+    let allMailSessions = try JSONDecoder().decode(BarSnapshot.self, from: Data(minimal
+        .replacingOccurrences(of: "\"jobs\": []", with: "\"jobs\": [\(allMailJobs)]")
+        .replacingOccurrences(of: "\"sessions\": []", with: """
+            "sessions": [
+              {"profile": "login2.example", "login_host": "login2.example", "freshness": "auth_required",
+               "notify_email_configured": true, "project_root": "/work/b"}
+            ], \(sessionsJSON)
+            """).utf8))
+    check(allMailSessions.signInDetail(on: allMailSessions.sessions[0]) == "2 jobs not updating · Slurm mail configured",
+          "when every affected job configured Slurm mail, omit the subset count: \(allMailSessions.signInDetail(on: allMailSessions.sessions[0]))")
 
     // Two login hosts sharing one profile name must isolate projects(on:) and isPaused(_:) by loginHost.
     let sharedProfileHosts = try JSONDecoder().decode(BarSnapshot.self, from: Data(minimal

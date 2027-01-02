@@ -337,6 +337,26 @@ struct SelfTest {
         check(old.transitions.isEmpty, "missing transitions decode as empty")
         check(old.sessionTransitions.isEmpty, "missing session transitions decode as empty")
         check(old.nextDeferredReleaseUnix == nil, "missing next_deferred_release_unix decodes as nil")
+        check(old.coalescedWakeEvents == 0, "missing coalesced_wake_events decodes as 0")
+        check(old.snoozedUntilUnix == nil, "missing snoozed_until_unix decodes as nil")
+        let withWakeAndSnooze = try JSONDecoder().decode(
+            BarSnapshot.self,
+            from: Data(minimal.replacingOccurrences(
+                of: "\"sessions\": []",
+                with: "\"sessions\": [], \"coalesced_wake_events\": 3, \"snoozed_until_unix\": 1900"
+            ).utf8)
+        )
+        check(withWakeAndSnooze.coalescedWakeEvents == 3 && withWakeAndSnooze.snoozedUntilUnix == 1900,
+              "BarSnapshot decodes coalesced_wake_events and snoozed_until_unix")
+        let mistypedWakeAndSnooze = try JSONDecoder().decode(
+            BarSnapshot.self,
+            from: Data(minimal.replacingOccurrences(
+                of: "\"sessions\": []",
+                with: "\"sessions\": [], \"coalesced_wake_events\": \"bad\", \"snoozed_until_unix\": \"bad\""
+            ).utf8)
+        )
+        check(mistypedWakeAndSnooze.coalescedWakeEvents == 0 && mistypedWakeAndSnooze.snoozedUntilUnix == nil,
+              "mistyped coalesced_wake_events and snoozed_until_unix decode leniently")
         check(old.effectiveFreshness(nowUnix: 1020) == .live, "fresh snapshot stays live")
         check(old.effectiveFreshness(nowUnix: 1120) == .stale, "old snapshot clamps stale")
         check(old.effectiveFreshness(nowUnix: 1120, pollIntervalOverride: 120) == .live
@@ -544,9 +564,31 @@ struct SelfTest {
             ).utf8)
         )
         check(profileAndRemote.id == "haicore|login2.haicore.example/79"
-            && profileAndRemote.clusterLabel == "haicore (login2.haicore.example)"
+            && profileAndRemote.clusterLabel == "haicore on login2.haicore.example"
             && profileAndRemote.remote == "login2.haicore.example",
             "profile and remote both identify the card: \(profileAndRemote.id)")
+        let profileAndUserRemote = try JSONDecoder().decode(
+            JobCardSnapshot.self,
+            from: Data(liveFailureJob.replacingOccurrences(
+                of: "\"job_id\": \"79\"",
+                with: "\"job_id\": \"79\", \"profile\": \"haicore\", \"remote\": \"researcher@login2.haicore.example\""
+            ).utf8)
+        )
+        check(profileAndUserRemote.clusterLabel == "haicore on login2.haicore.example",
+              "clusterLabel strips user@ and formats profile on host: \(profileAndUserRemote.clusterLabel)")
+        let userRemoteOnly = try JSONDecoder().decode(
+            JobCardSnapshot.self,
+            from: Data(liveFailureJob.replacingOccurrences(
+                of: "\"job_id\": \"79\"",
+                with: "\"job_id\": \"79\", \"remote\": \"researcher@cluster-a.example\", "
+                    + "\"submitted_at_unix\": 1700000100, \"finished_at_unix\": 1700000900"
+            ).utf8)
+        )
+        check(userRemoteOnly.clusterLabel == "cluster-a.example",
+              "remote-only clusterLabel strips user@: \(userRemoteOnly.clusterLabel)")
+        check(userRemoteOnly.submittedAtUnix == 1_700_000_100 && userRemoteOnly.finishedAtUnix == 1_700_000_900
+            && liveFailure.submittedAtUnix == nil && liveFailure.finishedAtUnix == nil,
+            "JobCardSnapshot decodes submitted_at_unix and finished_at_unix when present and nil when omitted")
         let arrayTask = try JSONDecoder().decode(
             JobCardSnapshot.self,
             from: Data(liveFailureJob.replacingOccurrences(
@@ -610,7 +652,8 @@ struct SelfTest {
            "added_by_a_newer_version": {"sound": "chime"}},
           {"id": "\(alertKey)1", "kind": "job.failed", "title": "vllm-qwen25-72b-tp4 failed",
            "body": "OUT_OF_MEMORY · exit 137 (SIGKILL) · vllm-server on node-01 · job 4242137", "urgent": true,
-           "job_card_key": "haicore|/4242137", "released_at_unix": 993}
+           "job_card_key": "haicore|/4242137", "released_at_unix": 993,
+           "failed_sinks": ["ntfy", "shell_hook"]}
         ]
         """
         /// The fixture with `banner_alerts` set to `value`, and a top-level
@@ -637,8 +680,10 @@ struct SelfTest {
             "released alerts never hide jobs or transitions")
         check(
             alerts[5].id == "\(alertKey)1" && alerts[5].jobCardKey == failed.id && alerts[5].sessionKey == nil
-                && alerts[5].urgent && alerts[5].releasedAtUnix == 993,
-            "a job alert names its card"
+                && alerts[5].urgent && alerts[5].releasedAtUnix == 993
+                && alerts[5].failedSinks == ["ntfy", "shell_hook"]
+                && alerts[4].failedSinks.isEmpty,
+            "a job alert names its card and decodes failed_sinks (defaulting to empty when omitted)"
         )
         check(alerts[4].sessionKey == snap.sessions[1].id && alerts[4].jobCardKey == nil && !alerts[4].urgent,
               "a sign-in alert names its session row")
@@ -1006,9 +1051,11 @@ struct SelfTest {
         check(formatInsightWindow(900) == "15 min" && formatInsightWindow(180) == "3 min", "insight window in minutes")
         check(formatInsightWindow(20) == "1 min" && formatInsightWindow(89) == "1 min" && formatInsightWindow(90) == "2 min",
               "insight window rounds to whole minutes, never to zero: \(formatInsightWindow(89))")
-        check(formatInsightWindow(3600) == "1h 00m" && formatInsightWindow(5400) == "1h 30m",
-              "insight window from an hour up: \(formatInsightWindow(5400))")
-        check(formatInsightWindow(UInt64.max).hasSuffix("m"), "an absurd insight window does not overflow")
+        check(formatInsightWindow(3570) == "1h" && formatInsightWindow(3600) == "1h"
+            && formatInsightWindow(3660) == "1h 01m" && formatInsightWindow(5400) == "1h 30m"
+            && formatInsightWindow(7200) == "2h",
+            "insight window drops zero minutes on whole hours: \(formatInsightWindow(3600)) / \(formatInsightWindow(5400))")
+        check(formatInsightWindow(UInt64.max).hasSuffix("h"), "an absurd insight window does not overflow")
 
         // A job that is not observed live says when it was last seen.
         check(formatObservedAtTime(990, timeZone: TimeZone(secondsFromGMT: 0)!) == "00:16",
@@ -1031,9 +1078,9 @@ struct SelfTest {
             "a cluster without running jobs can be offline while the fleet counts as live")
         let needsSignIn = snap.sessions[1]
         check(needsSignIn.signInTitle == "haicore · sign-in needed", "banner title: \(needsSignIn.signInTitle)")
-        check(needsSignIn.signInDetail(affectedJobs: 2) == "2 jobs not updating · Slurm will still email you"
-            && needsSignIn.signInDetail(affectedJobs: 1) == "1 job not updating · Slurm will still email you",
-            "account detail counts the stuck jobs and says that Slurm mail goes on")
+        check(needsSignIn.signInDetail(affectedJobs: 2) == "2 jobs not updating · Slurm mail configured"
+            && needsSignIn.signInDetail(affectedJobs: 1) == "1 job not updating · Slurm mail configured",
+            "account detail counts the stuck jobs and states that Slurm mail is configured")
         check(snap.sessions[0].signInDetail(affectedJobs: 2) == "2 jobs not updating",
               "Slurm mail is only named when configured")
         check(needsSignIn.signInDetail(affectedJobs: 0) == "no running jobs affected", "banner detail without jobs")

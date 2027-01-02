@@ -661,6 +661,9 @@ public struct BannerAlert: Codable, Sendable, Equatable, Identifiable {
     public let sessionKey: String?
     /// When the ledger released the alert to the sinks.
     public let releasedAtUnix: UInt64
+    /// Configured sinks that failed to take the alert (`tmux`,
+    /// `notify-send`, `ntfy`, `shell_hook`, `macos`).
+    public let failedSinks: [String]
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -671,6 +674,20 @@ public struct BannerAlert: Codable, Sendable, Equatable, Identifiable {
         case jobCardKey = "job_card_key"
         case sessionKey = "session_key"
         case releasedAtUnix = "released_at_unix"
+        case failedSinks = "failed_sinks"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(String.self, forKey: .kind)
+        title = try c.decode(String.self, forKey: .title)
+        body = try c.decode(String.self, forKey: .body)
+        urgent = try c.decode(Bool.self, forKey: .urgent)
+        jobCardKey = try c.decodeIfPresent(String.self, forKey: .jobCardKey)
+        sessionKey = try c.decodeIfPresent(String.self, forKey: .sessionKey)
+        releasedAtUnix = try c.decode(UInt64.self, forKey: .releasedAtUnix)
+        failedSinks = c.lenient([String].self, forKey: .failedSinks) ?? []
     }
 
     /// Alert kinds that never get a native banner: a job's services becoming
@@ -758,15 +775,26 @@ struct LossyArray<Element: Decodable>: Decodable {
     }
 }
 
+/// The login host without its `user@` prefix (mirrors `host_name` in
+/// `snapshot.rs`).
+private func hostName(_ remote: String) -> String {
+    if let at = remote.lastIndex(of: "@") {
+        return String(remote[remote.index(after: at)...])
+    }
+    return remote
+}
+
 public struct JobCardSnapshot: Codable, Sendable, Identifiable, Equatable {
     public var id: String { jobCardKey(profile: profile, remote: remote, jobId: jobId) }
-    /// Include the host in prompts when two clusters share a settings profile.
+    /// Short cluster name: the profile, the host (without `user@`), both as
+    /// `profile on host` when a profile is shared by several hosts, or `local`
+    /// (mirrors `cluster_label` in `snapshot.rs`).
     public var clusterLabel: String {
         if let profile, !profile.isEmpty {
-            if let remote, !remote.isEmpty { return "\(profile) (\(remote))" }
+            if let remote, !remote.isEmpty { return "\(profile) on \(hostName(remote))" }
             return profile
         }
-        if let remote, !remote.isEmpty { return remote }
+        if let remote, !remote.isEmpty { return hostName(remote) }
         return "local"
     }
     public let jobId: String
@@ -806,6 +834,11 @@ public struct JobCardSnapshot: Codable, Sendable, Identifiable, Equatable {
     /// Poll time at which the job was last observed; jobs carried forward
     /// while their cluster needs a sign-in keep their last observation time.
     public let observedAtUnix: UInt64?
+    /// Unix timestamp when the job was submitted, when reported by `hpc-compose`.
+    public let submittedAtUnix: UInt64?
+    /// Unix timestamp when a terminal job finished (reported by `hpc-compose`,
+    /// or stamped when first observed transitioning to a terminal state).
+    public let finishedAtUnix: UInt64?
     public let activePhase: String?
     public let wallElapsedSeconds: UInt64?
     public let wallLimitSeconds: UInt64?
@@ -841,6 +874,8 @@ public struct JobCardSnapshot: Codable, Sendable, Identifiable, Equatable {
         case reasons
         case reasonKinds = "reason_kinds"
         case observedAtUnix = "observed_at_unix"
+        case submittedAtUnix = "submitted_at_unix"
+        case finishedAtUnix = "finished_at_unix"
         case activePhase = "active_phase"
         case wallElapsedSeconds = "wall_elapsed_seconds"
         case wallLimitSeconds = "wall_limit_seconds"
@@ -1264,6 +1299,12 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
     /// Cards of the file left out because another card described the same job.
     public let droppedDuplicateJobs: Int
     public let sessions: [ClusterSessionSnapshot]
+    /// Wake-after-sleep events coalesced into this poll (`coalesced_wake_events`
+    /// in `snapshot.rs`).
+    public let coalescedWakeEvents: Int
+    /// Latest active snooze expiry across tracked jobs (`snoozed_until_unix`
+    /// in `snapshot.rs`).
+    public let snoozedUntilUnix: UInt64?
     /// Recent alert transitions, newest first.
     public let transitions: [AlertTransition]
     /// Recent cluster sign-in changes, newest first.
@@ -1302,6 +1343,8 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
         case counts
         case jobs
         case sessions
+        case coalescedWakeEvents = "coalesced_wake_events"
+        case snoozedUntilUnix = "snoozed_until_unix"
         case transitions
         case sessionTransitions = "session_transitions"
         case bannerAlerts = "banner_alerts"
@@ -1332,6 +1375,8 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
             (worstAttention, counts) = (fileWorst, fileCounts)
         }
         sessions = try c.decode([ClusterSessionSnapshot].self, forKey: .sessions)
+        coalescedWakeEvents = c.lenient(Int.self, forKey: .coalescedWakeEvents) ?? 0
+        snoozedUntilUnix = c.lenient(UInt64.self, forKey: .snoozedUntilUnix)
         // Transitions are advisory: one this app does not understand (for
         // example a newer kind) is skipped on its own and never hides the
         // jobs or the other transitions.
@@ -1742,7 +1787,7 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
         return (session.note ?? "").contains("paused")
     }
 
-    /// `2 jobs not updating · Slurm will still email you about 1`: what a missing
+    /// `2 jobs not updating · Slurm mail configured for 1`: what a missing
     /// sign-in means for the running jobs polled through `session`. A poller
     /// that reports projects also says which jobs configured Slurm mail, so
     /// the mail clause counts those; an older one only says that some project
@@ -1760,8 +1805,8 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
         let mail = affected.filter { $0.notifyEmailConfigured == true }.count
         if mail == 0 { return count }
         return mail == affected.count
-            ? "\(count) · Slurm will still email you"
-            : "\(count) · Slurm will still email you about \(mail)"
+            ? "\(count) · Slurm mail configured"
+            : "\(count) · Slurm mail configured for \(mail)"
     }
 
     /// Projects that the last poll did not update, in `projects.toml` order.
@@ -1841,14 +1886,14 @@ public extension ClusterSessionSnapshot {
     /// `horeka · sign-in needed`: title of the cluster's sign-in banner.
     var signInTitle: String { "\(profile) · sign-in needed" }
 
-    /// `2 jobs not updating · Slurm will still email you`: what the missing
+    /// `2 jobs not updating · Slurm mail configured`: what the missing
     /// sign-in means for the cluster's `affectedJobs` running jobs. The mail
     /// clause appears only when Slurm mail is configured for a project on the
     /// cluster and a job could send any.
     func signInDetail(affectedJobs: Int) -> String {
         guard affectedJobs > 0 else { return "no running jobs affected" }
         let jobs = affectedJobs == 1 ? "1 job not updating" : "\(affectedJobs) jobs not updating"
-        return notifyEmailConfigured ? "\(jobs) · Slurm will still email you" : jobs
+        return notifyEmailConfigured ? "\(jobs) · Slurm mail configured" : jobs
     }
 
     /// Whether `deadlineUnix` is the poller's estimate of when the shared
@@ -1988,12 +2033,15 @@ public func formatDuration(_ seconds: UInt64) -> String {
 }
 
 /// The span pattern findings were computed over, rounded to whole minutes
-/// and never less than one: `15 min`, `1 min`, `1h 30m` (mirrors
+/// and never less than one: `15 min`, `1 min`, `1h`, `1h 30m` (mirrors
 /// `format_insight_window` in `snapshot.rs`).
 public func formatInsightWindow(_ seconds: UInt64) -> String {
     let minutes = max(1, seconds.saturatingAdd(30) / 60)
     if minutes < 60 { return "\(minutes) min" }
-    return "\(minutes / 60)h " + String(format: "%02d", Int(minutes % 60)) + "m"
+    let hours = minutes / 60
+    let rem = minutes % 60
+    if rem == 0 { return "\(hours)h" }
+    return "\(hours)h " + String(format: "%02d", Int(rem)) + "m"
 }
 
 /// Slots a utilization history spans (`GPU_UTIL_HISTORY_MAX` in
