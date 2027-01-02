@@ -1176,3 +1176,286 @@ fn settings_layer_aliases_deny_unknown_fields_and_match_cluster_report_context()
     assert_eq!(cluster_ctx.login_user, full.login_user);
     assert_eq!(cluster_ctx.ssh_opts, full.ssh_opts);
 }
+
+#[test]
+fn resolve_with_compose_files_binaries_only_and_settings_selection_errors() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let sub = tmp.path().join("nested");
+    fs::create_dir_all(&sub).expect("mkdir sub");
+
+    // 1. Explicit missing settings_file returns UsageError for both `resolve` and `resolve_binaries_only`.
+    let missing_req = ResolveRequest {
+        cwd: sub.clone(),
+        settings_file: Some(PathBuf::from("does-not-exist.toml")),
+        ..ResolveRequest::default()
+    };
+    let err = resolve_binaries_only(&missing_req).expect_err("missing settings must fail");
+    assert!(err.downcast_ref::<crate::exit::UsageError>().is_some());
+    assert!(err.to_string().contains("settings file does not exist"));
+
+    // 2. Requesting a profile when no settings file exists returns clear UsageError.
+    let no_settings_profile = ResolveRequest {
+        cwd: sub.clone(),
+        profile: Some("gpu".into()),
+        ..ResolveRequest::default()
+    };
+    let err = resolve(&no_settings_profile).expect_err("profile without settings must fail");
+    assert!(err.downcast_ref::<crate::exit::UsageError>().is_some());
+    assert!(err.to_string().contains("no settings file was found"));
+
+    // 3. Settings with `default_profile`, unknown-profile typo suggestion, and `resolve_binaries_only`.
+    let settings_path = tmp.path().join("settings.toml");
+    fs::write(
+        &settings_path,
+        r#"
+version = 1
+default_profile = "gpu"
+[defaults.binaries]
+sbatch = "/defaults/sbatch"
+[profiles.gpu]
+compose_files = ["a.yaml", "b.yaml"]
+[profiles.gpu.binaries]
+srun = "/profile/srun"
+"#,
+    )
+    .expect("write settings");
+    let unknown_profile_err = resolve(&ResolveRequest {
+        cwd: sub.clone(),
+        settings_file: Some(settings_path.clone()),
+        profile: Some("gup".into()),
+        ..ResolveRequest::default()
+    })
+    .expect_err("unknown profile must fail");
+    assert!(unknown_profile_err.to_string().contains("gpu"));
+
+    let bins = resolve_binaries_only(&ResolveRequest {
+        cwd: sub.clone(),
+        settings_file: Some(settings_path.clone()),
+        binary_overrides: BinaryOverrides {
+            enroot: Some("/cli/enroot".into()),
+            ..BinaryOverrides::default()
+        },
+        ..ResolveRequest::default()
+    })
+    .expect("resolve binaries only");
+    assert_eq!(bins.enroot.value, "/cli/enroot");
+    assert_eq!(bins.srun.value, "/profile/srun");
+    assert_eq!(bins.sbatch.value, "/defaults/sbatch");
+
+    // 4. `resolve_with_compose_files` supersedes `compose_file_override` and profile `compose_files`.
+    fs::write(
+        sub.join("first.yaml"),
+        "services:\n  a:\n    image: alpine\n",
+    )
+    .expect("first");
+    fs::write(sub.join("second.yaml"), "slurm:\n  nodes: 2\n").expect("second");
+    let multi = resolve_with_compose_files(
+        &ResolveRequest {
+            cwd: sub.clone(),
+            settings_file: Some(settings_path.clone()),
+            compose_file_override: Some(PathBuf::from("ignored.yaml")),
+            ..ResolveRequest::default()
+        },
+        &[PathBuf::from("first.yaml"), PathBuf::from("second.yaml")],
+    )
+    .expect("resolve with compose_files override");
+    assert_eq!(multi.selected_profile.as_deref(), Some("gpu"));
+    assert_eq!(multi.compose_files.source, ValueSource::Cli);
+    assert_eq!(
+        multi.compose_files.value,
+        vec![sub.join("first.yaml"), sub.join("second.yaml")]
+    );
+
+    // 5. Profile `compose_files` resolves relative to settings base when CLI omits `-f`.
+    let from_profile = resolve(&ResolveRequest {
+        cwd: sub,
+        settings_file: Some(settings_path),
+        ..ResolveRequest::default()
+    })
+    .expect("resolve profile compose_files");
+    assert_eq!(from_profile.compose_files.source, ValueSource::Profile);
+    assert_eq!(
+        from_profile.compose_files.value,
+        vec![tmp.path().join("a.yaml"), tmp.path().join("b.yaml")]
+    );
+}
+
+#[test]
+fn resolve_trust_env_files_secrets_and_dotenv_error_paths() {
+    struct AllowedSignersRestore(Option<std::ffi::OsString>);
+    impl Drop for AllowedSignersRestore {
+        fn drop(&mut self) {
+            // SAFETY: caller holds `crate::test_support::env_lock()`.
+            unsafe {
+                match self.0.take() {
+                    Some(v) => env::set_var(super::resolve::ALLOWED_SIGNERS_ENV, v),
+                    None => env::remove_var(super::resolve::ALLOWED_SIGNERS_ENV),
+                }
+            }
+        }
+    }
+
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let root = tmp.path();
+
+    // 1. Trust settings resolve paths vs inline OpenSSH pubkeys/"auto", and honor ALLOWED_SIGNERS_ENV.
+    let settings_path = root.join("settings.toml");
+    fs::write(
+        &settings_path,
+        r#"
+version = 1
+[defaults.trust]
+sign = false
+signing_key = "auto"
+verify_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest user@host"
+allowed_signers = "trust/default_signers"
+container_verify_key = "keys/container.pub"
+verify_containers_at_launch = false
+
+[profiles.prod.trust]
+sign = true
+signing_key = "keys/prod_sign"
+verify_key = "sk-ssh-ed25519@openssh.com AAAAGnTest user@host"
+verify_containers_at_launch = true
+"#,
+    )
+    .expect("write trust settings");
+    fs::write(
+        root.join("compose.yaml"),
+        concat!(
+            "secrets:\n",
+            "  file_tok:\n",
+            "    file: secret.txt\n",
+            "  env_tok:\n",
+            "    env: SRC_TOKEN\n",
+            "services:\n",
+            "  app:\n",
+            "    image: alpine:3.20\n",
+        ),
+    )
+    .expect("write compose");
+    fs::write(root.join("secret.txt"), "  top-secret-value \n").expect("write secret file");
+    fs::write(root.join(".env"), "SRC_TOKEN=from-dotenv\n").expect("write .env");
+
+    {
+        let _guard = crate::test_support::env_lock().lock().expect("env lock");
+        let _restore = AllowedSignersRestore(env::var_os(super::resolve::ALLOWED_SIGNERS_ENV));
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            env::set_var(super::resolve::ALLOWED_SIGNERS_ENV, "env_allowed_signers");
+        }
+        let prod = resolve(&ResolveRequest {
+            cwd: root.to_path_buf(),
+            settings_file: Some(settings_path.clone()),
+            profile: Some("prod".into()),
+            ..ResolveRequest::default()
+        })
+        .expect("resolve prod trust + secrets");
+        assert!(prod.trust.sign);
+        assert!(prod.trust.verify_containers_at_launch);
+        assert_eq!(
+            prod.trust.signing_key.as_deref(),
+            Some(root.join("keys/prod_sign").to_str().expect("utf8 path"))
+        );
+        assert_eq!(
+            prod.trust.verify_key.as_deref(),
+            Some("sk-ssh-ed25519@openssh.com AAAAGnTest user@host")
+        );
+        assert_eq!(
+            prod.trust.allowed_signers,
+            Some(root.join("env_allowed_signers"))
+        );
+        assert_eq!(
+            prod.trust.container_verify_key.as_deref(),
+            Some(root.join("keys/container.pub").to_str().expect("utf8 path"))
+        );
+        assert_eq!(
+            prod.interpolation_vars.get("file_tok").map(String::as_str),
+            Some("top-secret-value")
+        );
+        assert_eq!(
+            prod.interpolation_vars.get("env_tok").map(String::as_str),
+            Some("from-dotenv")
+        );
+        assert_eq!(
+            prod.interpolation_var_sources.get("file_tok"),
+            Some(&ValueSource::Secret)
+        );
+
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            env::remove_var(super::resolve::ALLOWED_SIGNERS_ENV);
+        }
+        let defaults_ctx = resolve(&ResolveRequest {
+            cwd: root.to_path_buf(),
+            settings_file: Some(settings_path),
+            ..ResolveRequest::default()
+        })
+        .expect("resolve defaults trust");
+        assert_eq!(defaults_ctx.trust.signing_key.as_deref(), Some("auto"));
+        assert_eq!(
+            defaults_ctx.trust.allowed_signers,
+            Some(root.join("trust/default_signers"))
+        );
+    }
+
+    // 2. Missing settings env_file fails clearly.
+    let bad_env_settings = root.join("bad-env-settings.toml");
+    fs::write(
+        &bad_env_settings,
+        "[defaults]\nenv_files = [\"missing.env\"]\n",
+    )
+    .expect("write");
+    let err = resolve(&ResolveRequest {
+        cwd: root.to_path_buf(),
+        settings_file: Some(bad_env_settings),
+        ..ResolveRequest::default()
+    })
+    .expect_err("missing settings env_file must fail");
+    assert!(err.to_string().contains("settings env file does not exist"));
+
+    // 3. Missing secret file and unset secret env var fail with actionable context.
+    let missing_file_compose = root.join("missing-secret-file.yaml");
+    fs::write(
+        &missing_file_compose,
+        "secrets:\n  api:\n    file: nope.secret\nservices:\n  app:\n    image: alpine\n",
+    )
+    .expect("write");
+    let err = resolve(&ResolveRequest {
+        cwd: root.to_path_buf(),
+        compose_file_override: Some(missing_file_compose),
+        ..ResolveRequest::default()
+    })
+    .expect_err("missing secret file must fail");
+    assert!(err.to_string().contains("secret 'api' file"));
+
+    let missing_env_compose = root.join("missing-secret-env.yaml");
+    fs::write(
+        &missing_env_compose,
+        "secrets:\n  api:\n    env: DEFINITELY_UNSET_SECRET_VAR_XYZ\nservices:\n  app:\n    image: alpine\n",
+    )
+    .expect("write");
+    let err = resolve(&ResolveRequest {
+        cwd: root.to_path_buf(),
+        compose_file_override: Some(missing_env_compose),
+        ..ResolveRequest::default()
+    })
+    .expect_err("unset secret env must fail");
+    assert!(err.to_string().contains("is not set"));
+
+    // 4. `parse_env_file` errors cleanly on missing file and malformed dotenv line.
+    assert!(
+        parse_env_file(&root.join("no-such.env"))
+            .expect_err("missing env file")
+            .to_string()
+            .contains("failed to read env file")
+    );
+    let malformed = root.join("bad.env");
+    fs::write(&malformed, "NOT_A_VALID_LINE\n").expect("write bad env");
+    assert!(
+        parse_env_file(&malformed)
+            .expect_err("malformed dotenv")
+            .to_string()
+            .contains("failed to parse")
+    );
+}
