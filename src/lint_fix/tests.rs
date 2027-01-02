@@ -1247,3 +1247,193 @@ services:
     verify_migrated_sbatch_equivalence(&compose, overlay, "slurm:\n  time: \"00:20:00\"\n", &ctx)
         .expect("partial overlay skips equivalence check");
 }
+
+#[test]
+fn collect_migration_files_follows_extends_dedups_cycles_and_errors_on_missing() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let (base, svc_ext, step_ext, top) = (
+        tmp.path().join("base.yaml"),
+        tmp.path().join("svc.yaml"),
+        tmp.path().join("step.yaml"),
+        tmp.path().join("compose.yaml"),
+    );
+    fs::write(
+        &base,
+        "extends: compose.yaml\nservices:\n  b:\n    image: alpine\n",
+    )
+    .expect("write base");
+    fs::write(&svc_ext, "services:\n  s:\n    image: alpine\n").expect("write svc");
+    fs::write(&step_ext, "steps:\n  st:\n    image: alpine\n").expect("write step");
+    fs::write(
+        &top,
+        "extends: base.yaml\nservices:\n  a:\n    extends: svc.yaml\n  b:\n    extends: { file: step.yaml, service: st }\n  c:\n    extends: nonexistent.yaml\n",
+    )
+    .expect("write top");
+    let collected = collect_migration_files(std::slice::from_ref(&top)).expect("collect");
+    assert_eq!(collected.len(), 4);
+    assert!(collected.ends_with(&[top]));
+    let err = collect_migration_files(&[tmp.path().join("missing.yaml")]).unwrap_err();
+    assert!(err.to_string().contains("failed to read compose file"));
+}
+
+#[test]
+fn migrate_writes_equivalence_ast_notes_and_surgical_edge_cases() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let (cache, vars, profiles) = (tmp.path().join("cache"), BTreeMap::new(), BTreeMap::new());
+    let ctx = MigrationEquivalenceContext {
+        cache_dir: &cache,
+        interpolation_vars: &vars,
+        resource_profiles: &profiles,
+    };
+
+    // Missing changed file on disk triggers re-read error.
+    let vanished = PlannedMigrationWrite {
+        path: tmp.path().join("vanished.yaml"),
+        original: "version: \"1\"\n".to_string(),
+        outcome: MigrationOutcome {
+            text: "version: \"2\"\n".to_string(),
+            changed: true,
+            lost_comments_or_anchors: false,
+            notes: Vec::new(),
+        },
+    };
+    let reread_err = apply_migration_writes(&[vanished]).unwrap_err();
+    assert!(reread_err.to_string().contains("failed to re-read"));
+
+    // Equivalence gate skips non-mapping YAML, extends files, and specs with unset vars;
+    // rejects invalid migrated v2 YAML.
+    let p = tmp.path().join("c.yaml");
+    for (pre, post) in [
+        ("- seq\n", "- seq\n"),
+        (
+            "services:\n  a:\n    extends: base.yaml\n    image: alpine\n",
+            "bad",
+        ),
+        (
+            "services:\n  a:\n    image: ${REQUIRED_UNSET_VAR:?missing}\n",
+            "bad",
+        ),
+    ] {
+        verify_migrated_sbatch_equivalence(&p, pre, post, &ctx).expect("skip check");
+    }
+    let invalid_err = verify_migrated_sbatch_equivalence(
+        &p,
+        "services:\n  a:\n    image: alpine:3.20\n",
+        "services:\n  a:\n    bogus_field: 1\n",
+        &ctx,
+    )
+    .unwrap_err();
+    assert!(
+        invalid_err
+            .to_string()
+            .contains("failed validation/rendering")
+    );
+
+    // AST fallback notes cover anchor-only (0 comments) and 0/h/m/s duration formatting.
+    let anchor_only = "version: \"1\"\nx-slurm:\n  after_job: \"1\"\n  teardown_grace_seconds: 3600\n  metrics:\n    interval_seconds: 120\n  watchdog:\n    grace_period_seconds: 45\nservices:\n  base: &a\n    image: alpine\n    readiness:\n      type: sleep\n      seconds: 0\n  null_svc: null\n";
+    let res = migrate_v1_yaml_text_detailed(anchor_only).expect("anchor only");
+    assert!(res.lost_comments_or_anchors);
+    assert!(res.notes.iter().any(|n| n.contains("1 anchor outside")));
+    assert!(res.text.contains("1h") && res.text.contains("2m") && res.text.contains("45s"));
+
+    // Surgical migration handles blank/comment lines in notify.email & x-runtime,
+    // quoted mapping keys, block scalars, and falls back when x-runtime has sibling keys.
+    let surgical_src = "version: '1'\nx-slurm:\n  notify:\n    email:\n      # keep\n\n      to: ops@example.edu\nservices:\n  app:\n    image: alpine\n    script: |\n      version: \"1\"\n      x-slurm:\n    x-runtime:\n      # prep\n\n      prepare:\n        commands: [echo ok]\n    \"readiness\":\n      type: sleep\n      seconds: 5\n    x-slurm:\n      mpi:\n        type: pmix\n        launcher: 'srun'\n";
+    let surgical = try_surgical_v1_migration(surgical_src).expect("surgical");
+    assert!(!surgical.contains("x-runtime:") && surgical.contains("duration: 5"));
+    assert!(surgical.contains("version: \"1\""));
+    for fallback in [
+        "services:\n  a:\n    x-runtime:\n      prepare: {}\n      extra: 1\n",
+        "services:\n  a:\n    x-runtime:\n      other: 1\n",
+    ] {
+        assert!(try_surgical_v1_migration(fallback).is_none());
+    }
+}
+
+#[test]
+fn depends_on_helpers_cover_indexing_fixability_slice_and_error_paths() {
+    use super::depends_on::{
+        SourceFixability, index_services, locate_depends_on_indexed, rewrite_depends_on_slice,
+        source_fixability,
+    };
+
+    assert!(index_services(&["name: demo\n"]).is_empty());
+    assert!(index_services(&["services:\n"]).is_empty());
+    let lines: Vec<&str> =
+        "services:\n  # c\n  \"api\":\n    image: a\n  'db':\n    depends_on:\n      - api\nslurm:\n  nodes: 1\n"
+            .split_inclusive('\n')
+            .collect();
+    let idx = index_services(&lines);
+    assert!(idx.contains_key("api") && idx.contains_key("db"));
+    assert!(locate_depends_on_indexed(&lines, &idx, "missing").is_err());
+    assert!(locate_depends_on_indexed(&lines, &idx, "api").is_err());
+    assert!(locate_depends_on_indexed(&lines, &idx, "db").is_ok());
+
+    assert!(rewrite_depends_on_slice("", 4, "db", "service_started").is_err());
+    let over_block = rewrite_depends_on_slice(
+        "    depends_on: !override\n      - \"db\"\n",
+        4,
+        "db",
+        "service_healthy",
+    )
+    .expect("override block")
+    .expect("changed");
+    assert!(over_block.contains("condition: service_healthy"));
+    let over_inline = rewrite_depends_on_slice(
+        "    depends_on: !override [db]\n",
+        4,
+        "db",
+        "service_healthy",
+    )
+    .expect("override inline")
+    .expect("changed");
+    assert!(over_inline.contains("depends_on: !override\n"));
+
+    for (yaml, dep, is_local) in [
+        ("- a\n", "b", false),
+        ("services:\n  a:\n    depends_on: !reset\n", "b", false),
+        (
+            "services:\n  a:\n    depends_on: !override [db]\n",
+            "db",
+            true,
+        ),
+        (
+            "services:\n  a:\n    depends_on: !override [db]\n",
+            "other",
+            false,
+        ),
+    ] {
+        let doc: serde_norway::Value = serde_norway::from_str(yaml).expect("parse yaml");
+        let res = source_fixability(&doc, "a", dep).expect("fixability");
+        assert_eq!(matches!(res, SourceFixability::Local), is_local);
+    }
+
+    for bad in [
+        "",
+        "name: x\n",
+        "services:\n  app:\n    depends_on:\n",
+        "services:\n  app:\n    depends_on:\n      other:\n        condition: service_started\n",
+    ] {
+        assert!(rewrite_depends_on_condition(bad, "app", "db", "service_started").is_err());
+    }
+    for explicit in [
+        "services:\n  app:\n    depends_on: {db: {condition: service_healthy}}\n",
+        "services:\n  app:\n    depends_on:\n      db: {condition: service_healthy}\n",
+    ] {
+        assert!(
+            rewrite_depends_on_condition(explicit, "app", "db", "service_healthy")
+                .expect("explicit check")
+                .is_none()
+        );
+    }
+    let eof_out = rewrite_depends_on_condition(
+        "services:\n  app:\n    depends_on:\n      db:",
+        "app",
+        "db",
+        "service_started",
+    )
+    .expect("eof rewrite")
+    .expect("changed")
+    .new_text;
+    assert!(eof_out.contains("db:\n        condition: service_started\n"));
+}

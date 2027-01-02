@@ -364,3 +364,548 @@ fn extract_service_names_best_effort_handles_services_steps_reset_and_unresolved
             .is_empty()
     );
 }
+
+#[test]
+fn extends_resolution_rejects_cycles_invalid_shapes_and_missing_external_targets() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // 1. Root extends cycle detection.
+    let a = dir.path().join("a.yaml");
+    let b = dir.path().join("b.yaml");
+    fs::write(
+        &a,
+        "extends: b.yaml\nservices:\n  app:\n    image: alpine\n",
+    )
+    .expect("write a");
+    fs::write(
+        &b,
+        "extends: a.yaml\nservices:\n  app:\n    image: alpine\n",
+    )
+    .expect("write b");
+    let err = load_resolved_authoring_value(&a).expect_err("root cycle must fail");
+    assert!(
+        format!("{err:#}").contains("extends cycle detected"),
+        "{err:#}"
+    );
+
+    // 2. Non-string root extends.
+    let non_str_root = dir.path().join("non-str-root.yaml");
+    fs::write(&non_str_root, "extends: 42\n").expect("write non-str");
+    let err = load_resolved_authoring_value(&non_str_root).expect_err("non-string root extends");
+    assert!(
+        err.to_string()
+            .contains("root extends must be a file path string"),
+        "{err:#}"
+    );
+
+    // 3. Root extends with absolute path works cleanly.
+    let abs_base = dir.path().join("abs-base.yaml");
+    let abs_child = dir.path().join("abs-child.yaml");
+    fs::write(&abs_base, "services:\n  app:\n    image: base:1\n").expect("write abs base");
+    fs::write(
+        &abs_child,
+        format!(
+            "extends: {}\nservices:\n  app:\n    working_dir: /work\n",
+            abs_base.display()
+        ),
+    )
+    .expect("write abs child");
+    assert_eq!(resolved_image(&abs_child, "app"), "base:1");
+
+    // 4. Same-file service extends cycle.
+    let svc_cycle = dir.path().join("svc-cycle.yaml");
+    fs::write(
+        &svc_cycle,
+        "services:\n  one:\n    extends: two\n  two:\n    extends: one\n",
+    )
+    .expect("write svc cycle");
+    let err = load_resolved_authoring_value(&svc_cycle).expect_err("service cycle");
+    assert!(
+        err.to_string().contains("service extends cycle detected"),
+        "{err:#}"
+    );
+
+    // 5. Invalid service extends shapes.
+    let no_services_file = dir.path().join("no-services.yaml");
+    fs::write(&no_services_file, "name: empty\n").expect("write no services");
+    let other_services_file = dir.path().join("other-services.yaml");
+    fs::write(
+        &other_services_file,
+        "services:\n  different:\n    image: alpine\n",
+    )
+    .expect("write other services");
+
+    for (label, body, expected) in [
+        (
+            "non-string non-mapping",
+            "services:\n  app:\n    extends: 99\n",
+            "must be a string or mapping",
+        ),
+        (
+            "non-string mapping key",
+            "services:\n  app:\n    extends:\n      1: foo\n",
+            "non-string key",
+        ),
+        (
+            "non-string extends.file",
+            "services:\n  app:\n    extends:\n      file: 123\n      service: app\n",
+            "extends.file must be a string",
+        ),
+        (
+            "non-string extends.service",
+            "services:\n  app:\n    extends:\n      service: 123\n",
+            "extends.service must be a string",
+        ),
+        (
+            "unsupported key in extends",
+            "services:\n  app:\n    extends:\n      service: app\n      bogus: true\n",
+            "uses unsupported key 'bogus'",
+        ),
+        (
+            "missing extends.service",
+            "services:\n  app:\n    extends:\n      file: other-services.yaml\n",
+            "must include a service",
+        ),
+        (
+            "external file lacks services",
+            "services:\n  app:\n    extends:\n      file: no-services.yaml\n      service: app\n",
+            "does not define services",
+        ),
+        (
+            "external file missing service",
+            "services:\n  app:\n    extends:\n      file: other-services.yaml\n      service: missing\n",
+            "was not found",
+        ),
+    ] {
+        let path = dir
+            .path()
+            .join(format!("{}.yaml", label.replace([' ', '/'], "_")));
+        fs::write(&path, body).expect("write invalid extends");
+        let err = load_resolved_authoring_value(&path).expect_err(label);
+        assert!(
+            format!("{err:#}").contains(expected),
+            "{label}: expected {expected:?}, got {err:#}"
+        );
+    }
+
+    // 6. Diamond same-file extends reuses permanently resolved base cleanly.
+    let diamond = dir.path().join("diamond.yaml");
+    fs::write(
+        &diamond,
+        "services:\n  base:\n    image: shared:1\n  left:\n    extends: base\n  right:\n    extends: base\n  scalar_svc: null\n",
+    )
+    .expect("write diamond");
+    assert_eq!(resolved_image(&diamond, "left"), "shared:1");
+    assert_eq!(resolved_image(&diamond, "right"), "shared:1");
+}
+
+#[test]
+fn overlay_merge_handles_placement_volumes_lists_root_reset_and_tag_errors() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // 1. Placement selector replacement, volume target override, dedup-append vs replace lists,
+    //    depends_on mixed list/mapping merge, and phase trigger variant replacement.
+    let base = dir.path().join("base.yaml");
+    let overlay = dir.path().join("overlay.yaml");
+    fs::write(
+        &base,
+        r#"
+environment:
+  - A=1
+slurm:
+  setup: ["echo one", "echo two"]
+  submit_args: ["--exclusive"]
+  complete_on: [app]
+  phases:
+    - name: boot
+      enter:
+        type: log
+        service: app
+        pattern: "^ready$"
+services:
+  db:
+    image: redis:7
+  app:
+    image: python:3.12
+    entrypoint: ["/bin/sh", "-c"]
+    volumes:
+      - ./data:/data:ro
+      - ./logs:/logs
+    depends_on:
+      - db
+    slurm:
+      placement:
+        node_range: 0-1
+        start_index: 0
+        exclude: node01
+      failure_policy:
+        mode: restart
+        max_restarts: 5
+        backoff: 10s
+"#,
+    )
+    .expect("write base");
+
+    fs::write(
+        &overlay,
+        r#"
+environment:
+  B: "2"
+slurm:
+  setup: ["echo two", "echo three"]
+  submit_args: ["--exclusive", "--nice=10"]
+  complete_on: [db]
+  phases:
+    - name: boot
+      enter:
+        type: marker
+        service: app
+services:
+  app:
+    entrypoint: ["/usr/bin/env", "python3"]
+    volumes:
+      - ./fast-data:/data:rw
+      - ./extra:/extra
+    depends_on:
+      db:
+        condition: service_started
+    slurm:
+      placement:
+        share_with: db
+      failure_policy:
+        mode: fail_job
+"#,
+    )
+    .expect("write overlay");
+
+    let (spec, _) =
+        load_raw_specs_with_provenance(&[base.clone(), overlay]).expect("merge complex overlay");
+    assert_eq!(spec.slurm.setup, vec!["echo one", "echo two", "echo three"]);
+    assert_eq!(spec.slurm.submit_args, vec!["--exclusive", "--nice=10"]);
+    assert_eq!(spec.slurm.complete_on_services(), &["db".to_string()]);
+    let app = spec.services.get("app").expect("app");
+    assert_eq!(
+        app.volumes,
+        vec![
+            "./fast-data:/data:rw".to_string(),
+            "./logs:/logs".to_string(),
+            "./extra:/extra".to_string(),
+        ]
+    );
+    let placement = app.slurm.placement.as_ref().expect("placement");
+    assert_eq!(placement.share_with.as_deref(), Some("db"));
+    assert_eq!(placement.node_range, None);
+    assert_eq!(placement.start_index, None);
+    assert_eq!(placement.exclude, None);
+
+    // 2. Root-level !reset clears base mapping cleanly; !override inside sequence and unsupported root tag.
+    let root_reset = dir.path().join("root-reset.yaml");
+    fs::write(&root_reset, "!reset\n").expect("write root reset");
+    let merged_reset = load_merged_authoring_value(
+        &[base.clone(), root_reset],
+        None,
+        &mut LoadSession::default(),
+    )
+    .expect("root reset");
+    assert!(
+        merged_reset
+            .as_mapping()
+            .is_some_and(serde_norway::Mapping::is_empty)
+    );
+
+    let bad_root_tag = dir.path().join("bad-root-tag.yaml");
+    fs::write(&bad_root_tag, "!unknown\nservices: {}\n").expect("write bad tag");
+    let err = load_merged_authoring_value(&[bad_root_tag], None, &mut LoadSession::default())
+        .expect_err("unknown root tag must fail");
+    assert!(
+        err.to_string()
+            .contains("unsupported YAML tag '!unknown' at '<root>'"),
+        "{err:#}"
+    );
+
+    // 3. Non-string entry in environment list fails with clear diagnostic.
+    let non_str_env = dir.path().join("non-str-env.yaml");
+    fs::write(&non_str_env, "environment:\n  - 123\n").expect("write non-str env");
+    let err = load_merged_authoring_value(&[base, non_str_env], None, &mut LoadSession::default())
+        .expect_err("numeric env list entry must fail");
+    assert!(
+        err.to_string()
+            .contains("list entries must be KEY=VALUE strings"),
+        "{err:#}"
+    );
+}
+
+#[test]
+fn diagnostics_format_unknown_fields_aliases_variants_types_missing_and_yaml_tabs() {
+    use super::diagnostics::{format_serde_spec_error, format_yaml_syntax_error};
+    use miette::Diagnostic;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let spec_path = dir.path().join("compose.yaml");
+    let yaml_src = concat!(
+        "runtime:\n",
+        "  backend: docker\n",
+        "slurm:\n",
+        "  memory: 16G\n",
+        "  \"nodes\": \"two\"\n",
+        "  phases:\n",
+        "    - name: train\n",
+        "      expect: 10s # comment\n",
+        "services:\n",
+        "  app:\n",
+        "    image: alpine:3.20\n",
+        "    volumes:\n",
+        "      - ./a:/a\n",
+        "      - ./b:/b\n",
+    );
+    fs::write(&spec_path, yaml_src).expect("write spec");
+    let mut session = LoadSession::default();
+
+    // 1. Unknown field with alias suggestions (`memory` -> `mem`, plus every alias group)
+    //    and unique prefix match + >10 candidate schema hint.
+    let alias_cases = [
+        ("memory", "mem"),
+        ("walltime", "time"),
+        ("cpus", "cpus_per_task"),
+        ("gpu", "gpus"),
+        ("queue", "partition"),
+        ("tasks", "ntasks"),
+        ("tasks_per_node", "ntasks_per_node"),
+        ("name", "job_name"),
+        ("workdir", "working_dir"),
+        ("env_vars", "environment"),
+        ("cmd", "command"),
+        ("timeout_seconds", "timeout"),
+        ("interval_seconds", "interval"),
+    ];
+    for (given, expected_target) in alias_cases {
+        let msg = format!("unknown field `{given}`, expected `{expected_target}` or `other`");
+        let err = format_serde_spec_error(&spec_path, "slurm", &msg, None, &mut session);
+        let help = err.help().map(|h| h.to_string()).unwrap_or_default();
+        assert!(
+            help.contains(&format!("Did you mean \"{expected_target}\"?")),
+            "alias {given} -> {expected_target}: got help={help:?}"
+        );
+    }
+
+    // Unique prefix suggestion and >10 candidates fallback help.
+    let many_candidates = (0..12)
+        .map(|i| format!("`key_{i}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let prefix_err = format_serde_spec_error(
+        &spec_path,
+        "slurm",
+        &format!("unknown field `part`, expected `partition`, {many_candidates}"),
+        None,
+        &mut session,
+    );
+    let prefix_help = prefix_err.help().map(|h| h.to_string()).unwrap_or_default();
+    assert!(
+        prefix_help.contains("Did you mean \"partition\"?"),
+        "{prefix_help}"
+    );
+    assert!(prefix_help.contains("hpc-compose schema"), "{prefix_help}");
+
+    // 2. Unknown variant: special `runtime.backend: docker`, typo suggestion, and unrelated variant.
+    let docker_err = format_serde_spec_error(
+        &spec_path,
+        "runtime.backend",
+        "unknown variant `docker`, expected one of `pyxis`, `apptainer`, `singularity`, `host`",
+        None,
+        &mut session,
+    );
+    assert!(
+        docker_err
+            .help()
+            .map(|h| h.to_string())
+            .unwrap_or_default()
+            .contains("Docker daemon does not run on shared HPC clusters")
+    );
+    let typo_variant = format_serde_spec_error(
+        &spec_path,
+        "runtime.backend",
+        "unknown variant `pyxs`, expected one of `pyxis`, `apptainer`, `host`",
+        None,
+        &mut session,
+    );
+    assert!(
+        typo_variant
+            .help()
+            .map(|h| h.to_string())
+            .unwrap_or_default()
+            .contains("Did you mean \"pyxis\"?")
+    );
+    let unrelated_variant = format_serde_spec_error(
+        &spec_path,
+        ".",
+        "unknown variant `zzzzz`, expected one of `pyxis`, `host`",
+        None,
+        &mut session,
+    );
+    assert!(
+        unrelated_variant
+            .help()
+            .map(|h| h.to_string())
+            .unwrap_or_default()
+            .contains("Expected one of:")
+    );
+
+    // 3. Translated serde type/value errors across unsigned, signed, bool, string, sequence, map
+    //    and every `friendly_serde_got` + `integer_example_for_field` branch.
+    let type_cases = [
+        (
+            "slurm.nodes",
+            "invalid type: string \"two\", expected u32",
+            "nodes: 2",
+        ),
+        (
+            "slurm.gpus",
+            "invalid value: integer `-1`, expected u32",
+            "non-negative whole number, e.g. gpus: 2",
+        ),
+        (
+            "slurm.ntasks",
+            "invalid type: floating point `1.5`, expected i32",
+            "decimal number 1.5",
+        ),
+        (
+            "slurm.cpus_per_task",
+            "invalid type: boolean `true`, expected u32",
+            "boolean true",
+        ),
+        (
+            "services.app.readiness.port",
+            "invalid type: unit value, expected u16",
+            "null/empty value",
+        ),
+        (
+            "services.app.readiness.status_code",
+            "invalid type: string \"ok\", expected u16",
+            "status_code: 200",
+        ),
+        (
+            "services.app.assert.exit_code",
+            "invalid type: string \"0\", expected i32",
+            "exit_code: 0",
+        ),
+        (
+            "services.app.slurm.failure_policy.max_restarts",
+            "invalid type: string \"3\", expected u32",
+            "max_restarts: 3",
+        ),
+        (
+            "services.app.slurm.placement.node_percent",
+            "invalid type: string \"50\", expected u8",
+            "node_percent: 50",
+        ),
+        (
+            "slurm.parallelism.tensor",
+            "invalid type: string \"2\", expected u32",
+            "tensor: 2",
+        ),
+        (
+            "slurm.requeue",
+            "invalid type: string \"yes\", expected a boolean",
+            "expected true or false",
+        ),
+        (
+            "slurm.partition",
+            "invalid type: integer `7`, expected a string",
+            "integer 7",
+        ),
+        (
+            "services.app.volumes[1]",
+            "invalid type: string \"x\", expected a sequence",
+            "expected a YAML list",
+        ),
+        (
+            "slurm.phases[0].expect",
+            "invalid type: string \"x\", expected a map",
+            "expected a mapping",
+        ),
+    ];
+    for (field, inner, needle) in type_cases {
+        let err = format_serde_spec_error(&spec_path, field, inner, None, &mut session);
+        assert!(
+            err.to_string().contains(needle),
+            "field={field}: expected {needle:?} in {err}"
+        );
+    }
+
+    // 4. Missing required field and generic fallback at root and nested paths.
+    let missing_root = format_serde_spec_error(
+        &spec_path,
+        ".",
+        "missing field `services`",
+        None,
+        &mut session,
+    );
+    assert!(
+        missing_root
+            .help()
+            .map(|h| h.to_string())
+            .unwrap_or_default()
+            .contains("Add the required `services:` field.")
+    );
+    let missing_nested = format_serde_spec_error(
+        &spec_path,
+        "services.app",
+        "missing field `image`",
+        None,
+        &mut session,
+    );
+    assert!(
+        missing_nested
+            .help()
+            .map(|h| h.to_string())
+            .unwrap_or_default()
+            .contains("under `services.app`")
+    );
+    let generic_root =
+        format_serde_spec_error(&spec_path, ".", "custom failure", None, &mut session);
+    assert!(
+        generic_root
+            .help()
+            .map(|h| h.to_string())
+            .unwrap_or_default()
+            .contains("hpc-compose schema")
+    );
+    let generic_nested = format_serde_spec_error(
+        &spec_path,
+        "slurm.phases[0].name",
+        "custom failure",
+        None,
+        &mut session,
+    );
+    assert!(
+        generic_nested
+            .help()
+            .map(|h| h.to_string())
+            .unwrap_or_default()
+            .contains("Check the value at `slurm.phases[0].name`")
+    );
+
+    // 5. YAML syntax errors: tab indentation and general syntax error with span.
+    let tab_yaml = "services:\n\tapp:\n    image: alpine\n";
+    let tab_err = serde_norway::from_str::<Value>(tab_yaml).expect_err("tab yaml");
+    let formatted_tab = format_yaml_syntax_error(&spec_path, tab_yaml, &tab_err);
+    assert!(
+        formatted_tab
+            .help()
+            .map(|h| h.to_string())
+            .unwrap_or_default()
+            .contains("forbids tab characters")
+    );
+
+    let broken_yaml = "services:\n  app: [unclosed\n";
+    let broken_err = serde_norway::from_str::<Value>(broken_yaml).expect_err("broken yaml");
+    let formatted_broken = format_yaml_syntax_error(&spec_path, broken_yaml, &broken_err);
+    assert!(
+        formatted_broken
+            .help()
+            .map(|h| h.to_string())
+            .unwrap_or_default()
+            .contains("Fix the YAML syntax error")
+    );
+}
