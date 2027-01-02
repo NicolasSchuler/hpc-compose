@@ -726,6 +726,12 @@
             "null"
           ]
         },
+        "enroot_temp_dir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "env": {
           "additionalProperties": {
             "type": "string"

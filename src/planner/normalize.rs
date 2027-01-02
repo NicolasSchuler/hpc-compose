@@ -29,27 +29,110 @@ pub fn apply_resource_profile_defaults(
         )
     })?;
 
-    apply_string_default(&mut slurm.partition, &profile.partition);
-    apply_string_default(&mut slurm.account, &profile.account);
-    apply_string_default(&mut slurm.qos, &profile.qos);
-    apply_string_default(&mut slurm.time, &profile.time);
-    apply_copy_default(&mut slurm.nodes, profile.nodes);
-    apply_copy_default(&mut slurm.ntasks, profile.ntasks);
-    apply_copy_default(&mut slurm.ntasks_per_node, profile.ntasks_per_node);
-    apply_copy_default(&mut slurm.cpus_per_task, profile.cpus_per_task);
-    apply_string_default(&mut slurm.mem, &profile.mem);
-    apply_string_default(&mut slurm.gres, &profile.gres);
-    apply_copy_default(&mut slurm.gpus, profile.gpus);
-    apply_copy_default(&mut slurm.gpus_per_node, profile.gpus_per_node);
-    apply_copy_default(&mut slurm.gpus_per_task, profile.gpus_per_task);
-    apply_copy_default(&mut slurm.cpus_per_gpu, profile.cpus_per_gpu);
-    apply_string_default(&mut slurm.mem_per_gpu, &profile.mem_per_gpu);
-    apply_string_default(&mut slurm.gpu_bind, &profile.gpu_bind);
-    apply_string_default(&mut slurm.cpu_bind, &profile.cpu_bind);
-    apply_string_default(&mut slurm.mem_bind, &profile.mem_bind);
-    apply_string_default(&mut slurm.distribution, &profile.distribution);
-    apply_string_default(&mut slurm.hint, &profile.hint);
-    apply_string_default(&mut slurm.constraint, &profile.constraint);
+    // Exhaustive destructuring of both `ResourceProfile` and `SlurmConfig`
+    // (zero `..` wildcards) ensures any newly added field fails compilation
+    // here until it is explicitly mapped or acknowledged as non-profile.
+    let ResourceProfile {
+        partition: default_partition,
+        account: default_account,
+        qos: default_qos,
+        time: default_time,
+        nodes: default_nodes,
+        ntasks: default_ntasks,
+        ntasks_per_node: default_ntasks_per_node,
+        cpus_per_task: default_cpus_per_task,
+        mem: default_mem,
+        gres: default_gres,
+        gpus: default_gpus,
+        gpus_per_node: default_gpus_per_node,
+        gpus_per_task: default_gpus_per_task,
+        cpus_per_gpu: default_cpus_per_gpu,
+        mem_per_gpu: default_mem_per_gpu,
+        gpu_bind: default_gpu_bind,
+        cpu_bind: default_cpu_bind,
+        mem_bind: default_mem_bind,
+        distribution: default_distribution,
+        hint: default_hint,
+        constraint: default_constraint,
+    } = profile;
+    let SlurmConfig {
+        software_env: _,
+        resources: _,
+        job_name: _,
+        partition,
+        account,
+        qos,
+        reservation: _,
+        licenses: _,
+        time,
+        nodes,
+        ntasks,
+        ntasks_per_node,
+        cpus_per_task,
+        mem,
+        gres,
+        gpus,
+        gpus_per_node,
+        gpus_per_task,
+        cpus_per_gpu,
+        mem_per_gpu,
+        gpu_bind,
+        cpu_bind,
+        mem_bind,
+        distribution,
+        hint,
+        constraint,
+        output: _,
+        error: _,
+        chdir: _,
+        array: _,
+        dependency: _,
+        requeue: _,
+        signal: _,
+        env: _,
+        cache_dir: _,
+        enroot_temp_dir: _,
+        runtime_root: _,
+        cleanup: _,
+        scratch: _,
+        stage_in: _,
+        stage_out: _,
+        burst_buffer: _,
+        metrics: _,
+        watchdog: _,
+        artifacts: _,
+        resume: _,
+        notify: _,
+        setup: _,
+        submit_args: _,
+        parallelism: _,
+        complete_on: _,
+        teardown_grace: _,
+        phases: _,
+        extract: _,
+    } = slurm;
+
+    apply_string_default(partition, default_partition);
+    apply_string_default(account, default_account);
+    apply_string_default(qos, default_qos);
+    apply_string_default(time, default_time);
+    apply_copy_default(nodes, *default_nodes);
+    apply_copy_default(ntasks, *default_ntasks);
+    apply_copy_default(ntasks_per_node, *default_ntasks_per_node);
+    apply_copy_default(cpus_per_task, *default_cpus_per_task);
+    apply_string_default(mem, default_mem);
+    apply_string_default(gres, default_gres);
+    apply_copy_default(gpus, *default_gpus);
+    apply_copy_default(gpus_per_node, *default_gpus_per_node);
+    apply_copy_default(gpus_per_task, *default_gpus_per_task);
+    apply_copy_default(cpus_per_gpu, *default_cpus_per_gpu);
+    apply_string_default(mem_per_gpu, default_mem_per_gpu);
+    apply_string_default(gpu_bind, default_gpu_bind);
+    apply_string_default(cpu_bind, default_cpu_bind);
+    apply_string_default(mem_bind, default_mem_bind);
+    apply_string_default(distribution, default_distribution);
+    apply_string_default(hint, default_hint);
+    apply_string_default(constraint, default_constraint);
     Ok(())
 }
 

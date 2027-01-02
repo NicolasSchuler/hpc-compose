@@ -1719,29 +1719,33 @@ pub(crate) fn config(
         service.environment =
             crate::redaction::redact_env_map(&service.environment, &secret_values, show_values);
     }
+    let rendered = format_config_output(&config, &secret_values, show_values, output_format)?;
+    print!("{rendered}");
+    Ok(())
+}
+
+fn format_config_output(
+    config: &hpc_compose::spec::EffectiveComposeConfig,
+    secret_values: &std::collections::BTreeSet<String>,
+    show_values: bool,
+    output_format: OutputFormat,
+) -> Result<String> {
     match output_format {
         OutputFormat::Text => {
             let redacted_config =
-                crate::redaction::redacted_yaml_value(&config, &secret_values, show_values)
+                crate::redaction::redacted_yaml_value(config, secret_values, show_values)
                     .context("failed to serialize config output")?;
-            print!(
-                "{}",
-                serde_norway::to_string(&redacted_config)
-                    .context("failed to serialize config output")?
-            );
+            serde_norway::to_string(&redacted_config).context("failed to serialize config output")
         }
         OutputFormat::Json => {
             let redacted_config =
-                crate::redaction::redacted_json_value(&config, &secret_values, show_values)
+                crate::redaction::redacted_json_value(config, secret_values, show_values)
                     .context("failed to serialize config output")?;
-            println!(
-                "{}",
-                crate::output::to_pretty_json(&redacted_config)
-                    .context("failed to serialize config output")?
-            );
+            let json = crate::output::to_pretty_json(&redacted_config)
+                .context("failed to serialize config output")?;
+            Ok(format!("{json}\n"))
         }
     }
-    Ok(())
 }
 
 fn is_missing_variable_error(err: &anyhow::Error) -> bool {
@@ -3471,5 +3475,74 @@ services:
                 .all(|h| !h.message.contains("service 'mirror' pulls from Docker Hub")),
             "unexpected Docker Hub hint for mirror domain: {hints:?}"
         );
+    }
+
+    #[test]
+    fn config_command_preserves_enroot_temp_dir_in_yaml_and_json_output() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let compose = tmpdir.path().join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                r#"
+name: enroot-temp-demo
+services:
+  app:
+    image: alpine:3.20
+    command: [echo, hi]
+slurm:
+  cache_dir: {}
+  enroot_temp_dir: /tmp/${{USER}}-enroot-scratch
+"#,
+                tmpdir.path().join("cache").display()
+            ),
+        )
+        .expect("write compose");
+
+        let mut resolved_context = context_for(&compose, tmpdir.path());
+        resolved_context
+            .interpolation_vars
+            .insert("USER".into(), "alice".into());
+        resolved_context
+            .interpolation_var_sources
+            .insert("USER".into(), ValueSource::ProcessEnv);
+
+        let (input, plan) = load::LoadRequest::from_context(&resolved_context)
+            .resolve()
+            .expect("resolve spec");
+        let effective =
+            load::effective_config_from_spec_and_plan(input.spec, &plan).expect("effective config");
+        let secret_values = resolved_context.secret_values();
+
+        let json_rendered =
+            format_config_output(&effective, &secret_values, false, OutputFormat::Json)
+                .expect("render config json");
+        let json_payload: serde_json::Value =
+            serde_json::from_str(&json_rendered).expect("valid config json");
+        assert_eq!(
+            json_payload["slurm"]["enroot_temp_dir"],
+            serde_json::json!("/tmp/alice-enroot-scratch")
+        );
+
+        let yaml_rendered =
+            format_config_output(&effective, &secret_values, false, OutputFormat::Text)
+                .expect("render config yaml");
+        let yaml_payload: serde_norway::Value =
+            serde_norway::from_str(&yaml_rendered).expect("valid config yaml");
+        assert_eq!(
+            yaml_payload["slurm"]["enroot_temp_dir"].as_str(),
+            Some("/tmp/alice-enroot-scratch")
+        );
+
+        // Also execute the full command handler for both output formats.
+        config(
+            resolved_context.clone(),
+            Some(OutputFormat::Json),
+            false,
+            false,
+        )
+        .expect("config json command");
+        config(resolved_context, Some(OutputFormat::Text), false, false)
+            .expect("config text command");
     }
 }

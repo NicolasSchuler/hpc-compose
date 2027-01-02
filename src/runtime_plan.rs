@@ -166,7 +166,27 @@ fn derive_runtime_service_with_mounts(
     local_image_fingerprint: Option<&str>,
     mount_fingerprints: Option<&[String]>,
 ) -> RuntimeService {
-    let mut prepare = service.prepare.clone();
+    // Exhaustive destructuring (zero `..` wildcards) ensures every new
+    // `PlannedService` field fails compilation here until forwarded into
+    // `RuntimeService` or explicitly ignored.
+    let PlannedService {
+        name,
+        image,
+        execution,
+        wrap,
+        environment,
+        volumes,
+        working_dir,
+        read_only,
+        depends_on,
+        readiness,
+        assertions,
+        failure_policy,
+        placement,
+        slurm,
+        prepare,
+    } = service;
+    let mut prepare = prepare.clone();
     if let Some(ref mut prep) = prepare
         && !prep.mounts.is_empty()
         && mount_fingerprints.is_some()
@@ -174,27 +194,27 @@ fn derive_runtime_service_with_mounts(
         prep.force_rebuild = false;
     }
     RuntimeService {
-        name: service.name.clone(),
+        name: name.clone(),
         runtime_image: runtime_image_path(
             plan,
             service,
             local_image_fingerprint,
             mount_fingerprints,
         ),
-        execution: service.execution.clone(),
-        wrap: service.wrap.clone(),
-        environment: service.environment.clone(),
-        volumes: service.volumes.clone(),
-        working_dir: service.working_dir.clone(),
-        read_only: service.read_only,
-        depends_on: service.depends_on.clone(),
-        readiness: service.readiness.clone(),
-        assertions: service.assertions.clone(),
-        failure_policy: service.failure_policy.clone(),
-        placement: service.placement.clone(),
-        slurm: service.slurm.clone(),
+        execution: execution.clone(),
+        wrap: wrap.clone(),
+        environment: environment.clone(),
+        volumes: volumes.clone(),
+        working_dir: working_dir.clone(),
+        read_only: *read_only,
+        depends_on: depends_on.clone(),
+        readiness: readiness.clone(),
+        assertions: assertions.clone(),
+        failure_policy: failure_policy.clone(),
+        placement: placement.clone(),
+        slurm: slurm.clone(),
         prepare,
-        source: service.image.clone(),
+        source: image.clone(),
     }
 }
 

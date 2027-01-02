@@ -299,14 +299,45 @@ fn references_field(body: &str, prefix: &str, field: &str) -> bool {
     false
 }
 
+/// Extracts the brace-delimited pattern body of `let <struct_name> { ... } =`
+/// inside `body`, ensuring exhaustive destructuring with zero `..` wildcards.
+fn destructuring_pattern<'a>(body: &'a str, struct_name: &str) -> &'a str {
+    let marker = format!("let {struct_name} {{");
+    let start = body
+        .find(&marker)
+        .unwrap_or_else(|| panic!("expected exhaustive destructuring `{marker} ... }}`"))
+        + marker.len();
+    let rest = &body[start..];
+    let end = rest
+        .find('}')
+        .unwrap_or_else(|| panic!("unterminated destructuring for {struct_name}"));
+    let pattern = &rest[..end];
+    assert!(
+        !pattern.contains(".."),
+        "destructuring of {struct_name} must be exhaustive (no `..` wildcard), found: {pattern}"
+    );
+    pattern
+}
+
+/// Returns true when `pattern` ignores `field` via `field: _`.
+fn destructuring_ignores_field(pattern: &str, field: &str) -> bool {
+    pattern.split(',').any(|entry| {
+        let trimmed = entry.trim();
+        let Some((name, binding)) = trimmed.split_once(':') else {
+            return false;
+        };
+        name.trim() == field && binding.trim() == "_"
+    })
+}
+
 #[test]
 fn effective_config_maps_every_slurm_field_with_no_silent_drop() {
-    // Drift guard. `effective_config` hand-copies SlurmConfig / ServiceSlurmConfig
-    // into the Effective* mirror structs field by field. A new x-slurm field added
-    // to the struct but forgotten in the mapping silently drops from `config` and
-    // resume-diff output with no compiler help. This pins that every field is read
-    // in the mapping, so adding one forces a conscious decision: map it, or list it
-    // as intentionally excluded here.
+    // Drift guard. `effective_config` destructures `SlurmConfig` and
+    // `ServiceSlurmConfig` exhaustively (zero `..` wildcards), so the compiler
+    // forces every newly added field to appear in the destructuring pattern.
+    // This guard additionally pins that no non-exempt field is silently bound
+    // to `_` instead of mapped into `EffectiveSlurmConfig` /
+    // `EffectiveServiceSlurmConfig`.
     let effective_source = fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/src/spec/effective.rs"
@@ -326,24 +357,29 @@ fn effective_config_maps_every_slurm_field_with_no_silent_drop() {
         let rest = &after_impl[start..];
         // The method body closes at the first 4-space-indented `}` (impl method).
         let end = rest.find("\n    }\n").map_or(rest.len(), |i| i + 6);
-        // Collapse whitespace so multi-line method chains like
-        // `self\n    .slurm\n    .after_job` match `self.slurm.after_job`.
-        rest[..end].split_whitespace().collect::<String>()
+        rest[..end].to_string()
     };
+
+    let slurm_pattern = destructuring_pattern(&body, "SlurmConfig");
+    let service_pattern = destructuring_pattern(&body, "ServiceSlurmConfig");
 
     // Excluded from the materialized snapshot on purpose:
     //  - software_env: #[serde(skip)] internal field, surfaced at the spec level.
     //  - cache_dir:    replaced by the resolved `cache_dir` parameter.
-    //  - enroot_temp_dir: prepare-time scratch knob, not part of the run config.
-    let slurm_exempt = ["software_env", "cache_dir", "enroot_temp_dir"];
+    let slurm_exempt = ["software_env", "cache_dir"];
     for field in struct_field_names(&slurm_source, "pub struct SlurmConfig {") {
         if slurm_exempt.contains(&field.as_str()) {
             continue;
         }
         assert!(
-            references_field(&body, "self.slurm.", &field),
-            "effective_config drops slurm.{field}: map it into EffectiveSlurmConfig, \
+            !destructuring_ignores_field(slurm_pattern, &field),
+            "effective_config ignores slurm.{field}: map it into EffectiveSlurmConfig, \
              or add it to slurm_exempt if it is intentionally excluded from `config`"
+        );
+        assert!(
+            references_field(&body, &format!("{field}:"), "")
+                || references_field(&body, "", &field),
+            "effective_config drops slurm.{field}"
         );
     }
 
@@ -355,11 +391,64 @@ fn effective_config_maps_every_slurm_field_with_no_silent_drop() {
             continue;
         }
         assert!(
-            references_field(&body, "service.slurm.", &field),
-            "effective_config drops per-service slurm.{field}: map it into \
+            !destructuring_ignores_field(service_pattern, &field),
+            "effective_config ignores per-service slurm.{field}: map it into \
              EffectiveServiceSlurmConfig, or add it to service_exempt if intentional"
         );
     }
+}
+
+#[test]
+fn effective_config_preserves_and_omits_enroot_temp_dir() {
+    let vars = BTreeMap::from([("USER".to_string(), "alice".to_string())]);
+    let spec_with_temp = ComposeSpec::load_with_interpolation_vars_from_str(
+        Path::new("compose.yaml"),
+        r#"
+services:
+  app:
+    image: alpine:3.20
+    command: [echo, hi]
+slurm:
+  enroot_temp_dir: /tmp/${USER}-enroot
+"#,
+        &vars,
+    )
+    .expect("load spec with enroot_temp_dir");
+    let effective = spec_with_temp
+        .effective_config(Path::new("/shared/cache"), &BTreeMap::new())
+        .expect("effective config");
+    assert_eq!(
+        effective.slurm.enroot_temp_dir.as_deref(),
+        Some("/tmp/alice-enroot")
+    );
+    let json = serde_json::to_value(&effective).expect("serialize effective json");
+    assert_eq!(
+        json["slurm"]["enroot_temp_dir"],
+        serde_json::json!("/tmp/alice-enroot")
+    );
+    let round_tripped: EffectiveComposeConfig =
+        serde_norway::from_str(&serde_norway::to_string(&effective).expect("yaml"))
+            .expect("deserialize yaml");
+    assert_eq!(
+        round_tripped.slurm.enroot_temp_dir.as_deref(),
+        Some("/tmp/alice-enroot")
+    );
+
+    let spec_without_temp = ComposeSpec::load_with_interpolation_vars_from_str(
+        Path::new("compose.yaml"),
+        "services:\n  app:\n    image: alpine:3.20\n    command: [echo, hi]\n",
+        &vars,
+    )
+    .expect("load spec without enroot_temp_dir");
+    let effective_unset = spec_without_temp
+        .effective_config(Path::new("/shared/cache"), &BTreeMap::new())
+        .expect("effective config unset");
+    assert_eq!(effective_unset.slurm.enroot_temp_dir, None);
+    let json_unset = serde_json::to_value(&effective_unset).expect("serialize unset json");
+    assert!(
+        json_unset["slurm"].get("enroot_temp_dir").is_none(),
+        "unset enroot_temp_dir must be omitted from serialized config: {json_unset}"
+    );
 }
 
 fn prop_config() -> ProptestConfig {
