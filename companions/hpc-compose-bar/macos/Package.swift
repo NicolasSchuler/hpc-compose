@@ -16,6 +16,11 @@ let package = Package(
             name: "HpcComposeBarCore",
             path: "Sources/HpcComposeBarCore"
         ),
+        .target(
+            name: "HpcComposeBarCoreChecks",
+            dependencies: ["HpcComposeBarCore"],
+            path: "Sources/HpcComposeBarCoreChecks"
+        ),
         .executableTarget(
             name: "HpcComposeBarApp",
             dependencies: ["HpcComposeBarCore"],
@@ -23,8 +28,13 @@ let package = Package(
         ),
         .executableTarget(
             name: "HpcComposeBarSelfTest",
-            dependencies: ["HpcComposeBarCore"],
+            dependencies: ["HpcComposeBarCore", "HpcComposeBarCoreChecks"],
             path: "Sources/HpcComposeBarSelfTest"
+        ),
+        .testTarget(
+            name: "HpcComposeBarTests",
+            dependencies: ["HpcComposeBarCore", "HpcComposeBarCoreChecks"],
+            path: "Tests/HpcComposeBarTests"
         ),
     ]
 )

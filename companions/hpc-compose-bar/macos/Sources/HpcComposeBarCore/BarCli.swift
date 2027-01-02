@@ -2,16 +2,22 @@ import Darwin
 import Foundation
 
 /// Outcome of one `hpc-compose-bar` (or helper) process run.
-struct CliResult: Sendable {
-    let status: Int32
-    let stdout: String
-    let stderr: String
+public struct CliResult: Equatable, Sendable {
+    public let status: Int32
+    public let stdout: String
+    public let stderr: String
 
-    var succeeded: Bool { status == 0 }
+    public init(status: Int32, stdout: String, stderr: String) {
+        self.status = status
+        self.stdout = stdout
+        self.stderr = stderr
+    }
+
+    public var succeeded: Bool { status == 0 }
 
     /// Last non-empty stderr line, capped, for an inline diagnostic. The CLI
     /// never prints secrets (it only ever handles argv and job metadata).
-    var diagnostic: String? {
+    public var diagnostic: String? {
         guard !succeeded else { return nil }
         let line = stderr
             .split(whereSeparator: \.isNewline)
@@ -22,7 +28,7 @@ struct CliResult: Sendable {
     }
 
     /// `0.5.3` from the output of `--version` (`hpc-compose 0.5.3`).
-    var versionText: String? {
+    public var versionText: String? {
         guard succeeded else { return nil }
         return stdout.split(whereSeparator: \.isWhitespace).dropFirst().first.map(String.init)
     }
@@ -31,16 +37,18 @@ struct CliResult: Sendable {
 /// Locates and runs the `hpc-compose-bar` CLI. Apps started from Finder or
 /// launchd get a minimal `PATH`, so the usual install locations are appended
 /// both for finding the CLI and for the `hpc-compose`/`ssh` calls it makes.
-enum BarCli {
+public enum BarCli {
     /// Cap retained stdout/stderr per invocation so runaway output cannot OOM,
     /// while continuing to drain the pipe to EOF to avoid deadlocking the child.
-    static let maxOutputBytes = 2 * 1024 * 1024
-    static let killGraceSeconds: TimeInterval = 2
-    static let postKillPipeGraceSeconds: TimeInterval = 0.5
+    public static let maxOutputBytes = 2 * 1024 * 1024
+    public static let killGraceSeconds: TimeInterval = 2
+    public static let postKillPipeGraceSeconds: TimeInterval = 0.5
 
-    static func environment() -> [String: String] {
-        var env = ProcessInfo.processInfo.environment
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
+    public static func environment(
+        base: [String: String] = ProcessInfo.processInfo.environment,
+        home: String = FileManager.default.homeDirectoryForCurrentUser.path
+    ) -> [String: String] {
+        var env = base
         var path = (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
             .split(separator: ":")
             .map(String.init)
@@ -53,7 +61,7 @@ enum BarCli {
 
     /// `HPC_COMPOSE_BAR_BIN` (path or name), a CLI bundled next to the app
     /// executable, then the augmented `PATH`.
-    static func executable() -> URL? {
+    public static func executable() -> URL? {
         let fm = FileManager.default
         if let explicit = ProcessInfo.processInfo.environment["HPC_COMPOSE_BAR_BIN"], !explicit.isEmpty {
             return resolve(explicit)
@@ -65,25 +73,40 @@ enum BarCli {
         {
             return sibling
         }
-        return search("hpc-compose-bar")
+        return search("hpc-compose-bar", path: environment()["PATH"] ?? "") {
+            fm.isExecutableFile(atPath: $0)
+        }
     }
 
     /// A tool given as a path, or as a name to find on the augmented `PATH`.
-    static func resolve(_ tool: String) -> URL? {
-        tool.contains("/") ? URL(fileURLWithPath: tool) : search(tool)
+    public static func resolve(
+        _ tool: String,
+        path: String? = nil,
+        isExecutable: ((String) -> Bool)? = nil
+    ) -> URL? {
+        if tool.contains("/") {
+            return URL(fileURLWithPath: tool)
+        }
+        let searchPath = path ?? (environment()["PATH"] ?? "")
+        let check = isExecutable ?? { FileManager.default.isExecutableFile(atPath: $0) }
+        return search(tool, path: searchPath, isExecutable: check)
     }
 
-    private static func search(_ name: String) -> URL? {
-        for dir in (environment()["PATH"] ?? "").split(separator: ":") {
+    private static func search(
+        _ name: String,
+        path: String,
+        isExecutable: (String) -> Bool
+    ) -> URL? {
+        for dir in path.split(separator: ":") {
             let candidate = URL(fileURLWithPath: String(dir)).appendingPathComponent(name)
-            if FileManager.default.isExecutableFile(atPath: candidate.path) {
+            if isExecutable(candidate.path) {
                 return candidate
             }
         }
         return nil
     }
 
-    static func run(_ args: [String], timeoutSeconds: TimeInterval = 45) async -> CliResult {
+    public static func run(_ args: [String], timeoutSeconds: TimeInterval = 45) async -> CliResult {
         guard let exe = executable() else {
             return CliResult(
                 status: 127,
@@ -94,13 +117,20 @@ enum BarCli {
         return await runProcess(exe, args, environment: environment(), timeoutSeconds: timeoutSeconds)
     }
 
-    static func runProcess(
+    public static func runProcess(
         _ exe: URL,
         _ args: [String],
         environment: [String: String]? = nil,
-        timeoutSeconds: TimeInterval = 45
+        timeoutSeconds: TimeInterval = 45,
+        maxOutputBytes: Int = BarCli.maxOutputBytes,
+        killGraceSeconds: TimeInterval = BarCli.killGraceSeconds,
+        postKillPipeGraceSeconds: TimeInterval = BarCli.postKillPipeGraceSeconds
     ) async -> CliResult {
-        let controller = ProcessController()
+        let controller = ProcessController(
+            maxOutputBytes: maxOutputBytes,
+            killGraceSeconds: killGraceSeconds,
+            postKillPipeGraceSeconds: postKillPipeGraceSeconds
+        )
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (cont: CheckedContinuation<CliResult, Never>) in
                 controller.start(
@@ -118,16 +148,16 @@ enum BarCli {
 }
 
 /// Thread-safe byte buffer capped at `limit` bytes.
-private final class BoundedPipeBuffer: @unchecked Sendable {
+public final class BoundedPipeBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var data = Data()
     private let limit: Int
 
-    init(limit: Int) {
-        self.limit = limit
+    public init(limit: Int) {
+        self.limit = max(0, limit)
     }
 
-    func append(_ chunk: Data) {
+    public func append(_ chunk: Data) {
         guard !chunk.isEmpty else { return }
         lock.lock()
         defer { lock.unlock() }
@@ -140,7 +170,7 @@ private final class BoundedPipeBuffer: @unchecked Sendable {
         }
     }
 
-    func snapshot() -> Data {
+    public func snapshot() -> Data {
         lock.lock()
         defer { lock.unlock() }
         return data
@@ -153,13 +183,20 @@ private struct PipeReader: @unchecked Sendable {
 
     func drain(into buffer: BoundedPipeBuffer) {
         defer { try? handle.close() }
+        let fd = handle.fileDescriptor
+        var chunk = [UInt8](repeating: 0, count: 65_536)
         while true {
-            do {
-                guard let chunk = try handle.read(upToCount: 65_536), !chunk.isEmpty else {
-                    break
-                }
-                buffer.append(chunk)
-            } catch {
+            let count = chunk.withUnsafeMutableBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return -1 }
+                return Darwin.read(fd, base, raw.count)
+            }
+            if count > 0 {
+                buffer.append(Data(chunk[0..<count]))
+            } else if count == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
                 break
             }
         }
@@ -176,8 +213,10 @@ private final class ProcessController: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private let outBuffer = BoundedPipeBuffer(limit: BarCli.maxOutputBytes)
-    private let errBuffer = BoundedPipeBuffer(limit: BarCli.maxOutputBytes)
+    private let outBuffer: BoundedPipeBuffer
+    private let errBuffer: BoundedPipeBuffer
+    private let killGraceSeconds: TimeInterval
+    private let postKillPipeGraceSeconds: TimeInterval
     private var proc: Process?
     private var continuation: CheckedContinuation<CliResult, Never>?
     private var timeoutItem: DispatchWorkItem?
@@ -190,6 +229,17 @@ private final class ProcessController: @unchecked Sendable {
     private var terminating = false
     private var resumed = false
     private var cancelledBeforeStart = false
+
+    init(
+        maxOutputBytes: Int,
+        killGraceSeconds: TimeInterval,
+        postKillPipeGraceSeconds: TimeInterval
+    ) {
+        self.outBuffer = BoundedPipeBuffer(limit: maxOutputBytes)
+        self.errBuffer = BoundedPipeBuffer(limit: maxOutputBytes)
+        self.killGraceSeconds = killGraceSeconds
+        self.postKillPipeGraceSeconds = postKillPipeGraceSeconds
+    }
 
     func start(
         exe: URL,
@@ -326,7 +376,7 @@ private final class ProcessController: @unchecked Sendable {
             }
             forceFinishItem = forceItem
             DispatchQueue.global(qos: .utility).asyncAfter(
-                deadline: .now() + BarCli.postKillPipeGraceSeconds,
+                deadline: .now() + postKillPipeGraceSeconds,
                 execute: forceItem
             )
         }
@@ -346,7 +396,7 @@ private final class ProcessController: @unchecked Sendable {
             }
             killEscalationItem = killItem
             DispatchQueue.global(qos: .utility).asyncAfter(
-                deadline: .now() + BarCli.killGraceSeconds,
+                deadline: .now() + killGraceSeconds,
                 execute: killItem
             )
         }
@@ -370,7 +420,7 @@ private final class ProcessController: @unchecked Sendable {
                 }
                 forceFinishItem = forceItem
                 DispatchQueue.global(qos: .utility).asyncAfter(
-                    deadline: .now() + BarCli.postKillPipeGraceSeconds,
+                    deadline: .now() + postKillPipeGraceSeconds,
                     execute: forceItem
                 )
             }
