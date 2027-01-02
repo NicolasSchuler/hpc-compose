@@ -1869,6 +1869,113 @@ fn cli_submodules_form_strict_acyclic_dag() {
 }
 
 #[test]
+fn output_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("output");
+    assert!(
+        facade_super_refs.is_empty(),
+        "output submodules must import directly from sibling submodules rather than through the mod.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "output submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    for leaf in [
+        "common",
+        "diagnostics",
+        "doctor",
+        "json",
+        "layout",
+        "logs",
+        "remote",
+        "spec",
+        "workspace",
+    ] {
+        let deps = &graph[leaf];
+        assert!(
+            deps.is_empty(),
+            "layer-0 output leaf `{leaf}` must have zero sibling dependencies, found {deps:?}"
+        );
+    }
+
+    for layer1 in ["hints", "table"] {
+        let deps = &graph[layer1];
+        assert!(
+            deps.iter().all(|dep| dep == "layout"),
+            "layer-1 output helper `{layer1}` may depend only on `layout`, found {deps:?}"
+        );
+    }
+
+    let runtime_deps = &graph["runtime"];
+    assert!(
+        runtime_deps.iter().all(|dep| dep == "json"),
+        "`output::runtime` may depend only on `json`, found {runtime_deps:?}"
+    );
+
+    for (source, deps) in &graph {
+        assert!(
+            !deps.contains("contract"),
+            "output submodule `{source}` must not depend on top-level schema contract `contract`"
+        );
+    }
+}
+
+#[test]
+fn report_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("report");
+    assert!(
+        facade_super_refs.is_empty(),
+        "report submodules must import directly from sibling submodules rather than through the mod.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "report submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    let series_deps = &graph["series"];
+    assert!(
+        series_deps.is_empty(),
+        "layer-0 report leaf `series` must have zero sibling dependencies, found {series_deps:?}"
+    );
+
+    for layer1 in ["comparison", "receipt"] {
+        let deps = &graph[layer1];
+        assert!(
+            deps.iter().all(|dep| dep == "series"),
+            "layer-1 report module `{layer1}` may depend only on `series`, found {deps:?}"
+        );
+    }
+
+    for layer2 in ["badge", "svg"] {
+        let deps = &graph[layer2];
+        assert!(
+            deps.iter()
+                .all(|dep| matches!(dep.as_str(), "series" | "comparison")),
+            "layer-2 report module `{layer2}` may depend only on `series` and `comparison`, found {deps:?}"
+        );
+    }
+
+    for (source, deps) in &graph {
+        for top in ["badge", "html", "receipt"] {
+            assert!(
+                !deps.contains(top),
+                "report submodule `{source}` must not depend on top-level renderer `{top}`"
+            );
+        }
+    }
+}
+
+#[test]
 fn scanner_excludes_suffix_test_files_and_cfg_test_items() {
     let report_dir = repo_src_dir().join("report");
     let report_submodules = discover_submodules(&report_dir);
