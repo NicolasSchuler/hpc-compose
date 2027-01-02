@@ -62,7 +62,11 @@ impl Default for PrepareOptions {
 }
 
 impl PrepareOptions {
-    pub(super) fn effective_verbose(&self) -> bool {
+    /// Whether prepare subprocesses should stream output verbatim instead of
+    /// summarizing progress, honoring explicit [`Self::verbose`] over
+    /// [`PREPARE_VERBOSE_ENV`].
+    #[must_use]
+    pub(crate) fn effective_verbose(&self) -> bool {
         self.verbose.unwrap_or_else(prepare_verbose_enabled)
     }
 

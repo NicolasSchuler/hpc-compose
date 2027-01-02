@@ -1448,6 +1448,7 @@ mod tests {
             skip_prepare: true,
             force_rebuild: false,
             no_preflight: true,
+            verbose: false,
         };
         let cases = [
             (
@@ -1860,6 +1861,7 @@ mod tests {
                 skip_prepare: true,
                 force_rebuild: true,
                 no_preflight: true,
+                verbose: false,
             },
             OutputFormat::Json,
             true,
@@ -1889,6 +1891,7 @@ mod tests {
             skip_prepare: true,
             force_rebuild: false,
             no_preflight: true,
+            verbose: false,
         };
         assert!(
             smoke_test(

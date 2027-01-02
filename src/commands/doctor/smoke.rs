@@ -642,13 +642,11 @@ fn prepare_smoke_images(
     smoke_plan: &RuntimePlan,
     show_progress: bool,
 ) -> Result<()> {
-    let progress = PrepareProgress::new(smoke_plan, show_progress);
+    let prepare_opts = load::prepare_options(context, false, false, false);
+    let progress =
+        PrepareProgress::new(smoke_plan, show_progress, prepare_opts.effective_verbose());
     progress.run("Preparing probe image", || {
-        prepare_runtime_plan_with_reporter(
-            smoke_plan,
-            &load::prepare_options(context, false, false),
-            &progress,
-        )
+        prepare_runtime_plan_with_reporter(smoke_plan, &prepare_opts, &progress)
     })?;
     Ok(())
 }

@@ -1439,14 +1439,14 @@ pub(crate) fn prepare(
     // Ctrl-C stops the running import/build, releases its build lock, and
     // removes staging files before exiting 130.
     let _interrupt_guard = crate::interrupt::InterruptGuard::install();
-    let prepare_progress =
-        PrepareProgress::new(&runtime_plan, !quiet && output_format == OutputFormat::Text);
+    let prepare_opts = load::prepare_options(&context, keep_failed_prep, force, false);
+    let prepare_progress = PrepareProgress::new(
+        &runtime_plan,
+        !quiet && output_format == OutputFormat::Text,
+        prepare_opts.effective_verbose(),
+    );
     let summary = prepare_progress.run("Preparing runtime artifacts", || {
-        prepare_runtime_plan_with_reporter(
-            &runtime_plan,
-            &load::prepare_options(&context, keep_failed_prep, force),
-            &prepare_progress,
-        )
+        prepare_runtime_plan_with_reporter(&runtime_plan, &prepare_opts, &prepare_progress)
     })?;
     match output_format {
         OutputFormat::Text if !quiet => {

@@ -53,16 +53,11 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                 return usage_error("up --queue-warn-after requires --watch-queue");
             }
             // `--prepare-verbose` is sugar for HPC_COMPOSE_PREPARE_VERBOSE; honor a
-            // locally-set env too so either form works. Enable it for a local
-            // prepare here, and forward it over --remote below (the env does not
-            // cross SSH).
+            // locally-set env too so either form works, threading it explicitly
+            // into `PrepareFlags` and forwarding it over `--remote` (the local env
+            // does not cross SSH).
             let prepare_verbose =
                 prepare_verbose || hpc_compose::prepare::prepare_verbose_enabled();
-            if prepare_verbose {
-                // SAFETY: CLI dispatch is single-threaded and runs before prepare
-                // spawns its output-streaming threads, so no concurrent env access.
-                unsafe { std::env::set_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV, "1") };
-            }
             let metrics_overrides = runtime::MetricsOverrides {
                 disable: no_metrics,
                 interval_seconds: metrics_interval,
@@ -116,6 +111,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                             skip_prepare: launch.skip_prepare,
                             force_rebuild: launch.force_rebuild,
                             no_preflight: launch.no_preflight,
+                            verbose: prepare_verbose,
                         },
                         runtime::UpOptions {
                             local: false,
@@ -186,6 +182,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                     skip_prepare: launch.skip_prepare,
                     force_rebuild: launch.force_rebuild,
                     no_preflight: launch.no_preflight,
+                    verbose: prepare_verbose,
                 },
                 runtime::UpOptions {
                     local,
@@ -263,6 +260,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                     skip_prepare: launch.skip_prepare,
                     force_rebuild: launch.force_rebuild,
                     no_preflight: launch.no_preflight,
+                    verbose: false,
                 },
                 format,
                 options.quiet,
@@ -297,6 +295,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                     skip_prepare: launch.skip_prepare,
                     force_rebuild: launch.force_rebuild,
                     no_preflight: launch.no_preflight,
+                    verbose: false,
                 },
                 options.quiet,
                 tui,
@@ -333,6 +332,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                     skip_prepare: launch.skip_prepare,
                     force_rebuild: launch.force_rebuild,
                     no_preflight: launch.no_preflight,
+                    verbose: false,
                 },
                 options.quiet,
             )
@@ -412,6 +412,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                         skip_prepare: launch.skip_prepare,
                         force_rebuild: launch.force_rebuild,
                         no_preflight: launch.no_preflight,
+                        verbose: false,
                     },
                     local,
                     watch,
@@ -447,6 +448,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                         skip_prepare: launch.skip_prepare,
                         force_rebuild: launch.force_rebuild,
                         no_preflight: launch.no_preflight,
+                        verbose: false,
                     },
                     watch,
                     options.quiet,
@@ -551,6 +553,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                     skip_prepare: launch.skip_prepare,
                     force_rebuild: launch.force_rebuild,
                     no_preflight: launch.no_preflight,
+                    verbose: false,
                 },
                 local,
                 options.quiet,
@@ -601,5 +604,116 @@ pub(super) fn ensure_run_image_mode_uses_separator(options: &GlobalCommandOption
             "run --image mode requires the command after -- and cannot include a service name",
         ),
         None => usage_error("run --image mode requires the command after --"),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::env;
+    use std::ffi::OsString;
+    use std::fs;
+
+    use super::*;
+    use hpc_compose::cli::Commands;
+
+    #[test]
+    fn up_prepare_verbose_streams_prepare_without_mutating_process_env() {
+        struct EnvRestore(Option<OsString>);
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                // SAFETY: caller holds `crate::test_support::env_lock()`.
+                unsafe {
+                    match &self.0 {
+                        Some(val) => env::set_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV, val),
+                        None => env::remove_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV),
+                    }
+                }
+            }
+        }
+
+        let _env_guard = crate::test_support::env_lock().lock().expect("env lock");
+        let _restore = EnvRestore(env::var_os(hpc_compose::prepare::PREPARE_VERBOSE_ENV));
+        // SAFETY: serialized via `env_lock()`.
+        unsafe { env::remove_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV) };
+
+        let tmpdir = tempfile::tempdir().expect("tempdir");
+        let cache_dir = tmpdir.path().join("cache");
+        let compose = tmpdir.path().join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                "name: demo\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: alpine:3.20\n    command: echo ok\n",
+                cache_dir.display()
+            ),
+        )
+        .expect("write compose");
+
+        let child_env_log = tmpdir.path().join("child-env.txt");
+        let fake_enroot = tmpdir.path().join("fake-enroot");
+        crate::platform::write_test_script(
+            &fake_enroot,
+            &format!(
+                "#!/bin/sh\nprintf '%s' \"${{HPC_COMPOSE_PREPARE_VERBOSE:-}}\" > '{}'\nif [ \"$1\" = \"import\" ]; then\n  exit 1\nfi\nexit 0\n",
+                child_env_log.display()
+            ),
+        );
+
+        let invoke = |extra_args: &[&str]| {
+            let mut argv = vec![
+                OsString::from("hpc-compose"),
+                OsString::from("-f"),
+                compose.as_os_str().to_os_string(),
+                OsString::from("--quiet"),
+                OsString::from("up"),
+                OsString::from("--no-preflight"),
+                OsString::from("--detach"),
+                OsString::from("--yes"),
+                OsString::from("--enroot-bin"),
+                fake_enroot.as_os_str().to_os_string(),
+            ];
+            argv.extend(extra_args.iter().map(OsString::from));
+            let cli = crate::cli::parse_cli_from(&argv);
+            let Commands::Submission(cmd) = cli.command else {
+                panic!("expected submission command");
+            };
+            run(
+                cmd,
+                &GlobalCommandOptions {
+                    files: cli.file,
+                    file_from_env: cli.file_from_env,
+                    quiet: cli.quiet,
+                    verbose: cli.verbose,
+                    debug: cli.debug,
+                    offline: cli.offline,
+                    profile: cli.profile,
+                    settings_file: cli.settings_file,
+                    invocation: cli.invocation,
+                    assume_explicit_values: false,
+                },
+            )
+        };
+
+        let verbose_err =
+            invoke(&["--prepare-verbose"]).expect_err("fake enroot import fails in verbose mode");
+        assert!(
+            format!("{verbose_err:#}").contains("see the streamed output above"),
+            "expected verbose streaming failure message, got: {verbose_err:#}"
+        );
+        assert_eq!(
+            env::var_os(hpc_compose::prepare::PREPARE_VERBOSE_ENV),
+            None,
+            "up --prepare-verbose must not mutate HPC_COMPOSE_PREPARE_VERBOSE in the process environment"
+        );
+        assert_eq!(
+            fs::read_to_string(&child_env_log).expect("read child env marker"),
+            "",
+            "fake enroot subprocess must not inherit a mutated HPC_COMPOSE_PREPARE_VERBOSE"
+        );
+
+        let quiet_err = invoke(&[]).expect_err("fake enroot import fails in non-verbose mode");
+        assert!(
+            !format!("{quiet_err:#}").contains("see the streamed output above"),
+            "non-verbose prepare must capture output instead of streaming: {quiet_err:#}"
+        );
     }
 }

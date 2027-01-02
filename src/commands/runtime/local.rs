@@ -716,6 +716,7 @@ where
         skip_prepare,
         force_rebuild,
         no_preflight,
+        verbose,
     } = flags;
     let file = context.compose_file.value.clone();
     let overlay_files = context.effective_compose_files()[1..].to_vec();
@@ -784,14 +785,14 @@ where
 
     let mut prepare_summary = None;
     if !skip_prepare {
-        let prepare_progress =
-            PrepareProgress::new(&runtime_plan, !quiet && output_format == OutputFormat::Text);
+        let prepare_opts = load::prepare_options(context, keep_failed_prep, force_rebuild, verbose);
+        let prepare_progress = PrepareProgress::new(
+            &runtime_plan,
+            !quiet && output_format == OutputFormat::Text,
+            prepare_opts.effective_verbose(),
+        );
         let summary = prepare_progress.run("Preparing runtime artifacts", || {
-            prepare_runtime_plan_with_reporter(
-                &runtime_plan,
-                &load::prepare_options(context, keep_failed_prep, force_rebuild),
-                &prepare_progress,
-            )
+            prepare_runtime_plan_with_reporter(&runtime_plan, &prepare_opts, &prepare_progress)
         })?;
         if !quiet && output_format == OutputFormat::Text {
             output::print_prepare_summary(&summary);

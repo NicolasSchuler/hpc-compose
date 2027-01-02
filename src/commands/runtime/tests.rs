@@ -553,6 +553,7 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
             skip_prepare: true,
             force_rebuild: false,
             no_preflight: true,
+            verbose: false,
         },
         LaunchOptions {
             dry_run: true,
@@ -573,6 +574,7 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
             skip_prepare: true,
             force_rebuild: false,
             no_preflight: true,
+            verbose: false,
         },
         LaunchOptions {
             dry_run: true,
@@ -680,6 +682,7 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
             skip_prepare: true,
             force_rebuild: false,
             no_preflight: true,
+            verbose: false,
         },
         LaunchOptions::default(),
         None,
@@ -2419,6 +2422,7 @@ fn duplicate_submission_guard_runs_before_prepare_and_script_write_and_up_releas
             skip_prepare: true,
             force_rebuild: false,
             no_preflight: true,
+            verbose: false,
         },
         UpOptions {
             detach: true,

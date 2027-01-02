@@ -258,6 +258,7 @@ pub(crate) fn prepare_options(
     context: &ResolvedContext,
     keep_failed_prep: bool,
     force_rebuild: bool,
+    verbose: bool,
 ) -> PrepareOptions {
     PrepareOptions {
         enroot_bin: context.binaries.enroot.value.clone(),
@@ -269,6 +270,7 @@ pub(crate) fn prepare_options(
         keep_failed_prep,
         force_rebuild,
         enroot_temp_dir: context.enroot_temp_dir.clone(),
+        verbose: Some(verbose || hpc_compose::prepare::prepare_verbose_enabled()),
         ..PrepareOptions::default()
     }
 }
@@ -1300,5 +1302,57 @@ services:
                 "node-local root {forbidden} must not be suggested: {candidates:?}"
             );
         }
+    }
+
+    #[test]
+    fn prepare_options_resolves_explicit_verbose_without_mutating_env() {
+        struct EnvRestore(Option<std::ffi::OsString>);
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                // SAFETY: caller holds `crate::test_support::env_lock()`.
+                unsafe {
+                    match &self.0 {
+                        Some(val) => env::set_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV, val),
+                        None => env::remove_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV),
+                    }
+                }
+            }
+        }
+
+        let _guard = crate::test_support::env_lock().lock().expect("env lock");
+        let _restore = EnvRestore(env::var_os(hpc_compose::prepare::PREPARE_VERBOSE_ENV));
+        // SAFETY: serialized via `env_lock()`.
+        unsafe { env::remove_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV) };
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let compose = temp.path().join("compose.yaml");
+        fs::write(
+            &compose,
+            "services:\n  app:\n    image: alpine:3.20\n    command: echo ok\n",
+        )
+        .expect("write compose");
+        let context = resolve_with_compose_files(
+            &ResolveRequest {
+                cwd: temp.path().to_path_buf(),
+                ..ResolveRequest::default()
+            },
+            &[compose],
+        )
+        .expect("resolve context");
+
+        let explicit_on = prepare_options(&context, false, false, true);
+        assert_eq!(explicit_on.verbose, Some(true));
+        assert!(explicit_on.effective_verbose());
+        assert_eq!(env::var_os(hpc_compose::prepare::PREPARE_VERBOSE_ENV), None);
+
+        let explicit_off = prepare_options(&context, false, false, false);
+        assert_eq!(explicit_off.verbose, Some(false));
+        assert!(!explicit_off.effective_verbose());
+
+        // SAFETY: serialized via `env_lock()`.
+        unsafe { env::set_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV, "1") };
+        let from_env = prepare_options(&context, false, false, false);
+        assert_eq!(from_env.verbose, Some(true));
+        assert!(from_env.effective_verbose());
     }
 }

@@ -70,6 +70,7 @@ pub(crate) fn alloc(
         skip_prepare,
         force_rebuild,
         no_preflight,
+        verbose,
     } = flags;
     let runtime_plan = load::load_runtime_plan(load::LoadRequest::from_context(&context))?;
     if runtime_plan.slurm.array.is_some() {
@@ -119,13 +120,12 @@ pub(crate) fn alloc(
     }
 
     if !skip_prepare {
-        let prepare_progress = PrepareProgress::new(&runtime_plan, !quiet);
+        let prepare_opts =
+            load::prepare_options(&context, keep_failed_prep, force_rebuild, verbose);
+        let prepare_progress =
+            PrepareProgress::new(&runtime_plan, !quiet, prepare_opts.effective_verbose());
         let summary = prepare_progress.run("Preparing runtime artifacts", || {
-            prepare_runtime_plan_with_reporter(
-                &runtime_plan,
-                &load::prepare_options(&context, keep_failed_prep, force_rebuild),
-                &prepare_progress,
-            )
+            prepare_runtime_plan_with_reporter(&runtime_plan, &prepare_opts, &prepare_progress)
         })?;
         if !quiet {
             output::print_prepare_summary(&summary);
@@ -203,6 +203,7 @@ pub(crate) fn run_service(
         skip_prepare,
         force_rebuild,
         no_preflight,
+        verbose,
     } = flags;
     let file = context.compose_file.value.clone();
     let progress = ProgressReporter::new(!quiet);
@@ -289,13 +290,12 @@ pub(crate) fn run_service(
     }
 
     if !skip_prepare {
-        let prepare_progress = PrepareProgress::new(&runtime_plan, !quiet);
+        let prepare_opts =
+            load::prepare_options(&context, keep_failed_prep, force_rebuild, verbose);
+        let prepare_progress =
+            PrepareProgress::new(&runtime_plan, !quiet, prepare_opts.effective_verbose());
         let summary = prepare_progress.run("Preparing runtime artifacts", || {
-            prepare_runtime_plan_with_reporter(
-                &runtime_plan,
-                &load::prepare_options(&context, keep_failed_prep, force_rebuild),
-                &prepare_progress,
-            )
+            prepare_runtime_plan_with_reporter(&runtime_plan, &prepare_opts, &prepare_progress)
         })?;
         if !quiet {
             output::print_prepare_summary(&summary);
@@ -444,6 +444,7 @@ pub(crate) fn run_ephemeral(
         skip_prepare,
         force_rebuild,
         no_preflight,
+        verbose,
     } = flags;
     if image.trim().is_empty() {
         bail!("run --image requires a non-empty image");
@@ -551,13 +552,12 @@ pub(crate) fn run_ephemeral(
     }
 
     if !skip_prepare {
-        let prepare_progress = PrepareProgress::new(&runtime_plan, !quiet);
+        let prepare_opts =
+            load::prepare_options(&context, keep_failed_prep, force_rebuild, verbose);
+        let prepare_progress =
+            PrepareProgress::new(&runtime_plan, !quiet, prepare_opts.effective_verbose());
         let summary = prepare_progress.run("Preparing runtime artifacts", || {
-            prepare_runtime_plan_with_reporter(
-                &runtime_plan,
-                &load::prepare_options(&context, keep_failed_prep, force_rebuild),
-                &prepare_progress,
-            )
+            prepare_runtime_plan_with_reporter(&runtime_plan, &prepare_opts, &prepare_progress)
         })?;
         if !quiet {
             output::print_prepare_summary(&summary);
@@ -1455,6 +1455,7 @@ pub(crate) fn notebook(
         skip_prepare,
         force_rebuild,
         no_preflight,
+        verbose,
     } = flags;
     // JSON output emits a single document on stdout, so every human-readable
     // print on the submit path is gated on `!json_mode`. `--follow` streams a
@@ -1543,13 +1544,15 @@ pub(crate) fn notebook(
     }
 
     if !dry_run && !skip_prepare {
-        let prepare_progress = PrepareProgress::new(&runtime_plan, !quiet && !json_mode);
+        let prepare_opts =
+            load::prepare_options(&context, keep_failed_prep, force_rebuild, verbose);
+        let prepare_progress = PrepareProgress::new(
+            &runtime_plan,
+            !quiet && !json_mode,
+            prepare_opts.effective_verbose(),
+        );
         let summary = prepare_progress.run("Preparing runtime artifacts", || {
-            prepare_runtime_plan_with_reporter(
-                &runtime_plan,
-                &load::prepare_options(&context, keep_failed_prep, force_rebuild),
-                &prepare_progress,
-            )
+            prepare_runtime_plan_with_reporter(&runtime_plan, &prepare_opts, &prepare_progress)
         })?;
         if !quiet && !json_mode {
             output::print_prepare_summary(&summary);
@@ -2825,6 +2828,7 @@ mod tests {
             skip_prepare: true,
             force_rebuild: false,
             no_preflight: true,
+            verbose: false,
         };
 
         // run_ephemeral input validation errors

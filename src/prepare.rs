@@ -34,10 +34,11 @@ use transaction::{
 
 #[cfg(test)]
 use options::NoopPrepareReporter;
+#[cfg(test)]
+pub(crate) use options::PREPARE_VERBOSE_ENV;
 pub(crate) use options::{
-    ArtifactAction, ArtifactStatus, ENROOT_TEMP_DIR_ENV, PREPARE_VERBOSE_ENV, PrepareOptions,
-    PrepareReporter, PrepareSummary, ServicePrepareResult, prepare_verbose_enabled,
-    resolve_enroot_temp_dir,
+    ArtifactAction, ArtifactStatus, ENROOT_TEMP_DIR_ENV, PrepareOptions, PrepareReporter,
+    PrepareSummary, ServicePrepareResult, prepare_verbose_enabled, resolve_enroot_temp_dir,
 };
 
 /// Imports and prepares any missing runtime artifacts for the given plan.

@@ -91,7 +91,7 @@ pub(crate) use ssh_hint::ssh_opts_string_with_extra;
 #[cfg(test)]
 use tmux::tmux_tail_command;
 
-/// Bundle of the four preparation-related flags shared across the runtime
+/// Bundle of the five preparation-related flags shared across the runtime
 /// launch command family (`up`, `test`, `dev`,
 /// `alloc`, `run`, and the internal `launch`/prepare helpers).
 #[derive(Debug, Clone, Copy, Default)]
@@ -100,6 +100,7 @@ pub(crate) struct PrepareFlags {
     pub skip_prepare: bool,
     pub force_rebuild: bool,
     pub no_preflight: bool,
+    pub verbose: bool,
 }
 
 /// Watch and end-of-run receipt preferences that travel together through
@@ -1272,6 +1273,7 @@ where
         skip_prepare,
         force_rebuild,
         no_preflight,
+        verbose,
     } = flags;
     let file = context.compose_file.value.clone();
     let overlay_files = context.effective_compose_files()[1..].to_vec();
@@ -1361,14 +1363,14 @@ where
 
     let mut prepare_summary = None;
     if !skip_prepare {
-        let prepare_progress =
-            PrepareProgress::new(&runtime_plan, !quiet && output_format == OutputFormat::Text);
+        let prepare_opts = load::prepare_options(context, keep_failed_prep, force_rebuild, verbose);
+        let prepare_progress = PrepareProgress::new(
+            &runtime_plan,
+            !quiet && output_format == OutputFormat::Text,
+            prepare_opts.effective_verbose(),
+        );
         let summary = prepare_progress.run("Preparing runtime artifacts", || {
-            prepare_runtime_plan_with_reporter(
-                &runtime_plan,
-                &load::prepare_options(context, keep_failed_prep, force_rebuild),
-                &prepare_progress,
-            )
+            prepare_runtime_plan_with_reporter(&runtime_plan, &prepare_opts, &prepare_progress)
         })?;
         if !quiet && output_format == OutputFormat::Text {
             output::print_prepare_summary(&summary);
@@ -1475,6 +1477,7 @@ fn launch_with_options_and_lock(
         skip_prepare,
         force_rebuild,
         no_preflight,
+        verbose,
     } = flags;
     let LaunchOptions {
         watch,
@@ -1615,17 +1618,16 @@ fn launch_with_options_and_lock(
 
     let mut prepare_summary = None;
     if !dry_run && !skip_prepare {
+        let prepare_opts =
+            load::prepare_options(&context, keep_failed_prep, force_rebuild, verbose);
         let prepare_progress = PrepareProgress::new_with_step(
             &runtime_plan,
             !quiet && output_format == OutputFormat::Text,
             stepper.step("prepare"),
+            prepare_opts.effective_verbose(),
         );
         let summary = prepare_progress.run("Preparing runtime artifacts", || {
-            prepare_runtime_plan_with_reporter(
-                &runtime_plan,
-                &load::prepare_options(&context, keep_failed_prep, force_rebuild),
-                &prepare_progress,
-            )
+            prepare_runtime_plan_with_reporter(&runtime_plan, &prepare_opts, &prepare_progress)
         })?;
         drop(prepare_progress);
         if !quiet && output_format == OutputFormat::Text {
@@ -3166,6 +3168,7 @@ services:
                     skip_prepare: true,
                     force_rebuild: false,
                     no_preflight: false,
+                    verbose: false,
                 },
                 false,
                 false,
@@ -3205,6 +3208,7 @@ services:
                 skip_prepare: false,
                 force_rebuild: false,
                 no_preflight: false,
+                verbose: false,
             },
             false,
             false,
@@ -3232,6 +3236,7 @@ services:
                 skip_prepare: true,
                 force_rebuild: false,
                 no_preflight: true,
+                verbose: false,
             },
             false,
             false,

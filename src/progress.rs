@@ -913,19 +913,20 @@ pub(crate) struct PrepareProgress {
 }
 
 impl PrepareProgress {
-    pub(crate) fn new(plan: &RuntimePlan, enabled: bool) -> Self {
-        Self::new_with_step(plan, enabled, None)
+    pub(crate) fn new(plan: &RuntimePlan, enabled: bool, verbose: bool) -> Self {
+        Self::new_with_step(plan, enabled, None, verbose)
     }
 
     pub(crate) fn new_with_step(
         plan: &RuntimePlan,
         enabled: bool,
         step: Option<StepIndex>,
+        verbose: bool,
     ) -> Self {
         let mut mode = detect_progress_mode(enabled);
         // In verbose mode the library streams raw tool output straight through, so
         // demote the spinner to plain phase lines to avoid fighting that output.
-        if mode == ProgressMode::Spinner && hpc_compose::prepare::prepare_verbose_enabled() {
+        if mode == ProgressMode::Spinner && verbose {
             mode = ProgressMode::Plain;
         }
         let style = StyleContext::stderr();
@@ -2843,7 +2844,7 @@ mod tests {
         {
             let env = TestProgressEnv::enter(ProgressMode::Spinner, true);
             let step = Some(StepIndex { index: 2, total: 4 });
-            let progress = PrepareProgress::new_with_step(&plan, true, step);
+            let progress = PrepareProgress::new_with_step(&plan, true, step, false);
             assert_eq!(progress.mode, ProgressMode::Spinner);
             assert!(progress.multi.is_some());
             assert!(progress.header.is_some());
@@ -2890,7 +2891,7 @@ mod tests {
         // Spinner mode with failure blames active service and clears live rows on drop.
         {
             let env = TestProgressEnv::enter(ProgressMode::Spinner, true);
-            let progress = PrepareProgress::new(&plan, true);
+            let progress = PrepareProgress::new(&plan, true, false);
             let err = progress
                 .run("Preparing runtime artifacts", || {
                     progress.step_started("api", "importing docker://api");
@@ -2905,12 +2906,12 @@ mod tests {
         // and 0-image plan uses step_style header.
         {
             let _env = TestProgressEnv::enter(ProgressMode::Spinner, true);
-            let zero_progress = PrepareProgress::new(&host_plan, true);
+            let zero_progress = PrepareProgress::new(&host_plan, true, false);
             assert_eq!(zero_progress.mode, ProgressMode::Spinner);
             zero_progress.clear_live_rows();
 
             let many_plan = remote_services_plan(&["s1", "s2", "s3", "s4", "s5", "s6", "s7"]);
-            let many_progress = PrepareProgress::new(&many_plan, true);
+            let many_progress = PrepareProgress::new(&many_plan, true, false);
             assert_eq!(many_progress.mode, ProgressMode::Spinner);
             assert!(
                 many_progress
@@ -2927,14 +2928,14 @@ mod tests {
         // Spinner requested without a visible draw target demotes to Plain.
         {
             let _env = TestProgressEnv::enter(ProgressMode::Spinner, false);
-            let demoted = PrepareProgress::new(&plan, true);
+            let demoted = PrepareProgress::new(&plan, true, false);
             assert_eq!(demoted.mode, ProgressMode::Plain);
         }
 
         // Plain mode with forced-due heartbeats, notices, unknown service, and finish_from_summary.
         {
             let _env = TestProgressEnv::enter(ProgressMode::Plain, false);
-            let plain = PrepareProgress::new(&plan, true);
+            let plain = PrepareProgress::new(&plan, true, false);
             assert_eq!(plain.mode, ProgressMode::Plain);
             let _ = plain.run("Preparing runtime artifacts", || {
                 plain.step_started("unknown-svc", "probing");
@@ -2957,12 +2958,73 @@ mod tests {
         // Hidden mode suppresses notices and heartbeats cleanly.
         {
             let _env = TestProgressEnv::enter(ProgressMode::Hidden, false);
-            let hidden = PrepareProgress::new(&plan, false);
+            let hidden = PrepareProgress::new(&plan, false, false);
             assert_eq!(hidden.mode, ProgressMode::Hidden);
             hidden.step_started("api", "importing");
             hidden.step_notice("api", "suppressed");
             hidden.tick();
             hidden.step_reused("api");
+        }
+    }
+
+    #[test]
+    fn prepare_progress_demotes_spinner_to_plain_from_explicit_verbose_without_reading_env() {
+        struct EnvRestore(Option<std::ffi::OsString>);
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                // SAFETY: caller holds `crate::test_support::env_lock()`.
+                unsafe {
+                    match &self.0 {
+                        Some(val) => {
+                            std::env::set_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV, val)
+                        }
+                        None => std::env::remove_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV),
+                    }
+                }
+            }
+        }
+
+        let _env_guard = crate::test_support::env_lock().lock().expect("env lock");
+        let _restore = EnvRestore(std::env::var_os(hpc_compose::prepare::PREPARE_VERBOSE_ENV));
+        // SAFETY: serialized via `env_lock()`.
+        unsafe { std::env::remove_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV) };
+
+        let plan = remote_services_plan(&["api"]);
+
+        // Explicit verbose=true demotes Spinner -> Plain even with the env var unset,
+        // and does not touch the process environment.
+        {
+            let _progress_env = TestProgressEnv::enter(ProgressMode::Spinner, true);
+            let progress = PrepareProgress::new(&plan, true, true);
+            assert_eq!(progress.mode, ProgressMode::Plain);
+            assert!(progress.multi.is_none());
+
+            let stepped = PrepareProgress::new_with_step(
+                &plan,
+                true,
+                Some(StepIndex { index: 2, total: 4 }),
+                true,
+            );
+            assert_eq!(stepped.mode, ProgressMode::Plain);
+            assert!(stepped.multi.is_none());
+
+            let hidden = PrepareProgress::new(&plan, false, true);
+            assert_eq!(hidden.mode, ProgressMode::Hidden);
+        }
+        assert_eq!(
+            std::env::var_os(hpc_compose::prepare::PREPARE_VERBOSE_ENV),
+            None
+        );
+
+        // Explicit verbose=false keeps Spinner even when the env var is set, proving
+        // PrepareProgress relies strictly on the caller-supplied verbose flag.
+        // SAFETY: serialized via `env_lock()`.
+        unsafe { std::env::set_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV, "1") };
+        {
+            let _progress_env = TestProgressEnv::enter(ProgressMode::Spinner, true);
+            let spinner = PrepareProgress::new(&plan, true, false);
+            assert_eq!(spinner.mode, ProgressMode::Spinner);
+            assert!(spinner.multi.is_some());
         }
     }
 
