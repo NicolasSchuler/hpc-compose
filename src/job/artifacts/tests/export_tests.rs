@@ -497,3 +497,133 @@ fn export_artifacts_preserves_symlinks_in_tarball_without_dereferencing() {
     assert!(!sidecar.contains("latest"));
     assert!(!sidecar.contains("dangling"));
 }
+
+#[test]
+fn export_artifacts_rejects_missing_export_dir_missing_manifest_mismatched_job_id_and_empty_bundle()
+{
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+
+    // 1. Missing artifact_export_dir on tracked submission record.
+    let mut no_dir = artifact_record(tmpdir.path(), "50001");
+    no_dir.artifact_export_dir = None;
+    crate::job::metadata_io::write_json(
+        &crate::job::record::jobs_dir_for(&no_dir.compose_file).join("50001.json"),
+        &no_dir,
+    )
+    .expect("overwrite record");
+    let err = export_artifacts(
+        &no_dir.compose_file,
+        Some("50001"),
+        &ArtifactExportOptions::default(),
+    )
+    .expect_err("missing export_dir must fail");
+    assert!(
+        err.to_string()
+            .contains("does not include slurm.artifacts.export_dir"),
+        "got: {err:#}"
+    );
+
+    // 2. Missing manifest.json for tracked job.
+    let missing_manifest = artifact_record(tmpdir.path(), "50002");
+    let err = export_artifacts(
+        &missing_manifest.compose_file,
+        Some("50002"),
+        &ArtifactExportOptions::default(),
+    )
+    .expect_err("missing manifest must fail");
+    assert!(
+        err.to_string()
+            .contains("tracked artifact manifest does not exist"),
+        "got: {err:#}"
+    );
+
+    // 3. Manifest job_id mismatch.
+    let wrong_id_rec = artifact_record(tmpdir.path(), "50003");
+    let wrong_manifest = artifact_manifest("99999");
+    write_artifact_manifest(&wrong_id_rec, &wrong_manifest);
+    let err = export_artifacts(
+        &wrong_id_rec.compose_file,
+        Some("50003"),
+        &ArtifactExportOptions::default(),
+    )
+    .expect_err("mismatched manifest job_id must fail");
+    assert!(
+        err.to_string().contains("does not match tracked job"),
+        "got: {err:#}"
+    );
+
+    // 4. Empty bundle name in manifest rejected.
+    let empty_bundle_rec = artifact_record(tmpdir.path(), "50004");
+    let mut bad_bundle_manifest = artifact_manifest("50004");
+    bad_bundle_manifest.bundles.insert(
+        String::new(),
+        ArtifactBundleManifest {
+            declared_source_patterns: Vec::new(),
+            matched_source_paths: Vec::new(),
+            copied_relative_paths: Vec::new(),
+            warnings: Vec::new(),
+        },
+    );
+    write_artifact_manifest(&empty_bundle_rec, &bad_bundle_manifest);
+    let err = export_artifacts(
+        &empty_bundle_rec.compose_file,
+        Some("50004"),
+        &ArtifactExportOptions::default(),
+    )
+    .expect_err("empty bundle name must fail");
+    assert!(
+        err.to_string().contains("bundle name must match"),
+        "got: {err:#}"
+    );
+}
+
+#[test]
+fn count_directory_files_and_bytes_and_checksums_skip_unhashed_files() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    assert_eq!(
+        super::super::export::count_directory_files_and_bytes(&tmpdir.path().join("absent")),
+        (0, 0)
+    );
+
+    let root = tmpdir.path().join("tree");
+    fs::create_dir_all(root.join("sub")).expect("mkdir");
+    fs::write(root.join("a.bin"), vec![1u8; 10]).expect("a");
+    fs::write(root.join("sub/b.bin"), vec![2u8; 25]).expect("b");
+    #[cfg(unix)]
+    {
+        let outside = tmpdir.path().join("big.bin");
+        fs::write(&outside, vec![3u8; 4096]).expect("outside");
+        std::os::unix::fs::symlink(&outside, root.join("link")).expect("symlink");
+        let (files, bytes) = super::super::export::count_directory_files_and_bytes(&root);
+        let link_len = fs::symlink_metadata(root.join("link")).expect("meta").len();
+        assert_eq!(files, 3);
+        assert_eq!(bytes, 35 + link_len);
+    }
+    #[cfg(not(unix))]
+    {
+        let (files, bytes) = super::super::export::count_directory_files_and_bytes(&root);
+        assert_eq!(files, 2);
+        assert_eq!(bytes, 35);
+    }
+
+    // write_bundle_checksums skips file entries with sha256: None.
+    let cksum_path = tmpdir.path().join("skip.sha256");
+    let entries = vec![ArtifactEntryMetadata {
+        relative_path: "unhashed.bin".into(),
+        entry_type: "file".into(),
+        size_bytes: Some(5),
+        sha256: None,
+        link_target: None,
+    }];
+    super::super::export::write_bundle_checksums(
+        &cksum_path,
+        "default",
+        &entries,
+        None,
+        &"a".repeat(64),
+    )
+    .expect("write checksums");
+    let content = fs::read_to_string(&cksum_path).expect("read");
+    assert!(!content.contains("unhashed.bin"));
+    assert!(content.contains("_hpc-compose/bundles/default.json"));
+}

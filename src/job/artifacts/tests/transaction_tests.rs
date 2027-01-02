@@ -10,6 +10,7 @@ use super::super::export::{
 };
 use super::super::transaction::{
     ArtifactExportTransaction, artifact_export_lock_path, copy_path_recursive,
+    copy_path_recursive_within, path_entry_exists, preserve_existing_dir_permissions,
     remove_existing_destination, validate_destination_parent, validate_manifest_relative_path,
     validate_payload_source,
 };
@@ -493,5 +494,209 @@ fn transaction_register_entry_validate_final_target_checksums_and_path_validator
         assert!(
             validate_destination_parent(&export_dir, &escape_dir.join("sub/file.bin")).is_err()
         );
+    }
+}
+
+#[test]
+fn transaction_new_rollback_recovery_permissions_and_recursive_copy_edge_cases() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+
+    // 1. ArtifactExportTransaction::new fails when export_dir does not exist.
+    assert!(
+        ArtifactExportTransaction::new(&tmp.path().join("missing-export-dir"))
+            .expect_err("missing export_dir must fail")
+            .to_string()
+            .contains("failed to create an artifact export transaction")
+    );
+
+    // 2. Shared nested newly-created parent directories are deduplicated and removed on rollback,
+    //    and a backed-up pre-existing target is restored when staging rename fails before publish.
+    let export_dir = tmp.path().join("export-rollback");
+    fs::create_dir_all(&export_dir).expect("mkdir export");
+    let existing = export_dir.join("keep.txt");
+    fs::write(&existing, b"original-data").expect("write existing");
+
+    let mut tx = ArtifactExportTransaction::new(&export_dir).expect("tx");
+    let staged_a = tx.bundle_staging_root(0).join("a.txt");
+    fs::create_dir_all(staged_a.parent().expect("parent")).expect("mkdir staged");
+    fs::write(&staged_a, b"new-a").expect("write staged_a");
+    let missing_staged = tx.bundle_staging_root(0).join("never-created.txt");
+    let nested_a = export_dir.join("new_dir/sub_dir/a.txt");
+    let nested_b = export_dir.join("new_dir/sub_dir/b.txt");
+    tx.register(staged_a, nested_a.clone()).expect("reg a");
+    tx.register(missing_staged, existing.clone())
+        .expect("reg existing");
+    // Also register a second target in the same newly-created dir to exercise created_dirs dedup
+    // in a separate transaction below.
+    let err = tx
+        .commit(None)
+        .expect_err("missing staged source must fail publish and roll back");
+    assert!(
+        format!("{err:#}").contains("failed to publish artifact export target"),
+        "got: {err:#}"
+    );
+    assert_eq!(
+        fs::read_to_string(&existing).expect("restored backup"),
+        "original-data"
+    );
+    assert!(!nested_a.exists());
+    assert!(
+        !export_dir.join("new_dir").exists(),
+        "rollback must remove newly created parent dirs"
+    );
+
+    // Two entries sharing the same newly-created nested directory deduplicate created_dirs cleanly.
+    let mut tx_dedup = ArtifactExportTransaction::new(&export_dir).expect("tx dedup");
+    let s1 = tx_dedup.bundle_staging_root(0).join("f1");
+    let s2 = tx_dedup.bundle_staging_root(0).join("f2");
+    fs::create_dir_all(s1.parent().expect("parent")).expect("mkdir");
+    fs::write(&s1, b"1").expect("s1");
+    fs::write(&s2, b"2").expect("s2");
+    tx_dedup.register(s1, nested_a.clone()).expect("reg 1");
+    tx_dedup.register(s2, nested_b.clone()).expect("reg 2");
+    tx_dedup.commit(None).expect("dedup commit");
+    assert!(nested_a.is_file() && nested_b.is_file());
+
+    // 3. copy_path_recursive on a regular file (creating parent) and on a symlink,
+    //    plus copy_path_recursive_within replacing an existing file with a dir and symlink.
+    let single_src = tmp.path().join("single.txt");
+    fs::write(&single_src, b"solo").expect("write single");
+    let single_dst = tmp.path().join("nested-copy/single.txt");
+    copy_path_recursive(&single_src, &single_dst).expect("copy single file");
+    assert_eq!(fs::read_to_string(&single_dst).expect("read"), "solo");
+
+    let within_root = tmp.path().join("within");
+    fs::create_dir_all(&within_root).expect("mkdir within");
+    let src_dir = tmp.path().join("src-dir");
+    fs::create_dir_all(&src_dir).expect("mkdir src-dir");
+    fs::write(src_dir.join("item.txt"), b"inside-dir").expect("item");
+    // Destination currently holds a regular file; copying a dir over it removes the file first.
+    let dest_slot = within_root.join("slot");
+    fs::write(&dest_slot, b"old-file").expect("old file");
+    copy_path_recursive_within(&src_dir, &dest_slot, &within_root)
+        .expect("dir replaces existing file");
+    assert!(dest_slot.join("item.txt").is_file());
+
+    // 4. preserve_existing_dir_permissions: missing paths, non-dir early exit, and recursive copy.
+    preserve_existing_dir_permissions(&tmp.path().join("absent"), &dest_slot)
+        .expect("missing existing ok");
+    preserve_existing_dir_permissions(&dest_slot, &tmp.path().join("absent"))
+        .expect("missing staged ok");
+    preserve_existing_dir_permissions(&single_src, &dest_slot).expect("file existing ok");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Recursive directory permission preservation on nested subdirs.
+        let perm_existing = tmp.path().join("perm-existing");
+        let perm_staged = tmp.path().join("perm-staged");
+        fs::create_dir_all(perm_existing.join("sub")).expect("mkdir existing sub");
+        fs::create_dir_all(perm_staged.join("sub")).expect("mkdir staged sub");
+        fs::write(perm_staged.join("sub/file.txt"), b"x").expect("file");
+        fs::set_permissions(&perm_existing, fs::Permissions::from_mode(0o750)).expect("mode");
+        fs::set_permissions(perm_existing.join("sub"), fs::Permissions::from_mode(0o750))
+            .expect("sub mode");
+        fs::set_permissions(&perm_staged, fs::Permissions::from_mode(0o700)).expect("staged mode");
+        fs::set_permissions(perm_staged.join("sub"), fs::Permissions::from_mode(0o700))
+            .expect("staged sub mode");
+        preserve_existing_dir_permissions(&perm_existing, &perm_staged).expect("preserve perms");
+        assert_eq!(
+            fs::metadata(&perm_staged)
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o750
+        );
+        assert_eq!(
+            fs::metadata(perm_staged.join("sub"))
+                .expect("sub meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o750
+        );
+
+        // copy_path_recursive + copy_path_recursive_within + remove_existing_destination on symlinks.
+        let sym_src = tmp.path().join("sym-src");
+        std::os::unix::fs::symlink("target.txt", &sym_src).expect("symlink");
+        let sym_dst = tmp.path().join("sym-copied/link");
+        copy_path_recursive(&sym_src, &sym_dst).expect("copy symlink");
+        assert_eq!(
+            fs::read_link(&sym_dst).expect("read_link"),
+            PathBuf::from("target.txt")
+        );
+        let within_sym = within_root.join("sym-slot");
+        fs::write(&within_sym, b"replace-me").expect("seed");
+        copy_path_recursive_within(&sym_src, &within_sym, &within_root)
+            .expect("symlink replaces file");
+        assert!(
+            fs::symlink_metadata(&within_sym)
+                .expect("meta")
+                .file_type()
+                .is_symlink()
+        );
+        remove_existing_destination(&within_sym).expect("remove symlink");
+        assert!(fs::symlink_metadata(&within_sym).is_err());
+
+        // path_entry_exists returns Err (non-NotFound) on EACCES (non-root only).
+        if unsafe { libc::geteuid() } != 0 {
+            let blocked_dir = tmp.path().join("blocked-dir");
+            fs::create_dir_all(&blocked_dir).expect("mkdir blocked");
+            fs::set_permissions(&blocked_dir, fs::Permissions::from_mode(0o000))
+                .expect("chmod 000");
+            let exists_res = path_entry_exists(&blocked_dir.join("probe"));
+            let _ = fs::set_permissions(&blocked_dir, fs::Permissions::from_mode(0o700));
+            assert!(
+                exists_res
+                    .expect_err("EACCES must propagate from path_entry_exists")
+                    .to_string()
+                    .contains("failed to inspect")
+            );
+
+            // Rollback failure preserves recovery workspace (`cleanup_on_drop = false`):
+            // publish a writable directory containing a read-only (0o500) child subdirectory with a
+            // file inside it: moving the outer directory succeeds on both Linux and macOS, then
+            // rollback's `remove_dir_all` fails unlinking inside the 0o500 subdirectory.
+            let fail_export = tmp.path().join("rollback-fail-export");
+            fs::create_dir_all(&fail_export).expect("mkdir");
+            let mut tx_fail = ArtifactExportTransaction::new(&fail_export).expect("tx_fail");
+            let tx_root = tx_fail.root().to_path_buf();
+            let ro_staged = tx_fail.bundle_staging_root(0).join("locked-dir");
+            let ro_nested = ro_staged.join("sub");
+            fs::create_dir_all(&ro_nested).expect("mkdir locked nested");
+            fs::write(ro_nested.join("inner.bin"), b"keep").expect("inner");
+            fs::set_permissions(&ro_nested, fs::Permissions::from_mode(0o500)).expect("chmod 500");
+            let dummy_staged = tx_fail.bundle_staging_root(0).join("second.txt");
+            fs::write(&dummy_staged, b"second").expect("second");
+
+            let published_locked = fail_export.join("locked-dir");
+            tx_fail
+                .register(ro_staged, published_locked.clone())
+                .expect("reg locked");
+            tx_fail
+                .register(dummy_staged, fail_export.join("second.txt"))
+                .expect("reg second");
+            let commit_err = tx_fail
+                .commit(Some(1))
+                .expect_err("rollback failure must report recovery path");
+            let err_msg = format!("{commit_err:#}");
+            let recovery_preserved = tx_root.exists();
+            // Restore permissions so tempdir cleanup succeeds cleanly.
+            let _ = fs::set_permissions(
+                published_locked.join("sub"),
+                fs::Permissions::from_mode(0o700),
+            );
+            assert!(
+                err_msg.contains("rollback also failed")
+                    && err_msg.contains("recovery data remains"),
+                "got: {err_msg}"
+            );
+            assert!(
+                recovery_preserved,
+                "transaction workspace must be preserved when rollback fails"
+            );
+        }
     }
 }

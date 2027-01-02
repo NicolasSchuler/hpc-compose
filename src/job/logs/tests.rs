@@ -1134,3 +1134,367 @@ fn print_logs_archive_mode_and_watch_local_failed_with_walltime_and_notify_signa
         "{watch_text}"
     );
 }
+
+struct ScopedEnvVar {
+    key: &'static str,
+    prev: Option<std::ffi::OsString>,
+}
+
+impl ScopedEnvVar {
+    fn set(key: &'static str, value: &str) -> Self {
+        let prev = std::env::var_os(key);
+        unsafe {
+            std::env::set_var(key, value);
+        }
+        Self { key, prev }
+    }
+}
+
+impl Drop for ScopedEnvVar {
+    fn drop(&mut self) {
+        unsafe {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+}
+
+#[test]
+fn stream_logs_follow_and_service_failure_signal_edge_cases() {
+    let _guard = crate::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _poll = ScopedEnvVar::set("HPC_COMPOSE_INTERNAL_POLL_MS", "15");
+
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let compose = tmp.path().join("compose.yaml");
+    fs::write(&compose, "services: {}\n").expect("compose");
+    let mut record = tracked_record(&compose, "follow-1", 1_700_000_000, "main");
+    let log_dir = tmp.path().join("logs");
+    fs::create_dir_all(&log_dir).expect("mkdir");
+    let api_log = log_dir.join("api.log");
+    fs::write(&api_log, "initial line\n").expect("seed log");
+    record.service_logs.insert("api".into(), api_log.clone());
+
+    let running_sched = SchedulerStatus {
+        state: "RUNNING".into(),
+        source: SchedulerSource::Squeue,
+        terminal: false,
+        failed: false,
+        detail: None,
+    };
+    let completed_sched = SchedulerStatus {
+        state: "COMPLETED".into(),
+        source: SchedulerSource::Sacct,
+        terminal: true,
+        failed: false,
+        detail: None,
+    };
+    assert_eq!(
+        runtime_state_notify_signals(&record, &running_sched),
+        (false, None)
+    );
+
+    let state_path = state_path_for_record(&record);
+    fs::create_dir_all(state_path.parent().expect("state dir")).expect("mkdir state");
+    fs::write(
+        &state_path,
+        r#"{"job_status":"COMPLETED","services":[{"service_name":"stopped_svc","stop_reason":"stopped_by_user","completed_successfully":false,"last_exit_code":143},{"service_name":"incomplete_svc","completed_successfully":false}]}"#,
+    )
+    .expect("write state");
+    let (_, alert) = runtime_state_notify_signals(&record, &completed_sched);
+    assert_eq!(alert.as_deref(), Some("service incomplete_svc failed"));
+
+    struct FollowInterruptSink {
+        log_path: std::path::PathBuf,
+        flushes: usize,
+        lines: Vec<String>,
+        interrupt: Option<crate::interrupt::test_support::SimulatedInterrupt>,
+    }
+    impl LogStreamSink for FollowInterruptSink {
+        fn write_notice_line(&mut self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn write_service_section_header(&mut self, _: &str, _: usize, _: bool) -> Result<()> {
+            Ok(())
+        }
+        fn write_section_line(&mut self, l: &str) -> Result<()> {
+            self.lines.push(l.to_string());
+            Ok(())
+        }
+        fn write_prefixed_line(&mut self, s: &str, l: &str) -> Result<()> {
+            self.lines.push(format!("{s}:{l}"));
+            Ok(())
+        }
+        fn flush(&mut self) -> Result<()> {
+            self.flushes += 1;
+            if self.flushes == 1 {
+                let mut f = fs::OpenOptions::new().append(true).open(&self.log_path)?;
+                writeln!(f, "appended line")?;
+            } else if self.flushes >= 3 && self.interrupt.is_none() {
+                self.interrupt = Some(crate::interrupt::test_support::SimulatedInterrupt::start());
+            }
+            Ok(())
+        }
+    }
+
+    let follow_opts = LogPrintOptions {
+        service: Some("api".into()),
+        lines: 10,
+        follow: true,
+        grep: None,
+        since_seconds: None,
+    };
+    let mut sink = FollowInterruptSink {
+        log_path: api_log,
+        flushes: 0,
+        lines: Vec::new(),
+        interrupt: None,
+    };
+    stream_logs_with_archive_mode(&record, &follow_opts, false, &mut sink)
+        .expect("follow stream exited cleanly on interrupt");
+    drop(sink.interrupt);
+    assert!(sink.flushes >= 3);
+    assert!(sink.lines.iter().any(|l| l.contains("initial line")));
+    assert!(sink.lines.iter().any(|l| l.contains("appended line")));
+}
+
+#[cfg(unix)]
+#[test]
+fn watch_submission_covers_accounting_grace_diagnostics_walltime_signals_failed_unknown_and_interrupt()
+ {
+    use std::os::unix::fs::PermissionsExt;
+
+    #[derive(Default)]
+    struct RecordingWatchSink {
+        states: Vec<String>,
+        diagnostics: Vec<String>,
+        walltime_summaries: Vec<String>,
+        signals: Vec<(String, bool, bool, bool, Option<String>)>,
+        lines: Vec<String>,
+    }
+    impl LogStreamSink for RecordingWatchSink {
+        fn write_notice_line(&mut self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn write_service_section_header(&mut self, _: &str, _: usize, _: bool) -> Result<()> {
+            Ok(())
+        }
+        fn write_section_line(&mut self, l: &str) -> Result<()> {
+            self.lines.push(l.to_string());
+            Ok(())
+        }
+        fn write_prefixed_line(&mut self, s: &str, l: &str) -> Result<()> {
+            self.lines.push(format!("{s}:{l}"));
+            Ok(())
+        }
+        fn flush(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+    impl WatchStreamSink for RecordingWatchSink {
+        fn on_watch_start(&mut self, _: &str) {}
+        fn on_scheduler_state(&mut self, s: &str, _: SchedulerSource, _: Option<&str>) {
+            self.states.push(s.to_string());
+        }
+        fn on_queue_diagnostics(&mut self, lines: &[String]) -> Result<()> {
+            self.diagnostics.extend(lines.iter().cloned());
+            Ok(())
+        }
+        fn on_walltime_progress(&mut self, _: u64, summary: &str) {
+            self.walltime_summaries.push(summary.to_string());
+        }
+        fn wants_transition_signals(&self) -> bool {
+            true
+        }
+        fn on_transition_signal(&mut self, s: &str, t: bool, f: bool, r: bool, a: Option<&str>) {
+            self.signals
+                .push((s.into(), t, f, r, a.map(str::to_string)));
+        }
+    }
+
+    let _guard = crate::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _poll = ScopedEnvVar::set("HPC_COMPOSE_INTERNAL_POLL_MS", "15");
+    let _refresh = ScopedEnvVar::set("HPC_COMPOSE_WATCH_REFRESH_MS", "20");
+
+    let tmp = tempfile::tempdir().expect("tmp");
+    let compose = tmp.path().join("compose.yaml");
+    fs::write(&compose, "services: {}\n").expect("compose");
+    let now = unix_timestamp_now();
+    let mut record = tracked_record(&compose, "88401", now, "main");
+    record.requested_walltime = Some(RequestedWalltime {
+        original: "01:00:00".into(),
+        seconds: 3_600,
+    });
+    let log_dir = tmp.path().join("logs");
+    fs::create_dir_all(&log_dir).expect("mkdir");
+    let api_log = log_dir.join("api.log");
+    fs::write(&api_log, "boot\npartial-before-fail").expect("seed log");
+    record.service_logs.insert("api".into(), api_log);
+    write_submission_record(&record).expect("write record");
+
+    let state_path = state_path_for_record(&record);
+    fs::create_dir_all(state_path.parent().expect("state dir")).expect("mkdir state");
+    fs::write(
+        &state_path,
+        serde_json::json!({
+            "job_status": "RUNNING",
+            "job_started_at": now.saturating_sub(90),
+            "services": [{
+                "service_name": "api",
+                "readiness_configured": true,
+                "healthy": true
+            }]
+        })
+        .to_string(),
+    )
+    .expect("write state");
+
+    // 1. Slurm watch: call 1 PENDING (queue diagnostics) -> call 2 RUNNING (walltime + transition signals)
+    //    -> call 3 empty (accounting gap grace LocalOnly) -> call 4 FAILED (WatchOutcome::Failed).
+    let calls = tmp.path().join("sq.calls");
+    let squeue = tmp.path().join("squeue");
+    let sacct = tmp.path().join("sacct");
+    fs::write(
+        &squeue,
+        format!(
+            "#!/bin/sh\necho x >> '{}'\nc=$(wc -l < '{}')\nif [ \"$c\" -eq 1 ]; then\n  echo 'PENDING|Priority|2026-12-06T10:01:00'\nelif [ \"$c\" -eq 2 ]; then\n  echo 'RUNNING|None|N/A'\nfi\n",
+            calls.display(),
+            calls.display()
+        ),
+    )
+    .expect("write squeue");
+    fs::write(
+        &sacct,
+        format!(
+            "#!/bin/sh\nc=$(wc -l < '{}')\nif [ \"$c\" -eq 1 ]; then\n  echo 'PENDING|2026-12-06T10:00:00|2026-12-06T10:01:00|Priority'\nelif [ \"$c\" -eq 2 ]; then\n  echo 'RUNNING|2026-12-06T10:00:00|N/A|None'\nelif [ \"$c\" -ge 4 ]; then\n  echo 'FAILED|2026-12-06T10:00:00|2026-12-06T10:01:00|None'\nfi\n",
+            calls.display()
+        ),
+    )
+    .expect("write sacct");
+    for bin in [&squeue, &sacct] {
+        fs::set_permissions(bin, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let opts = SchedulerOptions {
+        squeue_bin: squeue.display().to_string(),
+        sacct_bin: sacct.display().to_string(),
+    };
+
+    let mut sink = RecordingWatchSink::default();
+    let outcome = watch_submission_with_sink(&record, None, &opts, 10, &mut sink);
+
+    // 2. Non-transitional LocalOnly (old submitted_at + missing scheduler binaries) -> WatchOutcome::Unknown.
+    let mut old_rec = tracked_record(&compose, "88402", 1_000, "main");
+    old_rec.service_logs = record.service_logs.clone();
+    let missing_opts = SchedulerOptions {
+        squeue_bin: "/definitely/missing-squeue".into(),
+        sacct_bin: "/definitely/missing-sacct".into(),
+    };
+    let unknown_outcome = watch_submission_with_sink(
+        &old_rec,
+        None,
+        &missing_opts,
+        5,
+        &mut PlainLogSink::new(vec![]),
+    );
+
+    // 3. Interrupt during Slurm watch -> WatchOutcome::Interrupted.
+    let squeue_run = tmp.path().join("squeue_run");
+    fs::write(&squeue_run, "#!/bin/sh\necho 'RUNNING|None|N/A'\n").expect("write squeue_run");
+    fs::set_permissions(&squeue_run, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let run_opts = SchedulerOptions {
+        squeue_bin: squeue_run.display().to_string(),
+        sacct_bin: "/definitely/missing-sacct".into(),
+    };
+    let slurm_interrupt = {
+        let _sim = crate::interrupt::test_support::SimulatedInterrupt::start();
+        watch_submission_with_sink(&record, None, &run_opts, 5, &mut PlainLogSink::new(vec![]))
+    };
+
+    // 4. Local watch: polls across RUNNING state, then transitions to COMPLETED; and separate interrupt case.
+    let mut local_rec = tracked_record(&compose, "local-watch-88", now, "main");
+    local_rec.backend = SubmissionBackend::Local;
+    local_rec.requested_walltime = Some(RequestedWalltime {
+        original: "00:10:00".into(),
+        seconds: 600,
+    });
+    local_rec.service_logs = record.service_logs.clone();
+    write_submission_record(&local_rec).expect("write local rec");
+    let local_state = state_path_for_record(&local_rec);
+    fs::create_dir_all(local_state.parent().expect("state dir")).expect("mkdir");
+    fs::write(
+        &local_state,
+        format!(
+            r#"{{"backend":"local","job_status":"RUNNING","job_started_at":{},"supervisor_pid":{},"services":[]}}"#,
+            now.saturating_sub(30),
+            std::process::id()
+        ),
+    )
+    .expect("write local running");
+
+    let local_interrupt = {
+        let _sim = crate::interrupt::test_support::SimulatedInterrupt::start();
+        watch_submission_with_sink(
+            &local_rec,
+            None,
+            &missing_opts,
+            5,
+            &mut PlainLogSink::new(vec![]),
+        )
+    };
+
+    let state_for_flip = local_state.clone();
+    let flipper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(45));
+        fs::write(
+            &state_for_flip,
+            r#"{"backend":"local","job_status":"COMPLETED","job_exit_code":0,"services":[]}"#,
+        )
+        .expect("flip local completed");
+    });
+    let local_completed = watch_submission_with_sink(
+        &local_rec,
+        None,
+        &missing_opts,
+        5,
+        &mut PlainLogSink::new(vec![]),
+    );
+    flipper.join().expect("flipper");
+
+    assert!(matches!(
+        outcome.expect("failed watch"),
+        WatchOutcome::Failed(_)
+    ));
+    assert!(
+        sink.states.iter().any(|s| s == "PENDING")
+            && sink.states.iter().any(|s| s == "RUNNING")
+            && sink.states.iter().any(|s| s == "FAILED")
+    );
+    assert!(sink.diagnostics.iter().any(|d| d.contains("Priority")));
+    assert!(!sink.walltime_summaries.is_empty());
+    assert!(
+        sink.signals
+            .iter()
+            .any(|(_, _, _, all_ready, _)| *all_ready)
+    );
+    assert!(matches!(
+        unknown_outcome.expect("unknown"),
+        WatchOutcome::Unknown(_)
+    ));
+    assert!(matches!(
+        slurm_interrupt.expect("slurm interrupt"),
+        WatchOutcome::Interrupted(_)
+    ));
+    assert!(matches!(
+        local_interrupt.expect("local interrupt"),
+        WatchOutcome::Interrupted(_)
+    ));
+    assert!(matches!(
+        local_completed.expect("local completed"),
+        WatchOutcome::Completed(_)
+    ));
+}
