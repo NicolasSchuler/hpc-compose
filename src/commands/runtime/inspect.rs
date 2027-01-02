@@ -836,7 +836,7 @@ pub(crate) fn diff_against_spec(
     let effective_config = load::load_effective_config(load::LoadRequest::from_context(&context))?;
     let current_yaml = crate::job::repository::effective_config_snapshot_yaml(
         &effective_config,
-        &crate::redaction::diagnostic_secret_values(&context),
+        &context.diagnostic_secret_values(),
     )?;
     let mut report = build_spec_diff_report(
         &record.job_id,
@@ -1379,7 +1379,7 @@ mod tests {
             context.secret_values().is_empty(),
             "dotenv variable is not declared via secrets:"
         );
-        let diagnostic_secrets = crate::redaction::diagnostic_secret_values(&context);
+        let diagnostic_secrets = context.diagnostic_secret_values();
         assert!(diagnostic_secrets.contains("super-secret-token-value-1234"));
 
         let loaded =

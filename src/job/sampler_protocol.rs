@@ -1726,20 +1726,20 @@ pub(super) struct SlurmSampleRow {
 
 /// Highest concurrent per-tick sum of Slurm step RSS peaks observed in `slurm.jsonl`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SlurmPeakRss {
+pub(crate) struct SlurmPeakRss {
     /// Highest summed concurrent step RSS in bytes across observed ticks.
-    pub bytes: u64,
+    pub(crate) bytes: u64,
     /// Number of concurrent distinct steps contributing to the peak tick.
-    pub step_count: usize,
+    pub(crate) step_count: usize,
     /// `true` when scanning stopped early at the bounded byte or line limit.
-    pub truncated: bool,
+    pub(crate) truncated: bool,
 }
 
 /// Estimates one Slurm step's resident memory in bytes as
 /// `max(MaxRSS, AveRSS * ntasks)`, returning `None` when neither value is
 /// positive.
 #[must_use]
-pub fn estimated_step_rss_bytes(
+pub(crate) fn estimated_step_rss_bytes(
     max_rss: Option<&str>,
     ave_rss: Option<&str>,
     ntasks: Option<&str>,
@@ -1864,7 +1864,7 @@ pub(crate) fn peak_rss_from_slurm_rows(
 /// [`estimated_step_rss_bytes`], while strictly sequential steps are never
 /// added together.
 #[must_use]
-pub fn scan_slurm_jsonl_peak_rss_bounded(
+pub(crate) fn scan_slurm_jsonl_peak_rss_bounded(
     path: &Path,
     archive_boundary: Option<&Path>,
     window: Option<(u64, u64)>,

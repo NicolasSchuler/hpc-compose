@@ -1632,13 +1632,13 @@ fn scoped_interpolation_vars_with_missing(
         match vars.get(key) {
             Some(value) => {
                 let source = sources.get(key).copied().unwrap_or(ValueSource::Builtin);
-                let redacted = crate::redaction::redact_value(
-                    key,
-                    value,
-                    Some(source),
-                    &secret_values,
-                    show_values,
-                );
+                let origin = if source == ValueSource::Secret {
+                    crate::redaction::ValueOrigin::DeclaredSecret
+                } else {
+                    crate::redaction::ValueOrigin::Standard
+                };
+                let redacted =
+                    crate::redaction::redact_value(key, value, origin, &secret_values, show_values);
                 scoped_vars.insert(key.clone(), redacted);
                 text_sources.insert(key.clone(), output::value_source_label(source).to_string());
                 json_sources.insert(key.clone(), format!("{source:?}").to_lowercase());
@@ -1831,8 +1831,13 @@ fn scoped_interpolation_vars(
             continue;
         };
         let source = sources.get(key).copied().unwrap_or(ValueSource::Builtin);
+        let origin = if source == ValueSource::Secret {
+            crate::redaction::ValueOrigin::DeclaredSecret
+        } else {
+            crate::redaction::ValueOrigin::Standard
+        };
         let redacted =
-            crate::redaction::redact_value(key, value, Some(source), &secret_values, show_values);
+            crate::redaction::redact_value(key, value, origin, &secret_values, show_values);
         scoped_vars.insert(key.clone(), redacted);
         scoped_sources.insert(key.clone(), source);
     }

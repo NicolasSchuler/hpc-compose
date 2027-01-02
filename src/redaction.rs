@@ -1,18 +1,15 @@
 //! Centralized redaction of sensitive interpolation and environment values.
 //!
 //! A value is treated as sensitive if it was resolved through the top-level
-//! `secrets:` block ([`ValueSource::Secret`]) — structural, name-independent
-//! redaction — or if its name matches a conservative sensitive-name heuristic.
-//! Keeping this in one place ensures `config`, `context`, and inspect output
-//! all agree on what is hidden.
+//! `secrets:` block ([`ValueOrigin::DeclaredSecret`]) — structural,
+//! name-independent redaction — or if its name matches a conservative
+//! sensitive-name heuristic. Keeping this in one place ensures `config`,
+//! `context`, and inspect output all agree on what is hidden.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
 
-use hpc_compose::context::ValueSource;
-use hpc_compose::planner::ExecutionSpec;
-use hpc_compose::runtime_plan::RuntimePlan;
 use regex::Regex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -21,6 +18,76 @@ use serde::{Deserialize, Serialize};
 /// that *detects* redacted output (e.g. the spec-diff redaction note) cannot
 /// drift from the substitution itself.
 pub(crate) const REDACTED_PLACEHOLDER: &str = "<redacted>";
+
+/// Placeholder substituted for redacted host filesystem paths in publish-safe
+/// bundles and reports.
+pub(crate) const REDACTED_PATH_PLACEHOLDER: &str = "<redacted-path>";
+
+/// Placeholder substituted for redacted `slurm.cache_dir` values in
+/// publish-safe bundles and reports.
+pub(crate) const REDACTED_CACHE_DIR_PLACEHOLDER: &str = "<redacted-cache-dir>";
+
+/// Canonical publish-safe placeholder for a private or local container image
+/// reference belonging to `service`.
+#[must_use]
+pub(crate) fn redacted_image_placeholder(service: &str) -> String {
+    format!("<redacted-image:{service}>")
+}
+
+/// Returns `true` when `value` is a public registry image reference safe to
+/// preserve verbatim in publish-safe bundles and reports, rejecting local
+/// filesystem paths, image archives (`.sqsh`/`.squashfs`/`.sif`), credentials,
+/// query strings, and non-OCI URI schemes.
+#[must_use]
+pub(crate) fn is_public_image_ref(value: &str) -> bool {
+    let name = if let Some((name, digest)) = value.split_once("@sha256:") {
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        name
+    } else {
+        value
+    };
+    if name.is_empty()
+        || name.contains('@')
+        || value.contains(char::is_whitespace)
+        || value.contains(['?', '#', '{', '[', '\\'])
+        || ["/", "./", "../", "~/"]
+            .iter()
+            .any(|prefix| value.starts_with(prefix))
+    {
+        return false;
+    }
+    let without_scheme = if let Some((scheme, rest)) = name.split_once("://") {
+        if !matches!(scheme, "docker" | "dockerd" | "podman") || rest.is_empty() {
+            return false;
+        }
+        rest
+    } else {
+        name
+    };
+    if without_scheme.contains("://")
+        || without_scheme.starts_with('/')
+        || without_scheme.split('/').any(|seg| seg == "..")
+    {
+        return false;
+    }
+    let lower = without_scheme.to_ascii_lowercase();
+    ![".sqsh", ".squashfs", ".sif"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+/// Structural origin of an interpolated or environment value for redaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ValueOrigin {
+    /// Declared via the top-level `secrets:` block; always redacted regardless
+    /// of key name.
+    DeclaredSecret,
+    /// Ordinary variable or environment entry; redacted by name heuristic or
+    /// value match against known secrets.
+    Standard,
+}
 
 /// Returns `true` when *name* matches the sensitive-name heuristic.
 #[must_use]
@@ -72,23 +139,13 @@ pub(crate) fn name_matched_secret_values<'a>(
     values
 }
 
-/// Include credentials interpolated from the environment under an ordinary
-/// key when persisting diagnostics or preparing data for publication.
-pub(crate) fn diagnostic_secret_values(
-    context: &crate::context::ResolvedContext,
-) -> BTreeSet<String> {
-    let mut values = context.secret_values();
-    values.extend(name_matched_secret_values(&context.interpolation_vars));
-    values
-}
-
-/// Returns `true` when a value with *name* and optional *source* must be
-/// redacted. A [`ValueSource::Secret`] is always sensitive regardless of name.
+/// Returns `true` when a value with *name* and *origin* must be redacted.
+/// [`ValueOrigin::DeclaredSecret`] is always sensitive regardless of name.
 #[must_use]
-pub(crate) fn is_sensitive(name: &str, source: Option<ValueSource>) -> bool {
-    match source {
-        Some(ValueSource::Secret) => true,
-        _ => is_sensitive_name(name),
+pub(crate) fn is_sensitive(name: &str, origin: ValueOrigin) -> bool {
+    match origin {
+        ValueOrigin::DeclaredSecret => true,
+        ValueOrigin::Standard => is_sensitive_name(name),
     }
 }
 
@@ -97,14 +154,14 @@ pub(crate) fn is_sensitive(name: &str, source: Option<ValueSource>) -> bool {
 pub(crate) fn redact_value(
     name: &str,
     value: &str,
-    source: Option<ValueSource>,
+    origin: ValueOrigin,
     secret_values: &BTreeSet<String>,
     show_values: bool,
 ) -> String {
     if show_values {
         return value.to_string();
     }
-    if is_sensitive(name, source) {
+    if is_sensitive(name, origin) {
         REDACTED_PLACEHOLDER.to_string()
     } else {
         redact_secret_value(value, secret_values)
@@ -126,84 +183,16 @@ pub(crate) fn redact_env_map(
         .map(|(key, value)| {
             (
                 key.clone(),
-                redact_value(key, value, None, secret_values, show_values),
+                redact_value(
+                    key,
+                    value,
+                    ValueOrigin::Standard,
+                    secret_values,
+                    show_values,
+                ),
             )
         })
         .collect()
-}
-
-/// Redacts secret values from the runtime-plan strings that text renderers may
-/// print directly, such as resolved argv, environment values, mounts, and
-/// prepare commands.
-#[must_use]
-pub(crate) fn redacted_runtime_plan(
-    plan: &RuntimePlan,
-    secret_values: &BTreeSet<String>,
-    show_values: bool,
-) -> RuntimePlan {
-    if show_values {
-        return plan.clone();
-    }
-    let mut plan = plan.clone();
-    for service in &mut plan.ordered_services {
-        service.execution = redact_execution(&service.execution, secret_values);
-        service.environment = service
-            .environment
-            .iter()
-            .map(|(key, value)| {
-                (
-                    key.clone(),
-                    redact_value(key, value, None, secret_values, false),
-                )
-            })
-            .collect();
-        service.volumes = service
-            .volumes
-            .iter()
-            .map(|value| redact_freeform_string(value, secret_values, false))
-            .collect();
-        service.working_dir = service
-            .working_dir
-            .as_deref()
-            .map(|value| redact_freeform_string(value, secret_values, false));
-        if let Some(prepare) = &mut service.prepare {
-            prepare.commands = prepare
-                .commands
-                .iter()
-                .map(|value| redact_freeform_string(value, secret_values, false))
-                .collect();
-            prepare.mounts = prepare
-                .mounts
-                .iter()
-                .map(|value| redact_freeform_string(value, secret_values, false))
-                .collect();
-            prepare.env = prepare
-                .env
-                .iter()
-                .map(|(key, value)| {
-                    (
-                        key.clone(),
-                        redact_value(key, value, None, secret_values, false),
-                    )
-                })
-                .collect();
-        }
-    }
-    plan
-}
-
-fn redact_execution(execution: &ExecutionSpec, secret_values: &BTreeSet<String>) -> ExecutionSpec {
-    match execution {
-        ExecutionSpec::ImageDefault => ExecutionSpec::ImageDefault,
-        ExecutionSpec::Shell(value) => {
-            ExecutionSpec::Shell(redact_freeform_string(value, secret_values, false))
-        }
-        ExecutionSpec::Exec(argv) => ExecutionSpec::Exec(
-            argv.iter()
-                .map(|value| redact_freeform_string(value, secret_values, false))
-                .collect(),
-        ),
-    }
 }
 
 /// Redacts known secret substrings from a free-form string unless values are
@@ -463,8 +452,8 @@ fn replace_secret_substrings_with_sorted<S: AsRef<str>>(
             let end = pos + REDACTED_PLACEHOLDER.len();
             protected.push((pos, end));
             scan = end;
-        } else if rest.starts_with("<redacted-path>") {
-            let end = pos + "<redacted-path>".len();
+        } else if rest.starts_with(REDACTED_PATH_PLACEHOLDER) {
+            let end = pos + REDACTED_PATH_PLACEHOLDER.len();
             protected.push((pos, end));
             scan = end;
         } else {
@@ -980,7 +969,7 @@ impl PublishRedactor {
                         SbatchDirectiveAction::RedactPath => {
                             self.paths_scrubbed += 1;
                             self.rules_applied.insert("host_path_scrubbing");
-                            "<redacted-path>".to_string()
+                            REDACTED_PATH_PLACEHOLDER.to_string()
                         }
                         SbatchDirectiveAction::RedactValue(rule_name) => {
                             self.credential_patterns_scrubbed += 1;
@@ -1040,7 +1029,8 @@ impl PublishRedactor {
                     if !out.contains(root.as_str()) {
                         continue;
                     }
-                    let (replaced, count) = replace_path_prefix(&out, root, "<redacted-path>");
+                    let (replaced, count) =
+                        replace_path_prefix(&out, root, REDACTED_PATH_PLACEHOLDER);
                     if count > 0 {
                         out = std::borrow::Cow::Owned(replaced);
                         self.paths_scrubbed += count;
@@ -1754,9 +1744,31 @@ mod tests {
 
     #[test]
     fn secret_source_overrides_benign_name() {
-        assert!(is_sensitive("workspace", Some(ValueSource::Secret)));
-        assert!(!is_sensitive("workspace", Some(ValueSource::ProcessEnv)));
-        assert!(!is_sensitive("workspace", None));
+        assert!(is_sensitive("workspace", ValueOrigin::DeclaredSecret));
+        assert!(!is_sensitive("workspace", ValueOrigin::Standard));
+    }
+
+    #[test]
+    fn public_image_ref_accepts_registry_refs_and_rejects_local_or_private_paths() {
+        assert!(is_public_image_ref("nvcr.io/nvidia/pytorch:24.01"));
+        assert!(is_public_image_ref(&format!(
+            "docker://ghcr.io/org/app@sha256:{}",
+            "a".repeat(64)
+        )));
+        assert!(!is_public_image_ref(&format!(
+            "docker://ghcr.io/org/app@sha256:{}",
+            "a".repeat(63)
+        )));
+        assert!(!is_public_image_ref("oras://registry/img:v1"));
+        assert!(!is_public_image_ref("docker://foo/bar/../baz"));
+        assert!(!is_public_image_ref("docker:///abs/path"));
+        assert!(!is_public_image_ref("/opt/images/train.sqsh"));
+        assert!(!is_public_image_ref("registry.io/img.sif"));
+        assert!(!is_public_image_ref("alpine image:latest"));
+        assert_eq!(
+            redacted_image_placeholder("trainer"),
+            "<redacted-image:trainer>"
+        );
     }
 
     #[test]
@@ -2120,33 +2132,43 @@ mod tests {
     }
 
     #[test]
-    fn redact_value_env_map_and_runtime_plan_scrub_embedded_secrets_in_ordinary_vars() {
-        use std::path::PathBuf;
-
-        use hpc_compose::planner::{ImageSource, PreparedImageSpec, ServicePlacement};
-        use hpc_compose::runtime_plan::RuntimeService;
-        use hpc_compose::spec::{
-            RuntimeConfig, ServiceFailurePolicy, ServiceSlurmConfig, SlurmConfig,
-        };
-
+    fn redact_value_and_env_map_scrub_embedded_secrets_in_ordinary_vars() {
         let secret_values = BTreeSet::from(["db-pass-9876".to_string(), "pin".to_string()]);
         let dsn = "postgres://u:db-pass-9876@db/prod";
 
         assert_eq!(
-            redact_value("DATABASE_URL", dsn, None, &secret_values, false),
+            redact_value(
+                "DATABASE_URL",
+                dsn,
+                ValueOrigin::Standard,
+                &secret_values,
+                false
+            ),
             "postgres://u:<redacted>@db/prod"
         );
         assert_eq!(
-            redact_value("DATABASE_URL", dsn, None, &secret_values, true),
+            redact_value(
+                "DATABASE_URL",
+                dsn,
+                ValueOrigin::Standard,
+                &secret_values,
+                true
+            ),
             dsn
         );
         // Short secrets still redact on exact match without over-redacting substrings.
         assert_eq!(
-            redact_value("CODE", "pin", None, &secret_values, false),
+            redact_value("CODE", "pin", ValueOrigin::Standard, &secret_values, false),
             "<redacted>"
         );
         assert_eq!(
-            redact_value("NOTE", "spinner", None, &secret_values, false),
+            redact_value(
+                "NOTE",
+                "spinner",
+                ValueOrigin::Standard,
+                &secret_values,
+                false
+            ),
             "spinner"
         );
 
@@ -2160,54 +2182,6 @@ mod tests {
             "postgres://u:<redacted>@db/prod"
         );
         assert_eq!(redacted_map["MODEL"], "llama");
-
-        let plan = RuntimePlan {
-            name: "demo".to_string(),
-            cache_dir: PathBuf::from("/shared/cache"),
-            runtime: RuntimeConfig::default(),
-            slurm: SlurmConfig::default(),
-            ordered_services: vec![RuntimeService {
-                read_only: false,
-                name: "app".to_string(),
-                runtime_image: PathBuf::from("/shared/cache/app.sqsh"),
-                execution: ExecutionSpec::Shell("echo ok".to_string()),
-                environment: vec![("DATABASE_URL".to_string(), dsn.to_string())],
-                volumes: Vec::new(),
-                working_dir: None,
-                wrap: None,
-                depends_on: Vec::new(),
-                readiness: None,
-                assertions: None,
-                failure_policy: ServiceFailurePolicy::default(),
-                placement: ServicePlacement::default(),
-                slurm: ServiceSlurmConfig::default(),
-                prepare: Some(PreparedImageSpec {
-                    commands: vec!["echo prep".to_string()],
-                    mounts: Vec::new(),
-                    env: vec![("ENDPOINT".to_string(), dsn.to_string())],
-                    root: true,
-                    force_rebuild: false,
-                }),
-                source: ImageSource::Remote("docker://alpine:3.20".to_string()),
-            }],
-        };
-
-        let redacted_plan = redacted_runtime_plan(&plan, &secret_values, false);
-        let svc = &redacted_plan.ordered_services[0];
-        assert_eq!(
-            svc.environment,
-            vec![(
-                "DATABASE_URL".to_string(),
-                "postgres://u:<redacted>@db/prod".to_string()
-            )]
-        );
-        assert_eq!(
-            svc.prepare.as_ref().expect("prepare").env,
-            vec![(
-                "ENDPOINT".to_string(),
-                "postgres://u:<redacted>@db/prod".to_string()
-            )]
-        );
     }
 
     #[test]

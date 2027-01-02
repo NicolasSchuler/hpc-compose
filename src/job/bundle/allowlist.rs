@@ -14,7 +14,10 @@ use sha2::{Digest, Sha256};
 use crate::job::file_digest::sha256_file;
 use crate::job::model::SubmissionRecord;
 pub use crate::redaction::RedactionSummary;
-use crate::redaction::{PublishRedactor, REDACTED_PLACEHOLDER, RedactKind, redact_yaml_value};
+use crate::redaction::{
+    PublishRedactor, REDACTED_CACHE_DIR_PLACEHOLDER, REDACTED_PLACEHOLDER, RedactKind,
+    is_public_image_ref, redact_yaml_value, redacted_image_placeholder,
+};
 use crate::secure_io;
 use crate::tracked_paths::{self, MetricsFile};
 
@@ -735,7 +738,7 @@ pub(super) fn redact_config_snapshot_yaml_with_scope(
                 aliased_slurm_fields.push((section, field, alias.clone()));
             }
         }
-        scrub_yaml_path_field(slurm, "cache_dir", "<redacted-cache-dir>", redactor);
+        scrub_yaml_path_field(slurm, "cache_dir", REDACTED_CACHE_DIR_PLACEHOLDER, redactor);
         if let Some(phases) = slurm.get_mut("phases") {
             if let Some(entries) = phases.as_sequence_mut() {
                 for phase in entries {
@@ -914,11 +917,11 @@ pub(super) fn redact_config_snapshot_yaml_with_scope(
             }
             if let Some(image) = service.get_mut("image")
                 && let Some(raw) = image.as_str()
-                && !crate::job::model::public_image_reference(raw)
+                && !is_public_image_ref(raw)
             {
                 let name = name.as_str()?;
                 *image = Value::String(
-                    redactor.scrub_path_value(raw, &format!("<redacted-image:{name}>")),
+                    redactor.scrub_path_value(raw, &redacted_image_placeholder(name)),
                 );
             }
         }

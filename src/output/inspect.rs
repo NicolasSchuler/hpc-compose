@@ -183,13 +183,99 @@ impl PlanInspection {
             })
             .collect();
         Self {
-            display: crate::redaction::redacted_runtime_plan(plan, secrets, false),
+            display: redacted_runtime_plan(plan, secrets, false),
             reuse,
         }
     }
 
     pub(crate) fn reuse_for(&self, service: &RuntimeService) -> ReuseExpectation {
         self.reuse[&service.name]
+    }
+}
+
+/// Redacts secret values from the runtime-plan strings that text renderers may
+/// print directly, such as resolved argv, environment values, mounts, and
+/// prepare commands.
+#[must_use]
+fn redacted_runtime_plan(
+    plan: &RuntimePlan,
+    secret_values: &BTreeSet<String>,
+    show_values: bool,
+) -> RuntimePlan {
+    if show_values {
+        return plan.clone();
+    }
+    let mut plan = plan.clone();
+    for service in &mut plan.ordered_services {
+        service.execution = redact_execution(&service.execution, secret_values);
+        service.environment = service
+            .environment
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    crate::redaction::redact_value(
+                        key,
+                        value,
+                        crate::redaction::ValueOrigin::Standard,
+                        secret_values,
+                        false,
+                    ),
+                )
+            })
+            .collect();
+        service.volumes = service
+            .volumes
+            .iter()
+            .map(|value| crate::redaction::redact_freeform_string(value, secret_values, false))
+            .collect();
+        service.working_dir = service
+            .working_dir
+            .as_deref()
+            .map(|value| crate::redaction::redact_freeform_string(value, secret_values, false));
+        if let Some(prepare) = &mut service.prepare {
+            prepare.commands = prepare
+                .commands
+                .iter()
+                .map(|value| crate::redaction::redact_freeform_string(value, secret_values, false))
+                .collect();
+            prepare.mounts = prepare
+                .mounts
+                .iter()
+                .map(|value| crate::redaction::redact_freeform_string(value, secret_values, false))
+                .collect();
+            prepare.env = prepare
+                .env
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        crate::redaction::redact_value(
+                            key,
+                            value,
+                            crate::redaction::ValueOrigin::Standard,
+                            secret_values,
+                            false,
+                        ),
+                    )
+                })
+                .collect();
+        }
+    }
+    plan
+}
+
+fn redact_execution(execution: &ExecutionSpec, secret_values: &BTreeSet<String>) -> ExecutionSpec {
+    match execution {
+        ExecutionSpec::ImageDefault => ExecutionSpec::ImageDefault,
+        ExecutionSpec::Shell(value) => ExecutionSpec::Shell(
+            crate::redaction::redact_freeform_string(value, secret_values, false),
+        ),
+        ExecutionSpec::Exec(argv) => ExecutionSpec::Exec(
+            argv.iter()
+                .map(|value| crate::redaction::redact_freeform_string(value, secret_values, false))
+                .collect(),
+        ),
     }
 }
 
@@ -1428,4 +1514,67 @@ pub(super) fn format_dependencies(dependencies: &[ServiceDependency]) -> String 
         ));
     }
     formatted.join(",")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacted_runtime_plan_scrubs_service_and_prepare_env_secrets() {
+        use hpc_compose::planner::{PreparedImageSpec, ServicePlacement};
+        use hpc_compose::spec::{
+            RuntimeConfig, ServiceFailurePolicy, ServiceSlurmConfig, SlurmConfig,
+        };
+
+        let secret_values = BTreeSet::from(["db-pass-9876".to_string()]);
+        let dsn = "postgres://u:db-pass-9876@db/prod";
+        let plan = RuntimePlan {
+            name: "demo".to_string(),
+            cache_dir: PathBuf::from("/shared/cache"),
+            runtime: RuntimeConfig::default(),
+            slurm: SlurmConfig::default(),
+            ordered_services: vec![RuntimeService {
+                read_only: false,
+                name: "app".to_string(),
+                runtime_image: PathBuf::from("/shared/cache/app.sqsh"),
+                execution: ExecutionSpec::Shell("echo ok".to_string()),
+                environment: vec![("DATABASE_URL".to_string(), dsn.to_string())],
+                volumes: Vec::new(),
+                working_dir: None,
+                wrap: None,
+                depends_on: Vec::new(),
+                readiness: None,
+                assertions: None,
+                failure_policy: ServiceFailurePolicy::default(),
+                placement: ServicePlacement::default(),
+                slurm: ServiceSlurmConfig::default(),
+                prepare: Some(PreparedImageSpec {
+                    commands: vec!["echo prep".to_string()],
+                    mounts: Vec::new(),
+                    env: vec![("ENDPOINT".to_string(), dsn.to_string())],
+                    root: true,
+                    force_rebuild: false,
+                }),
+                source: ImageSource::Remote("docker://alpine:3.20".to_string()),
+            }],
+        };
+
+        let redacted_plan = redacted_runtime_plan(&plan, &secret_values, false);
+        let svc = &redacted_plan.ordered_services[0];
+        assert_eq!(
+            svc.environment,
+            vec![(
+                "DATABASE_URL".to_string(),
+                "postgres://u:<redacted>@db/prod".to_string()
+            )]
+        );
+        assert_eq!(
+            svc.prepare.as_ref().expect("prepare").env,
+            vec![(
+                "ENDPOINT".to_string(),
+                "postgres://u:<redacted>@db/prod".to_string()
+            )]
+        );
+    }
 }

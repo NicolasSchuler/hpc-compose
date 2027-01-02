@@ -693,23 +693,7 @@ const LAYERS: &[(&str, u8)] = &[
 /// Explicitly tracked upward edges `(from, to, reason)`. Adding a new upward
 /// edge fails CI unless it is justified here; fixing a tracked exception must
 /// also remove it from this table.
-const ALLOWED_EXCEPTIONS: &[(&str, &str, &str)] = &[
-    (
-        "redaction",
-        "context",
-        "ARCH-05 tracked debt: diagnostic_secret_values lives in redaction until moved to commands::load",
-    ),
-    (
-        "redaction",
-        "planner",
-        "ARCH-05 tracked debt: redacted_runtime_plan lives in redaction until moved to output",
-    ),
-    (
-        "redaction",
-        "runtime_plan",
-        "ARCH-05 tracked debt: redacted_runtime_plan lives in redaction until moved to output",
-    ),
-];
+const ALLOWED_EXCEPTIONS: &[(&str, &str, &str)] = &[];
 
 #[test]
 fn top_level_module_layers_are_enforced() {

@@ -333,7 +333,7 @@ pub(crate) fn remote_diff_against_spec(
         )?;
     let current_yaml = crate::job::repository::effective_config_snapshot_yaml(
         &effective_config,
-        &crate::redaction::diagnostic_secret_values(context),
+        &context.diagnostic_secret_values(),
     )?;
     let project_dir = remote_stage_root(context, &context.compose_file.value)?;
     let local_cache_path = Path::new(&effective_config.slurm.cache_dir);

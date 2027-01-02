@@ -650,6 +650,17 @@ impl ResolvedContext {
         secret_value_set(&self.interpolation_vars, &self.interpolation_var_sources)
     }
 
+    /// Includes credentials interpolated from the environment under an ordinary
+    /// key when persisting diagnostics or preparing data for publication.
+    #[must_use]
+    pub(crate) fn diagnostic_secret_values(&self) -> BTreeSet<String> {
+        let mut values = self.secret_values();
+        values.extend(crate::redaction::name_matched_secret_values(
+            &self.interpolation_vars,
+        ));
+        values
+    }
+
     /// Returns the full ordered Compose file stack (always non-empty; falls
     /// back to `[self.compose_file.value]` when `compose_files` is empty).
     #[must_use]

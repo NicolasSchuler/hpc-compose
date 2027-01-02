@@ -810,7 +810,7 @@ pub(crate) fn shell_service(
         &record,
         &service_name,
         &loaded.effective_config,
-        &crate::redaction::diagnostic_secret_values(&tracked_context),
+        &tracked_context.diagnostic_secret_values(),
         allow_drift,
     )?;
 
@@ -1171,7 +1171,7 @@ fn notebook_failure_log_tail(path: &Path, redacted_values: &BTreeSet<String>) ->
 /// Values a notebook failure report must never print: every resolved secret
 /// plus the notebook's own access token.
 fn notebook_redacted_values(context: &ResolvedContext, token: &str) -> BTreeSet<String> {
-    let mut values = crate::redaction::diagnostic_secret_values(context);
+    let mut values = context.diagnostic_secret_values();
     if !token.is_empty() {
         values.insert(token.to_string());
     }

@@ -81,7 +81,7 @@ fn collect_publish_secrets_with_warn(
     mut on_warn: impl FnMut(String),
 ) -> BTreeSet<String> {
     let collect_context_secrets = |ctx: &ResolvedContext, out: &mut BTreeSet<String>| {
-        out.extend(crate::redaction::diagnostic_secret_values(ctx));
+        out.extend(ctx.diagnostic_secret_values());
     };
     let mut known_secrets = BTreeSet::new();
     if let Some(ctx) = context {

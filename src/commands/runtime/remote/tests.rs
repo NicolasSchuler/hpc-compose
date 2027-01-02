@@ -2415,7 +2415,7 @@ fn remote_diff_against_spec_redacts_name_matched_env_secrets_with_diagnostic_val
     .expect("load effective");
     let redacted_yaml = crate::job::repository::effective_config_snapshot_yaml(
         &effective,
-        &crate::redaction::diagnostic_secret_values(&ctx),
+        &ctx.diagnostic_secret_values(),
     )
     .expect("snapshot yaml");
     assert!(!redacted_yaml.contains("super-secret-token-value-1234"));

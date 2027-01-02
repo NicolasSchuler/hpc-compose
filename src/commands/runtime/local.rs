@@ -728,7 +728,7 @@ where
     )?;
     let effective_config_yaml = crate::job::repository::effective_config_snapshot_yaml(
         &effective_config,
-        &crate::redaction::diagnostic_secret_values(context),
+        &context.diagnostic_secret_values(),
     )?;
     precheck(&runtime_plan)?;
     let submit_dir = env::current_dir().context("failed to determine submit working directory")?;
