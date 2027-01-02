@@ -35,56 +35,80 @@ use super::watchdog::{
 };
 
 /// Local consistency report for a tracked job status snapshot.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct StatusVerificationReport {
+    /// Schema version of the verification report (`1`).
     pub schema_version: u32,
+    /// `true` when zero error-severity checks failed.
     pub ok: bool,
+    /// Number of failed checks with `error` severity.
     pub errors: usize,
+    /// Number of failed checks with `warning` severity.
     pub warnings: usize,
+    /// Individual consistency checks evaluated for this job.
     pub checks: Vec<StatusVerificationCheck>,
 }
 
 /// One verification check result.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct StatusVerificationCheck {
+    /// Stable machine-readable check identifier.
     pub id: String,
+    /// Severity level (`error`, `warning`, or `info`).
     pub severity: String,
+    /// Outcome status (`pass`, `warn`, `fail`, or `skip`).
     pub status: String,
+    /// Short one-line summary of the check result.
     pub summary: String,
+    /// Optional extended diagnostic detail explaining the finding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Optional actionable follow-up suggestion for the operator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<String>,
 }
 
 /// Combined tracked-job status returned by the `status` command.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct StatusSnapshot {
+    /// Tracked submission metadata (projected via the public observation view on wire).
     #[schemars(with = "super::model::PublicSubmission<'static>")]
     #[serde(serialize_with = "SubmissionRecord::serialize_observation")]
     pub record: SubmissionRecord,
+    /// Observed Slurm or local scheduler status for the job.
     pub scheduler: SchedulerStatus,
+    /// Queue-wait reason and estimated start diagnostics while pending, when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_diagnostics: Option<QueueDiagnostics>,
+    /// Per-task summary for Slurm job arrays, when the job is an array.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub array: Option<ArrayStatusSnapshot>,
+    /// Optional local consistency verification report (`status --verify`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<StatusVerificationReport>,
+    /// Active per-job service log directory.
     pub log_dir: PathBuf,
+    /// Existence and size metadata for the Slurm batch output log.
     pub batch_log: BatchLogStatus,
+    /// Per-service runtime status rows in dependency order.
     pub services: Vec<PsServiceRow>,
+    /// Per-collector telemetry node-coverage summaries, when metrics exist.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub telemetry_coverage: Vec<CollectorCoverageSummary>,
+    /// Stall/idle watchdog evaluation snapshot, when configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watchdog: Option<WatchdogSnapshot>,
+    /// Active restart attempt index, if recorded in `state.json`.
     pub attempt: Option<u32>,
+    /// Whether this attempt resumed from prior checkpoints, if recorded.
     pub is_resume: Option<bool>,
+    /// Shared resume directory for this attempt, if configured.
     pub resume_dir: Option<PathBuf>,
+    /// Deterministic job-fact attention summary.
     pub attention: AttentionSummary,
+    /// Observer transport freshness summary.
     pub freshness: FreshnessSummary,
+    /// Compact live phase progression strip derived from `events.jsonl`, when phases exist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase_strip: Option<LivePhaseStrip>,
     /// Unix time the job started, as every elapsed-time and walltime display

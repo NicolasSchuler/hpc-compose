@@ -1,3 +1,5 @@
+//! Slurm and local batch stdout/stderr log path resolution from runtime plans.
+
 use std::env;
 use std::path::{Path, PathBuf};
 

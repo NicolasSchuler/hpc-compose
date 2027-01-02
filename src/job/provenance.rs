@@ -69,18 +69,19 @@ pub fn service_wrap_provenance(argv: &[String]) -> ServiceWrapProvenance {
 }
 
 /// Git state captured at submit time; only populated inside a working tree.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct GitProvenance {
+    /// Full lowercase hexadecimal `HEAD` commit SHA at submit time.
     pub sha: String,
+    /// `true` when the working tree had uncommitted changes at submit time.
     pub dirty: bool,
+    /// Active local branch name at submit time, when attached to a branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
 }
 
 /// Content-addressed digests captured for one service's container image at
 /// prepare/submit time.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct ResolvedImageDigest {
     /// Lowercase hex SHA-256 of the materialized runtime image artifact
@@ -109,12 +110,14 @@ pub struct ResolvedImageDigest {
 }
 
 /// Provenance pinned into a tracked submission record. Descriptive only.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct JobProvenance {
+    /// `hpc-compose` crate version that built and submitted the job.
     pub tool_version: String,
+    /// Git working-tree metadata when submitted from inside a git repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<GitProvenance>,
+    /// Per-service container image references recorded at submit time.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub image_refs: BTreeMap<String, String>,
     /// Per-service resolved container image digests captured during `prepare`

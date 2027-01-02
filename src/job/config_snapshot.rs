@@ -1,3 +1,5 @@
+//! Typed deserialization and query helpers for persisted effective Compose config snapshots.
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
@@ -547,6 +549,8 @@ fn de_devices<'de, D: Deserializer<'de>>(
 
 #[cfg(test)]
 mod tests {
+    //! Typed deserialization and query helpers for persisted effective Compose config snapshots.
+
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
 

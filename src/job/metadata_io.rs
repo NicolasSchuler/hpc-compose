@@ -1,3 +1,5 @@
+//! Atomic owner-only JSON metadata read/write helpers for `.hpc-compose/` records.
+
 use std::fs;
 use std::path::Path;
 

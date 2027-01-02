@@ -1,3 +1,5 @@
+//! Core tracked-job data model, schema versions, public observation projections, and resource-field metadata.
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -8,48 +10,66 @@ use super::provenance::JobProvenance;
 pub(super) const SUBMISSION_SCHEMA_VERSION: u32 = 3;
 
 /// Metadata persisted for a submitted job tracked under `.hpc-compose/`.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SubmissionRecord {
+    /// On-disk submission record schema version.
     pub schema_version: u32,
+    /// Execution backend that launched this submission (`slurm` or `local`).
     #[serde(default = "default_submission_backend")]
     pub backend: SubmissionBackend,
+    /// Submission flow kind (`main`, `run`, or `notebook`).
     #[serde(default = "default_submission_kind")]
     pub kind: SubmissionKind,
+    /// Scheduler or local supervisor job identifier.
     pub job_id: String,
+    /// Unix timestamp (seconds) when the job was submitted.
     pub submitted_at: u64,
+    /// Primary Compose specification file path for this submission.
     pub compose_file: PathBuf,
     /// Ordered overlay Compose files merged on top of `compose_file`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlay_files: Vec<PathBuf>,
+    /// Working directory from which the job was submitted.
     pub submit_dir: PathBuf,
+    /// Rendered batch script path submitted to the backend.
     pub script_path: PathBuf,
+    /// Shared cache directory configured for container images and staged assets.
     pub cache_dir: PathBuf,
     /// Resolved `slurm.runtime_root` override (the parent of `<job_id>/`).
     /// `None` when the default `<submit_dir>/.hpc-compose` layout is used;
     /// readers fall back to that default via `runtime_job_root_for_record`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_root: Option<PathBuf>,
+    /// Path to the Slurm batch stdout/stderr output file.
     pub batch_log: PathBuf,
     /// True when `batch_log` is the hpc-compose-owned default path and can be
     /// removed by tracked-job cleanup. False for user-pinned `slurm.output`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub batch_log_managed: bool,
+    /// Per-service runtime log paths keyed by service name.
     pub service_logs: BTreeMap<String, PathBuf>,
+    /// Configured `slurm.artifacts.export_dir` destination, when enabled.
     #[serde(default)]
     pub artifact_export_dir: Option<String>,
+    /// Shared checkpoint/resume directory configured via `slurm.resume`, if any.
     #[serde(default)]
     pub resume_dir: Option<PathBuf>,
+    /// Target service name for single-service `run` submissions.
     #[serde(default)]
     pub service_name: Option<String>,
+    /// Explicit command override supplied for single-service `run` submissions.
     #[serde(default)]
     pub command_override: Option<Vec<String>>,
+    /// Requested walltime parsed from the spec at submit time.
     #[serde(default)]
     pub requested_walltime: Option<RequestedWalltime>,
+    /// Slurm `--array` specification when submitted as a job array.
     #[serde(default)]
     pub slurm_array: Option<String>,
+    /// Redacted effective Compose YAML snapshot persisted at submit time.
     #[serde(default)]
     pub config_snapshot_yaml: Option<String>,
+    /// Cache artifact paths recorded during `prepare` for GC protection.
     #[serde(default)]
     pub cached_artifacts: Vec<PathBuf>,
     /// Best-effort provenance pinned at submit time (tool version, git state,
@@ -292,12 +312,15 @@ pub enum LineageRelation {
 }
 
 /// Parent-child lineage edge stored on a tracked submission record.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct JobLineage {
+    /// Immediate predecessor job identifier.
     pub parent_job_id: String,
+    /// Original root job identifier at the start of the lineage chain.
     pub root_job_id: String,
+    /// Relationship linking this job to its predecessor (`resume`, `rerun`, or `derived`).
     pub relation: LineageRelation,
+    /// Primary Compose file path of the parent submission, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_compose_file: Option<PathBuf>,
 }
@@ -360,10 +383,11 @@ pub enum SubmissionKind {
 }
 
 /// Parsed requested allocation walltime persisted with a tracked record.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct RequestedWalltime {
+    /// Original Slurm walltime string from the Compose specification (e.g. `02:00:00`).
     pub original: String,
+    /// Parsed walltime duration in whole seconds.
     pub seconds: u64,
 }
 

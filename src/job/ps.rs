@@ -1,3 +1,5 @@
+//! Compose-style per-service snapshot projection for the `ps` command.
+
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -13,20 +15,28 @@ use super::status::{
 };
 
 /// Compose-style per-service snapshot returned by `ps`.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PsSnapshot {
+    /// Tracked submission metadata (projected via the public observation view on wire).
     #[schemars(with = "super::model::PublicSubmission<'static>")]
     #[serde(serialize_with = "SubmissionRecord::serialize_observation")]
     pub record: SubmissionRecord,
+    /// Observed Slurm or local scheduler status for the job.
     pub scheduler: SchedulerStatus,
+    /// Queue-wait diagnostics while pending, when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_diagnostics: Option<QueueDiagnostics>,
+    /// Active per-job service log directory.
     pub log_dir: PathBuf,
+    /// Per-service runtime status rows in dependency order.
     pub services: Vec<PsServiceRow>,
+    /// Active restart attempt index, if recorded in `state.json`.
     pub attempt: Option<u32>,
+    /// Whether this attempt resumed from prior checkpoints, if recorded.
     pub is_resume: Option<bool>,
+    /// Shared resume directory for this attempt, if configured.
     pub resume_dir: Option<PathBuf>,
+    /// Compact live phase progression strip derived from `events.jsonl`, when phases exist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase_strip: Option<LivePhaseStrip>,
     /// Unix time the job started, copied from

@@ -1,3 +1,5 @@
+//! Streaming SHA-256 file and byte-slice hashing helpers with test-only read instrumentation.
+
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;

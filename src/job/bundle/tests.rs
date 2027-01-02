@@ -1617,7 +1617,7 @@ services:
 }
 
 #[test]
-fn ana04_feat25_redacted_fingerprints_detect_input_changes_without_leaking_values() {
+fn redacted_fingerprints_detect_input_changes_without_leaking_values() {
     let mut redactor_a = PublishRedactor::new();
     let mut redactor_b = PublishRedactor::new();
     let mut redactor_c = PublishRedactor::new();

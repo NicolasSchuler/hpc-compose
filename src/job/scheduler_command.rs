@@ -1,3 +1,5 @@
+//! Bounded subprocess execution helpers for Slurm scheduler queries (`squeue`, `sacct`, `sstat`).
+
 use std::error::Error;
 use std::fmt;
 use std::process::{Command, Output};

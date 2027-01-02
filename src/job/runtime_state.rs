@@ -1,3 +1,5 @@
+//! Supervisor-written `state.json` schema, wire enums, and bounded runtime state readers.
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -400,13 +402,17 @@ impl<'de> Deserialize<'de> for AssertionStatus {
 }
 
 /// Best-effort first service failure observed by the runtime supervisor.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct FirstFailure {
+    /// Name of the service that recorded the first failure.
     pub service: String,
+    /// Non-zero exit code reported for the first failure.
     pub exit_code: i32,
+    /// Unix timestamp (seconds) when the first failure occurred, when recorded.
     pub at_unix: Option<u64>,
+    /// Compute node where the first failure occurred, when recorded.
     pub node: Option<String>,
+    /// Process rank where the first failure occurred, when recorded.
     pub rank: Option<String>,
 }
 
@@ -435,130 +441,183 @@ impl FirstFailure {
 }
 
 /// Canonical deserializer/serializer for supervisor-written `state.json`.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ServiceRuntimeStateFile {
+    /// Schema version of the `state.json` payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_schema_version: Option<u32>,
+    /// Monotonic revision counter incremented on each state file write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
+    /// Unix timestamp (seconds) when the supervisor last updated `state.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at_unix: Option<u64>,
+    /// Execution backend recorded by the supervisor (`slurm` or `local`).
     #[serde(default)]
     pub backend: Option<SubmissionBackend>,
+    /// Overall job status string recorded by the supervisor.
     #[serde(default)]
     pub job_status: Option<String>,
+    /// Coarse supervisor lifecycle stage (for example `running` or `terminal`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<LifecycleStage>,
+    /// Final exit code recorded for the job supervisor.
     #[serde(default)]
     pub job_exit_code: Option<i32>,
+    /// Host PID of the running supervisor process, when active.
     #[serde(default)]
     pub supervisor_pid: Option<u32>,
+    /// Unix timestamp (seconds) when job execution started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_started_at: Option<u64>,
+    /// Unix timestamp (seconds) when job execution finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_finished_at: Option<u64>,
+    /// Attempt index (`SLURM_RESTART_COUNT`, `0` for initial run).
     #[serde(default)]
     pub attempt: Option<u32>,
+    /// Whether this attempt resumed from prior checkpoint state.
     #[serde(default)]
     pub is_resume: Option<bool>,
+    /// Shared resume directory used by this attempt, if configured.
     #[serde(default)]
     pub resume_dir: Option<PathBuf>,
+    /// Per-service runtime state entries recorded by the supervisor.
     #[serde(default)]
     pub services: Vec<ServiceRuntimeStateEntry>,
 }
 
 /// One service entry persisted inside `state.json`.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ServiceRuntimeStateEntry {
+    /// Service name as declared in the Compose specification.
     pub service_name: String,
+    /// Slurm step name assigned to this service launch, when known.
     #[serde(default)]
     pub step_name: Option<String>,
+    /// Path to this service's combined stdout/stderr log file.
     #[serde(default)]
     pub log_path: Option<PathBuf>,
+    /// Zero-based launch order index within the supervisor plan.
     #[serde(default)]
     pub launch_index: Option<u32>,
+    /// Host PID of the service launcher process, when active.
     #[serde(default)]
     pub launcher_pid: Option<u32>,
+    /// Whether the service passed its readiness check, when recorded.
     #[serde(default)]
     pub healthy: Option<bool>,
+    /// Whether the service exited cleanly with a successful completion status.
     #[serde(default)]
     pub completed_successfully: Option<bool>,
+    /// Whether an explicit readiness probe was configured for this service.
     #[serde(default)]
     pub readiness_configured: Option<bool>,
+    /// Active failure-handling policy mode for this service.
     #[serde(default)]
     pub failure_policy_mode: Option<FailurePolicyMode>,
+    /// Total supervisor restarts recorded for this service.
     #[serde(default)]
     pub restart_count: Option<u32>,
+    /// Number of restarts caused by unexpected failures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_restart_count: Option<u32>,
+    /// Unix timestamp (seconds) of the most recent restart attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_restarted_at: Option<u64>,
+    /// Configured maximum total restart count, if capped.
     #[serde(default)]
     pub max_restarts: Option<u32>,
+    /// Configured sliding restart-budget window in seconds, if any.
     #[serde(default)]
     pub window_seconds: Option<u64>,
+    /// Configured maximum restarts allowed within `window_seconds`, if any.
     #[serde(default)]
     pub max_restarts_in_window: Option<u32>,
+    /// Observed restart failures counted inside the active sliding window.
     #[serde(default)]
     pub restart_failures_in_window: Option<u32>,
+    /// Unix timestamps (seconds) of failure restarts within the sliding window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart_failure_timestamps: Option<Vec<u64>>,
+    /// Most recent process exit code recorded for this service.
     #[serde(default)]
     pub last_exit_code: Option<i32>,
+    /// Unix timestamp (seconds) when the service first started.
     #[serde(default)]
     pub started_at: Option<u64>,
+    /// Unix timestamp (seconds) when the current restart instance started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_started_at: Option<u64>,
+    /// Unix timestamp (seconds) when readiness first succeeded.
     #[serde(default)]
     pub ready_at: Option<u64>,
+    /// Unix timestamp (seconds) when the service finished.
     #[serde(default)]
     pub finished_at: Option<u64>,
+    /// Unix timestamp (seconds) until which restart backoff delays relaunch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backoff_until_unix: Option<u64>,
+    /// Recorded reason the service stopped (for example `complete_on` or `operator_stop`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<StopReason>,
+    /// Elapsed runtime duration of this service in seconds, when known.
     #[serde(default)]
     pub duration_seconds: Option<u64>,
+    /// Unix timestamp (seconds) of this service's first failure, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_failure_at: Option<u64>,
+    /// Exit code of this service's first failure, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_failure_exit_code: Option<i32>,
+    /// Node hosting this service at its first failure, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_failure_node: Option<String>,
+    /// Rank identifier of this service at its first failure, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_failure_rank: Option<String>,
+    /// Placement strategy used for this service step (e.g. `full`, `node_index`).
     #[serde(default)]
     pub placement_mode: Option<String>,
+    /// Number of nodes allocated to this service step.
     #[serde(default)]
     pub nodes: Option<u32>,
+    /// Total tasks allocated to this service step.
     #[serde(default)]
     pub ntasks: Option<u32>,
+    /// Tasks per node allocated to this service step.
     #[serde(default)]
     pub ntasks_per_node: Option<u32>,
+    /// Slurm hostlist assigned to this service step.
     #[serde(default)]
     pub nodelist: Option<String>,
+    /// Post-run assertion evaluation results for this service, if configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assertions: Option<ServiceRuntimeAssertionState>,
 }
 
 /// Post-run service assertion state persisted inside `state.json`.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ServiceRuntimeAssertionState {
+    /// Whether any post-run assertion was configured on this service.
     #[serde(default)]
     pub configured: bool,
+    /// Aggregate assertion outcome (`passed`, `failed`, or `pending`).
     #[serde(default)]
     pub status: Option<AssertionStatus>,
+    /// Expected exit code required by the assertion, if configured.
     #[serde(default)]
     pub expected_exit_code: Option<i32>,
+    /// Substring or pattern expected in exported artifacts, if configured.
     #[serde(default)]
     pub artifacts_contain: Option<String>,
+    /// Maximum allowed runtime in seconds, if configured.
     #[serde(default)]
     pub max_duration_seconds: Option<u64>,
+    /// Observed service duration in seconds evaluated against the assertion.
     #[serde(default)]
     pub duration_seconds: Option<u64>,
+    /// Human-readable list of individual assertion failure descriptions.
     #[serde(default)]
     pub failures: Vec<String>,
 }
