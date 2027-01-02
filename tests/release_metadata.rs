@@ -1457,7 +1457,7 @@ fn root_generated_sbatch_artifacts_stay_out_of_the_repo() {
 }
 
 const PINNED_BROAD_COVERAGE_REGEX: &str = "(^|/)commands/runtime/|(^|/)output/mod\\.rs$|(^|/)term\\.rs$|(^|/)progress\\.rs$|(^|/)manpages\\.rs$|(^|/)main\\.rs$|(^|/)cli/";
-const PINNED_STRICT_COVERAGE_REGEX: &str = "(^|/)cli/commands\\.rs$|(^|/)main\\.rs$";
+const PINNED_STRICT_COVERAGE_REGEX: &str = "(^|/)cli/commands/|(^|/)main\\.rs$";
 
 #[test]
 fn coverage_gate_strict_and_broad_run_in_both_justfile_and_ci() {
@@ -1741,7 +1741,8 @@ fn broad_coverage_exclusion_regex_excludes_zero_layer_0_to_2_core_files() {
     for must_be_excluded in [
         "src/main.rs",
         "/repo/src/main.rs",
-        "src/cli/commands.rs",
+        "src/cli/commands/mod.rs",
+        "src/cli/commands/authoring.rs",
         "src/commands/runtime/mod.rs",
         "src/output/mod.rs",
         "src/term.rs",
@@ -1751,6 +1752,26 @@ fn broad_coverage_exclusion_regex_excludes_zero_layer_0_to_2_core_files() {
         assert!(
             broad_re.is_match(must_be_excluded),
             "broad coverage regex should still exclude {must_be_excluded}"
+        );
+    }
+
+    let strict_re =
+        regex::Regex::new(PINNED_STRICT_COVERAGE_REGEX).expect("compile pinned strict regex");
+    for must_match in [
+        "src/main.rs",
+        "/repo/src/main.rs",
+        "src/cli/commands/mod.rs",
+        "src/cli/commands/authoring.rs",
+    ] {
+        assert!(
+            strict_re.is_match(must_match),
+            "strict coverage regex should exclude {must_match}"
+        );
+    }
+    for must_stay_covered in ["src/domain.rs", "src/cli/mod.rs", "src/commands/mod.rs"] {
+        assert!(
+            !strict_re.is_match(must_stay_covered),
+            "strict coverage regex must not exclude {must_stay_covered}"
         );
     }
 
@@ -2642,6 +2663,11 @@ fn ci_and_justfile_cover_shellcheck_js_syntax_and_companion_policy_filters() {
         "scripts/benchmark/pilot_preflight.sh",
         "scripts/ci/*.sh",
         "scripts/release/*.sh",
+        "src/render/shell/*.bash",
+        "src/render/shell/rstudio_launch.sh",
+        "src/render/shell/amd_smi_rows.py",
+        "src/commands/completions/bash_dynamic.bash",
+        "src/commands/doctor/smoke/*.bash",
     ] {
         assert!(
             shellcheck_script.contains(script),
@@ -2680,10 +2706,16 @@ fn ci_and_justfile_cover_shellcheck_js_syntax_and_companion_policy_filters() {
         .iter()
         .filter_map(serde_norway::Value::as_str)
         .collect();
-    assert!(
-        shell_filter.contains(&".githooks/pre-commit"),
-        "ci.yml shell path filter should watch .githooks/pre-commit; got {shell_filter:?}"
-    );
+    for expected in [
+        "**/*.bash",
+        "src/render/shell/amd_smi_rows.py",
+        ".githooks/pre-commit",
+    ] {
+        assert!(
+            shell_filter.contains(&expected),
+            "ci.yml shell path filter should watch {expected}; got {shell_filter:?}"
+        );
+    }
 
     for js_file in [
         "src/report/assets/ports.js",

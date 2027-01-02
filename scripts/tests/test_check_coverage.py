@@ -1,4 +1,4 @@
-"""Unit tests for scripts/check_coverage.py (TST-01)."""
+"""Unit tests for scripts/check_coverage.py."""
 
 from __future__ import annotations
 
@@ -239,13 +239,14 @@ fn another() {}
         self.assertFalse(check_coverage._is_standalone_test_file("src/report/mod.rs"))
 
     def test_handles_escaped_char_literals_before_cfg_test_mod(self) -> None:
-        source = """\
-pub fn normalize(path: &str) -> String {
+        inline_source = """\
+pub fn normalize<'a>(path: &'a str) -> String {
     let slash = path.replace('\\\\', "/");
     let quote = slash.replace('\\'', "");
     let byte_slash = b'\\\\';
     let byte_quote = b'\\'';
-    let _ = (byte_slash, byte_quote);
+    let raw = r#"keep 'single' and \\\\ untouched"#;
+    let _ = (byte_slash, byte_quote, raw);
     quote
 }
 
@@ -257,21 +258,18 @@ mod tests {
     }
 }
 """
-        self.assertEqual(check_coverage.find_cfg_test_ranges(source), [(10, 16)])
+        self.assertEqual(check_coverage.find_cfg_test_ranges(inline_source), [(11, 17)])
 
-        series_rs = (REPO_ROOT / "src/report/series/mod.rs").read_text(encoding="utf-8")
-        series_ranges = check_coverage.find_cfg_test_ranges(series_rs)
-        mod_tests_line = next(
-            idx
-            for idx, line in enumerate(series_rs.splitlines(), 1)
-            if line.strip() == "mod tests {"
-        )
-        cfg_test_line = mod_tests_line - 1
-        total_lines = len(series_rs.splitlines())
-        self.assertTrue(
-            any(start <= cfg_test_line and end == total_lines for start, end in series_ranges),
-            f"src/report/series/mod.rs #[cfg(test)] mod tests at line {cfg_test_line}..={total_lines} not covered: {series_ranges}",
-        )
+        external_source = """\
+pub fn escape_single_quotes(value: &str) -> String {
+    value.replace('\\\\', "/").replace('\\'', "\\\\'")
+}
+
+#[cfg(test)]
+#[path = "sibling_tests.rs"]
+mod tests;
+"""
+        self.assertEqual(check_coverage.find_cfg_test_ranges(external_source), [(5, 7)])
 
 
 class TestFilterLcov(unittest.TestCase):

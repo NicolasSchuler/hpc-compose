@@ -97,6 +97,8 @@ jobs:
               - '.github/workflows/ci.yml'
             shell:
               - '**/*.sh'
+              - '**/*.bash'
+              - 'src/render/shell/amd_smi_rows.py'
               - '.githooks/pre-commit'
               - 'dev-cluster/simgpu/nvidia-smi'
               - '.github/workflows/ci.yml'
@@ -799,7 +801,7 @@ jobs:
           # gate (kept in sync by tests/release_metadata.rs). Ratchet these thresholds
           # upward as coverage waves land so gains are locked in.
           cargo llvm-cov report --json --summary-only --locked \
-            --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' \
+            --ignore-filename-regex '(^|/)cli/commands/|(^|/)main\.rs$' \
             --fail-under-lines 94 \
             --fail-under-regions 93 \
             --fail-under-functions 92
@@ -808,7 +810,7 @@ jobs:
         run: cargo llvm-cov report --lcov --locked --output-path lcov.info
 
       - name: Enforce production-only coverage gate (excluding inline tests)
-        run: python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --fail-under-lines 94 --fail-under-functions 92 --write-filtered lcov.prod.info --by-module
+        run: python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '(^|/)cli/commands/|(^|/)main\.rs$' --fail-under-lines 94 --fail-under-functions 92 --write-filtered lcov.prod.info --by-module
 
       - name: Collect and enforce hpc-compose-bar coverage
         shell: bash

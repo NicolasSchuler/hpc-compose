@@ -136,11 +136,11 @@ release-check: _require-cargo-subcommands
     # and terminal/output glue so regressions in core planner/render/job logic
     # trip here first. Complemented by the strict whole-crate floor below.
     cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex '(^|/)commands/runtime/|(^|/)output/mod\.rs$|(^|/)term\.rs$|(^|/)progress\.rs$|(^|/)manpages\.rs$|(^|/)main\.rs$|(^|/)cli/' --fail-under-lines 95 --fail-under-regions 94 --fail-under-functions 93
-    # Strict whole-crate floor (only the two thin declarative shells excluded).
-    cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --fail-under-lines 94 --fail-under-regions 93 --fail-under-functions 92
+    # Strict whole-crate floor (only the declarative CLI command modules and binary entrypoint excluded).
+    cargo llvm-cov report --json --summary-only --locked --ignore-filename-regex '(^|/)cli/commands/|(^|/)main\.rs$' --fail-under-lines 94 --fail-under-regions 93 --fail-under-functions 92
     # Production-only coverage gate excluding inline #[cfg(test)] modules.
     cargo llvm-cov report --lcov --locked --output-path lcov.info
-    python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --fail-under-lines 94 --fail-under-functions 92 --write-filtered lcov.prod.info --by-module
+    python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '(^|/)cli/commands/|(^|/)main\.rs$' --fail-under-lines 94 --fail-under-functions 92 --write-filtered lcov.prod.info --by-module
     cargo llvm-cov clean --workspace
     # Companion production-only coverage gates (hpc-compose-bar and hpc-compose-mcp).
     mkdir -p "${CARGO_TARGET_DIR}"
