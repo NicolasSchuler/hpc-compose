@@ -311,9 +311,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node --check src/report/assets/ports.js
-          node --check src/report/assets/app.js
-          node --check docs/theme/custom.js
+          for js in src/report/assets/ports/*.js src/report/assets/app/*.js docs/theme/custom.js; do
+            node --check "$js"
+          done
 
   clippy:
     name: Clippy

@@ -735,19 +735,82 @@ pub(crate) fn sha256_base64(bytes: &[u8]) -> String {
 }
 
 const REPORT_CSS: &str = include_str!("assets/report.css");
+
 #[cfg(test)]
-const PORTS_JS: &str = include_str!("assets/ports.js");
+pub(crate) const PORTS_JS_FILES: &[&str] = &[
+    "src/report/assets/ports/format.js",
+    "src/report/assets/ports/integrator.js",
+    "src/report/assets/ports/comparison_factors.js",
+    "src/report/assets/ports/comparison_stats.js",
+    "src/report/assets/ports/comparison_overlay.js",
+];
+
+#[cfg(test)]
+pub(crate) const APP_JS_FILES: &[&str] = &[
+    "src/report/assets/app/core.js",
+    "src/report/assets/app/single_widgets.js",
+    "src/report/assets/app/files_custody.js",
+    "src/report/assets/app/single_header.js",
+    "src/report/assets/app/single_timeline_controls.js",
+    "src/report/assets/app/single_timeline_charts.js",
+    "src/report/assets/app/single_tables.js",
+    "src/report/assets/app/comparison_summary.js",
+    "src/report/assets/app/comparison_charts.js",
+    "src/report/assets/app/comparison_tables.js",
+    "src/report/assets/app/init.js",
+];
+
+#[cfg(test)]
+const PORTS_JS: &str = concat!(
+    include_str!("assets/ports/format.js"),
+    "\n",
+    include_str!("assets/ports/integrator.js"),
+    "\n",
+    include_str!("assets/ports/comparison_factors.js"),
+    "\n",
+    include_str!("assets/ports/comparison_stats.js"),
+    "\n",
+    include_str!("assets/ports/comparison_overlay.js"),
+);
 
 /// Deterministic self-verifying vanilla JS application embedded directly inside
-/// every offline HTML report, combining the Rust-twin ports in `assets/ports.js`
-/// with the DOM/chart UI in `assets/app.js` inside one strict-mode IIFE.
+/// every offline HTML report, combining the Rust-twin ports in `assets/ports/*.js`
+/// with the DOM/chart UI in `assets/app/*.js` inside one strict-mode IIFE.
 /// Exposes `globalThis.__hpcVerifySingleRun` (and companion parity hooks) so
 /// tests can execute the exact JS-vs-Rust integrators directly in Node.js.
 pub(crate) const APP_JS: &str = concat!(
     "(function(){\n\"use strict\";\n",
-    include_str!("assets/ports.js"),
+    include_str!("assets/ports/format.js"),
     "\n",
-    include_str!("assets/app.js"),
+    include_str!("assets/ports/integrator.js"),
+    "\n",
+    include_str!("assets/ports/comparison_factors.js"),
+    "\n",
+    include_str!("assets/ports/comparison_stats.js"),
+    "\n",
+    include_str!("assets/ports/comparison_overlay.js"),
+    "\n",
+    include_str!("assets/app/core.js"),
+    "\n",
+    include_str!("assets/app/single_widgets.js"),
+    "\n",
+    include_str!("assets/app/files_custody.js"),
+    "\n",
+    include_str!("assets/app/single_header.js"),
+    "\n",
+    include_str!("assets/app/single_timeline_controls.js"),
+    "\n",
+    include_str!("assets/app/single_timeline_charts.js"),
+    "\n",
+    include_str!("assets/app/single_tables.js"),
+    "\n",
+    include_str!("assets/app/comparison_summary.js"),
+    "\n",
+    include_str!("assets/app/comparison_charts.js"),
+    "\n",
+    include_str!("assets/app/comparison_tables.js"),
+    "\n",
+    include_str!("assets/app/init.js"),
     "\n})();\n",
 );
 

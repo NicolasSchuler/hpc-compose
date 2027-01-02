@@ -907,9 +907,19 @@ fn excludes_zero_requires_same_sign_agreement_between_arithmetic_and_log_ratio_i
     abs_only.interval_high_pct = None;
     assert!(excludes_zero(&abs_only));
 
-    // Verify exact JS parity in `src/report/assets/ports.js::excludesZero`.
+    // Verify exact JS parity in `src/report/assets/ports/comparison_stats.js::excludesZero`.
     let skip_allowed = std::env::var("HPC_COMPOSE_SKIP_NODE_TESTS").is_ok_and(|value| value == "1");
-    let ports_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/report/assets/ports.js");
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ports_paths: Vec<String> = [
+        "src/report/assets/ports/format.js",
+        "src/report/assets/ports/integrator.js",
+        "src/report/assets/ports/comparison_factors.js",
+        "src/report/assets/ports/comparison_stats.js",
+    ]
+    .iter()
+    .map(|rel| manifest_dir.join(rel).to_string_lossy().into_owned())
+    .collect();
+    let ports_json = serde_json::to_string(&ports_paths).expect("ports paths json");
     let contrast_json = serde_json::to_string(&contrast).expect("contrast json");
     let same_pos_json = serde_json::to_string(&same_pos).expect("same_pos json");
     let same_neg_json = serde_json::to_string(&same_neg).expect("same_neg json");
@@ -919,7 +929,9 @@ fn excludes_zero_requires_same_sign_agreement_between_arithmetic_and_log_ratio_i
             "const fs = require('fs');\n",
             "const vm = require('vm');\n",
             "const ctx = {{}};\n",
-            "vm.runInNewContext(fs.readFileSync({ports:?}, 'utf8'), ctx);\n",
+            "for (const p of {ports}) {{\n",
+            "  vm.runInNewContext(fs.readFileSync(p, 'utf8'), ctx);\n",
+            "}}\n",
             "const cases = [\n",
             "  ['bimodal', {bimodal}, false],\n",
             "  ['same_pos', {same_pos}, true],\n",
@@ -931,7 +943,7 @@ fn excludes_zero_requires_same_sign_agreement_between_arithmetic_and_log_ratio_i
             "  if (got !== want) throw new Error(name + ': expected ' + want + ', got ' + got);\n",
             "}}\n",
         ),
-        ports = ports_path.to_str().expect("utf8 path"),
+        ports = ports_json,
         bimodal = contrast_json,
         same_pos = same_pos_json,
         same_neg = same_neg_json,

@@ -69,14 +69,14 @@ check: workflow-check lint test
 pre-commit:
     cargo fmt --all -- --check
     cargo clippy -p hpc-compose --lib --locked -- -D warnings
-    if command -v node >/dev/null 2>&1; then node --check src/report/assets/ports.js && node --check src/report/assets/app.js && node --check docs/theme/custom.js; elif [[ "${HPC_COMPOSE_SKIP_NODE_TESTS:-0}" == "1" ]]; then echo "skip: node not installed and HPC_COMPOSE_SKIP_NODE_TESTS=1" >&2; else echo "missing required tool: node (install Node.js or set HPC_COMPOSE_SKIP_NODE_TESTS=1)" >&2; exit 1; fi
+    if command -v node >/dev/null 2>&1; then for js in src/report/assets/ports/*.js src/report/assets/app/*.js docs/theme/custom.js; do node --check "$js"; done; elif [[ "${HPC_COMPOSE_SKIP_NODE_TESTS:-0}" == "1" ]]; then echo "skip: node not installed and HPC_COMPOSE_SKIP_NODE_TESTS=1" >&2; else echo "missing required tool: node (install Node.js or set HPC_COMPOSE_SKIP_NODE_TESTS=1)" >&2; exit 1; fi
 
 [group('gates')]
 [doc('Run workflow-check, cargo fmt --check, workspace clippy, JS syntax, and ruff checks')]
 lint: workflow-check (_require-tools "ruff")
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
-    if command -v node >/dev/null 2>&1; then node --check src/report/assets/ports.js && node --check src/report/assets/app.js && node --check docs/theme/custom.js; elif [[ "${HPC_COMPOSE_SKIP_NODE_TESTS:-0}" == "1" ]]; then echo "skip: node not installed and HPC_COMPOSE_SKIP_NODE_TESTS=1" >&2; else echo "missing required tool: node (install Node.js or set HPC_COMPOSE_SKIP_NODE_TESTS=1)" >&2; exit 1; fi
+    if command -v node >/dev/null 2>&1; then for js in src/report/assets/ports/*.js src/report/assets/app/*.js docs/theme/custom.js; do node --check "$js"; done; elif [[ "${HPC_COMPOSE_SKIP_NODE_TESTS:-0}" == "1" ]]; then echo "skip: node not installed and HPC_COMPOSE_SKIP_NODE_TESTS=1" >&2; else echo "missing required tool: node (install Node.js or set HPC_COMPOSE_SKIP_NODE_TESTS=1)" >&2; exit 1; fi
     ruff check .
 
 [group('gates')]

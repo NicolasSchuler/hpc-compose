@@ -802,21 +802,16 @@ fn ci_and_justfile_cover_shellcheck_js_syntax_and_companion_policy_filters() {
         );
     }
 
-    for js_file in [
-        "src/report/assets/ports.js",
-        "src/report/assets/app.js",
-        "docs/theme/custom.js",
-    ] {
-        let cmd = format!("node --check {js_file}");
-        assert!(
-            workflow.contains(&cmd),
-            "ci.yml should run `{cmd}` in fast lint"
-        );
-        assert!(
-            justfile.matches(&cmd).count() >= 2,
-            "justfile should run `{cmd}` in both pre-commit and lint recipes"
-        );
-    }
+    let js_loop = "for js in src/report/assets/ports/*.js src/report/assets/app/*.js docs/theme/custom.js; do";
+    let js_check = r#"node --check "$js""#;
+    assert!(
+        workflow.contains(js_loop) && workflow.contains(js_check),
+        "ci.yml should run `node --check` over split report JS assets and docs/theme/custom.js in fast lint"
+    );
+    assert!(
+        justfile.matches(js_loop).count() >= 2 && justfile.matches(js_check).count() >= 2,
+        "justfile should run `node --check` over split report JS assets and docs/theme/custom.js in both pre-commit and lint recipes"
+    );
 }
 
 #[test]

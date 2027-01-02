@@ -535,58 +535,105 @@ fn production_source_defines_symbol(source: &str, symbol: &str) -> bool {
 fn ports_js_rust_twin_annotations_reference_existing_files_and_symbols() {
     assert!(
         !PORTS_JS.contains("document.") && !PORTS_JS.contains("window."),
-        "assets/ports.js must stay pure (no DOM/browser globals)"
+        "assets/ports/*.js must stay pure (no DOM/browser globals)"
     );
 
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut annotations = Vec::new();
-    for (idx, line) in PORTS_JS.lines().enumerate() {
-        let trimmed = line.trim();
-        let Some(spec) = trimmed.strip_prefix("// Rust twin:") else {
-            continue;
-        };
-        let spec = spec.trim();
-        let Some((rel_path, symbol)) = spec.split_once("::") else {
-            panic!(
-                "malformed `// Rust twin:` annotation at assets/ports.js:{}: `{trimmed}` (expected `src/<path>::<symbol>`)",
+
+    // Verify every `.js` file on disk under `assets/ports/` and `assets/app/` is wired into `html.rs`.
+    for (dir_rel, expected) in [
+        ("src/report/assets/ports", PORTS_JS_FILES),
+        ("src/report/assets/app", APP_JS_FILES),
+    ] {
+        let mut on_disk: Vec<String> = std::fs::read_dir(manifest_dir.join(dir_rel))
+            .unwrap_or_else(|err| panic!("read `{dir_rel}`: {err}"))
+            .map(|entry| {
+                let path = entry.expect("dir entry").path();
+                path.strip_prefix(manifest_dir)
+                    .expect("relative path")
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .filter(|p| p.ends_with(".js"))
+            .collect();
+        on_disk.sort();
+        let mut wired: Vec<String> = expected.iter().map(|s| (*s).to_string()).collect();
+        wired.sort();
+        assert_eq!(
+            on_disk, wired,
+            "`{dir_rel}` files on disk must match `html.rs` include order list"
+        );
+    }
+
+    let mut annotations: Vec<(String, usize, String, String)> = Vec::new();
+    let mut app_twin_count = 0usize;
+    for &js_rel in PORTS_JS_FILES.iter().chain(APP_JS_FILES.iter()) {
+        let js_src = std::fs::read_to_string(manifest_dir.join(js_rel))
+            .unwrap_or_else(|err| panic!("read `{js_rel}`: {err}"));
+        if PORTS_JS_FILES.contains(&js_rel) {
+            assert!(
+                !js_src.contains("document.") && !js_src.contains("window."),
+                "`{js_rel}` must stay pure (no DOM/browser globals)"
+            );
+        }
+        for (idx, line) in js_src.lines().enumerate() {
+            let trimmed = line.trim();
+            let Some(spec) = trimmed.strip_prefix("// Rust twin:") else {
+                continue;
+            };
+            let spec = spec.trim();
+            let Some((rel_path, symbol)) = spec.split_once("::") else {
+                panic!(
+                    "malformed `// Rust twin:` annotation at {js_rel}:{}: `{trimmed}` (expected `src/<path>::<symbol>`)",
+                    idx + 1
+                );
+            };
+            assert!(
+                rel_path.starts_with("src/") && rel_path.ends_with(".rs"),
+                "unexpected twin path `{rel_path}` at {js_rel}:{}",
                 idx + 1
             );
-        };
-        assert!(
-            rel_path.starts_with("src/") && rel_path.ends_with(".rs"),
-            "unexpected twin path `{rel_path}` at assets/ports.js:{}",
-            idx + 1
-        );
-        assert!(
-            !symbol.is_empty()
-                && symbol
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
-            "unexpected twin symbol `{symbol}` at assets/ports.js:{}",
-            idx + 1
-        );
-        annotations.push((idx + 1, rel_path, symbol));
+            assert!(
+                !symbol.is_empty()
+                    && symbol
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+                "unexpected twin symbol `{symbol}` at {js_rel}:{}",
+                idx + 1
+            );
+            if APP_JS_FILES.contains(&js_rel) {
+                app_twin_count += 1;
+            }
+            annotations.push((
+                js_rel.to_string(),
+                idx + 1,
+                rel_path.to_string(),
+                symbol.to_string(),
+            ));
+        }
     }
 
     assert!(
         annotations.len() >= 50,
-        "expected comprehensive Rust-twin annotations in assets/ports.js, found only {}",
+        "expected comprehensive Rust-twin annotations across assets/ports/*.js and assets/app/*.js, found only {}",
         annotations.len()
     );
+    assert!(
+        app_twin_count >= 1,
+        "expected at least one verified `// Rust twin:` annotation in assets/app/*.js"
+    );
 
-    let mut cache = std::collections::BTreeMap::<&str, String>::new();
-    for (line_no, rel_path, symbol) in annotations {
-        let source = cache.entry(rel_path).or_insert_with(|| {
-            let full_path = manifest_dir.join(rel_path);
+    let mut cache = std::collections::BTreeMap::<String, String>::new();
+    for (js_rel, line_no, rel_path, symbol) in annotations {
+        let source = cache.entry(rel_path.clone()).or_insert_with(|| {
+            let full_path = manifest_dir.join(&rel_path);
             std::fs::read_to_string(&full_path).unwrap_or_else(|err| {
-                panic!(
-                    "assets/ports.js:{line_no} references missing Rust twin file `{rel_path}`: {err}"
-                )
+                panic!("{js_rel}:{line_no} references missing Rust twin file `{rel_path}`: {err}")
             })
         });
         assert!(
-            production_source_defines_symbol(source, symbol),
-            "assets/ports.js:{line_no} references `{rel_path}::{symbol}`, which was not found as a production item in `{rel_path}`"
+            production_source_defines_symbol(source, &symbol),
+            "{js_rel}:{line_no} references `{rel_path}::{symbol}`, which was not found as a production item in `{rel_path}`"
         );
     }
 }
@@ -598,7 +645,7 @@ fn report_js_assets_pass_node_syntax_check() {
 
     let skip_allowed = std::env::var("HPC_COMPOSE_SKIP_NODE_TESTS").is_ok_and(|value| value == "1");
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for rel_path in ["src/report/assets/ports.js", "src/report/assets/app.js"] {
+    for &rel_path in PORTS_JS_FILES.iter().chain(APP_JS_FILES.iter()) {
         let full_path = manifest_dir.join(rel_path);
         assert!(full_path.is_file(), "missing report JS asset `{rel_path}`");
         match Command::new("node").arg("--check").arg(&full_path).output() {
@@ -658,6 +705,13 @@ fn page_stylesheet_and_script_share_the_generated_palette() {
         for sep in ["{", ";"] {
             let declaration = format!("{sep}--{prefix}-");
             assert!(!REPORT_CSS.contains(&declaration), "{declaration} is set");
+        }
+        let line_prefix = format!("--{prefix}-");
+        for line in REPORT_CSS.lines() {
+            assert!(
+                !line.trim_start().starts_with(&line_prefix),
+                "`{line_prefix}` is set in report.css: `{line}`"
+            );
         }
     }
     // Every variable the stylesheet uses is generated or its own.
@@ -866,8 +920,11 @@ fn all_18_report_js_hooks_pass_behavioral_parity_with_v8_coverage() {
 
     let skip_allowed = std::env::var("HPC_COMPOSE_SKIP_NODE_TESTS").is_ok_and(|value| value == "1");
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let ports_path = manifest_dir.join("src/report/assets/ports.js");
-    let app_path = manifest_dir.join("src/report/assets/app.js");
+    let js_paths: Vec<std::path::PathBuf> = PORTS_JS_FILES
+        .iter()
+        .chain(APP_JS_FILES.iter())
+        .map(|rel| manifest_dir.join(rel))
+        .collect();
 
     let single_dir = single_run_archive();
     let single_model = load_single_run_model_from_archive_with_options(
@@ -914,9 +971,10 @@ const assert = require("assert");
 const fs = require("fs");
 const vm = require("vm");
 
-const [portsPath, appPath, fixturePath] = process.argv.slice(2);
-vm.runInThisContext(fs.readFileSync(portsPath, "utf8"), { filename: portsPath });
-vm.runInThisContext(fs.readFileSync(appPath, "utf8"), { filename: appPath });
+const [fixturePath, ...scriptPaths] = process.argv.slice(2);
+for (const scriptPath of scriptPaths) {
+  vm.runInThisContext(fs.readFileSync(scriptPath, "utf8"), { filename: scriptPath });
+}
 
 const expectedHooks = [
   "__hpcVerifySingleRun",
@@ -1080,9 +1138,8 @@ console.log(JSON.stringify({ exercisedHooks: expectedHooks.length }));
     let output = match Command::new("node")
         .env("NODE_V8_COVERAGE", &cov_dir)
         .arg(&runner_path)
-        .arg(&ports_path)
-        .arg(&app_path)
         .arg(&fixture_path)
+        .args(&js_paths)
         .output()
     {
         Ok(out) => out,
@@ -1112,9 +1169,9 @@ console.log(JSON.stringify({ exercisedHooks: expectedHooks.length }));
         serde_json::from_slice(&output.stdout).expect("valid runner JSON");
     assert_eq!(result["exercisedHooks"], 18);
 
-    // Parse NODE_V8_COVERAGE JSON and verify non-trivial execution across ports.js and app.js.
-    let mut ports_fns = (0usize, 0usize);
-    let mut app_fns = (0usize, 0usize);
+    // Parse NODE_V8_COVERAGE JSON and verify non-trivial execution across `assets/ports/` and `assets/app/`.
+    let mut ports_by_file = std::collections::BTreeMap::<String, (usize, usize)>::new();
+    let mut app_by_file = std::collections::BTreeMap::<String, (usize, usize)>::new();
     for entry in std::fs::read_dir(&cov_dir).expect("read v8 coverage dir") {
         let path = entry.expect("cov entry").path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
@@ -1123,7 +1180,10 @@ console.log(JSON.stringify({ exercisedHooks: expectedHooks.length }));
         let raw = std::fs::read_to_string(&path).expect("read v8 cov json");
         let parsed: serde_json::Value = serde_json::from_str(&raw).expect("parse v8 cov json");
         for script in parsed["result"].as_array().into_iter().flatten() {
-            let url = script["url"].as_str().unwrap_or_default();
+            let url = script["url"]
+                .as_str()
+                .unwrap_or_default()
+                .replace('\\', "/");
             let functions = script["functions"]
                 .as_array()
                 .map_or(&[][..], Vec::as_slice);
@@ -1138,28 +1198,36 @@ console.log(JSON.stringify({ exercisedHooks: expectedHooks.length }));
                         .any(|r| r["count"].as_u64().unwrap_or(0) > 0)
                 })
                 .count();
-            if url.ends_with("/ports.js") {
-                ports_fns = (ports_fns.0.max(hit), ports_fns.1.max(total));
-            } else if url.ends_with("/app.js") {
-                app_fns = (app_fns.0.max(hit), app_fns.1.max(total));
+            if url.contains("/assets/ports/") && url.ends_with(".js") {
+                let entry = ports_by_file.entry(url).or_insert((0, 0));
+                *entry = (entry.0.max(hit), entry.1.max(total));
+            } else if url.contains("/assets/app/") && url.ends_with(".js") {
+                let entry = app_by_file.entry(url).or_insert((0, 0));
+                *entry = (entry.0.max(hit), entry.1.max(total));
             }
         }
     }
+    let ports_fns = ports_by_file
+        .values()
+        .fold((0usize, 0usize), |acc, &(h, t)| (acc.0 + h, acc.1 + t));
+    let app_fns = app_by_file
+        .values()
+        .fold((0usize, 0usize), |acc, &(h, t)| (acc.0 + h, acc.1 + t));
     assert!(
         ports_fns.1 > 0 && ports_fns.0 * 100 / ports_fns.1 >= 50,
-        "expected >= 50% V8 function coverage on ports.js, got {}/{}",
+        "expected >= 50% V8 function coverage on assets/ports/*.js, got {}/{}",
         ports_fns.0,
         ports_fns.1
     );
     assert!(
         app_fns.1 > 0 && app_fns.0 > 0,
-        "expected > 0 V8 functions covered on app.js, got {}/{}",
+        "expected > 0 V8 functions covered on assets/app/*.js, got {}/{}",
         app_fns.0,
         app_fns.1
     );
     let _ = writeln!(
         std::io::stderr(),
-        "NODE_V8_COVERAGE: ports.js {}/{} functions ({}%), app.js {}/{} functions ({}%)",
+        "NODE_V8_COVERAGE: assets/ports/*.js {}/{} functions ({}%), assets/app/*.js {}/{} functions ({}%)",
         ports_fns.0,
         ports_fns.1,
         ports_fns.0 * 100 / ports_fns.1.max(1),
