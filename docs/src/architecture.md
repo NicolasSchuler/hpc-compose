@@ -113,7 +113,7 @@ A spec-rooted submission follows this order. Other workflows can finish after ro
 
 The library returns `anyhow::Error` with typed error carriers down-cast by `exit::exit_code_for` at the single process-exit boundary in `main`:
 
-- `spec_error::SpecError` / `spec_error::SpecValidationError` → exit `2` (usage / spec validation), preserving structured `miette::Diagnostic` metadata rendered via `cli_error_report`
+- `spec_error::SpecError` / `spec_error::SpecValidationError` → exit `2` (usage / spec validation), preserving structured `miette::Diagnostic` metadata rendered via `report_cli_error`
 - `exit::UsageError` → exit `2` (semantic CLI flag/argument misuse discovered after Clap parsing)
 - `exit::EnvironmentError` → exit `3` (preflight blockers, failed readiness probes, missing container/runtime prepare binaries in `prepare`, and unreachable `--remote` targets)
 - `exit::LintFindingsError` → exit `4` (opinionated lint findings failing the configured gate)

@@ -592,8 +592,8 @@ pub(crate) enum SchedulerTone {
 }
 
 /// Classifies a Slurm scheduler state string case-insensitively by its leading
-/// token. Kept in lockstep with `JobState::scheduler_tone` across every
-/// documented Slurm state (`TST-09`).
+/// token. Kept in lockstep with `JobState` predicates across every documented
+/// Slurm state.
 pub(crate) fn classify_scheduler_state(state: &str) -> SchedulerTone {
     // The state may follow its one-character status symbol (e.g. `● RUNNING`, `+ COMPLETED`, `x FAILED`).
     let mut parts = state.split_whitespace();
