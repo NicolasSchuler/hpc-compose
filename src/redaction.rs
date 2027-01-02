@@ -1252,6 +1252,58 @@ fn expand_slurm_hostlist_part(part: &str, cap: usize, out: &mut Vec<String>) -> 
     true
 }
 
+/// Canonical stems for credential-bearing CLI flags (`--<stem>` or
+/// `--<prefix>.<stem>`). Multi-word stems accept `-`, `_`, or no separator
+/// (for example `--api-key`, `--api_key`, and `--apikey`) identically across
+/// [`is_sensitive_cli_flag`] and [`credential_regexes`].
+const SENSITIVE_CLI_FLAG_STEMS: &[&[&str]] = &[
+    &["token"],
+    &["password"],
+    &["passwd"],
+    &["secret"],
+    &["api", "key"],
+    &["access", "key"],
+    &["auth", "token"],
+    &["client", "secret"],
+    &["bearer", "token"],
+];
+
+fn matches_cli_flag_stem(tail: &str, parts: &[&str]) -> bool {
+    let Some((&first, rest)) = parts.split_first() else {
+        return false;
+    };
+    let Some(mut remaining) = tail.strip_prefix(first) else {
+        return false;
+    };
+    for &part in rest {
+        if let Some(after_sep) = remaining
+            .strip_prefix('-')
+            .or_else(|| remaining.strip_prefix('_'))
+        {
+            remaining = after_sep;
+        }
+        let Some(after_part) = remaining.strip_prefix(part) else {
+            return false;
+        };
+        remaining = after_part;
+    }
+    remaining.is_empty()
+}
+
+fn cli_flag_names_regex() -> String {
+    SENSITIVE_CLI_FLAG_STEMS
+        .iter()
+        .map(|parts| {
+            parts
+                .iter()
+                .map(|part| regex::escape(part))
+                .collect::<Vec<_>>()
+                .join("[-_]?")
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
 /// Returns `true` when a CLI flag name carries a credential/token value in its
 /// attached (`--flag=VAL`) or following argv token (`--flag VAL`).
 pub(crate) fn is_sensitive_cli_flag(flag: &str) -> bool {
@@ -1260,23 +1312,9 @@ pub(crate) fn is_sensitive_cli_flag(flag: &str) -> bool {
     };
     let lower = stripped.to_ascii_lowercase();
     let tail = lower.rsplit('.').next().unwrap_or(&lower);
-    matches!(
-        tail,
-        "token"
-            | "password"
-            | "passwd"
-            | "secret"
-            | "api-key"
-            | "api_key"
-            | "access-key"
-            | "access_key"
-            | "auth-token"
-            | "auth_token"
-            | "client-secret"
-            | "client_secret"
-            | "bearer-token"
-            | "bearer_token"
-    )
+    SENSITIVE_CLI_FLAG_STEMS
+        .iter()
+        .any(|parts| matches_cli_flag_stem(tail, parts))
 }
 
 /// Extracts literal secret values passed via sensitive CLI flags (for example
@@ -1568,7 +1606,7 @@ fn credential_rule_might_match(trigger: CredentialTrigger, text: &str) -> bool {
 fn credential_regexes() -> &'static [CredentialRule] {
     static RULES: OnceLock<Vec<CredentialRule>> = OnceLock::new();
     RULES.get_or_init(|| {
-        const CLI_FLAG_NAMES: &str = "token|password|passwd|secret|api[-_]?key|access[-_]?key|auth[-_]?token|client[-_]?secret|bearer[-_]?token";
+        let cli_flag_names = cli_flag_names_regex();
         vec![
             CredentialRule {
                 name: "huggingface_token_scrubbing",
@@ -1612,7 +1650,7 @@ fn credential_regexes() -> &'static [CredentialRule] {
                 name: "cli_credential_flag_scrubbing",
                 trigger: CredentialTrigger::CliDoubleDash,
                 regex: Regex::new(&format!(
-                    r#"(?i)'(--(?:[A-Za-z0-9_.-]*\.)?(?:{CLI_FLAG_NAMES})=)(?:[^']|'\\''|'"'"')*'"#,
+                    r#"(?i)'(--(?:[A-Za-z0-9_.-]*\.)?(?:{cli_flag_names})=)(?:[^']|'\\''|'"'"')*'"#,
                 ))
                 .expect("cli single-quoted eq credential regex"),
                 replacement: "'$1<redacted>'",
@@ -1621,7 +1659,7 @@ fn credential_regexes() -> &'static [CredentialRule] {
                 name: "cli_credential_flag_scrubbing",
                 trigger: CredentialTrigger::CliDoubleDash,
                 regex: Regex::new(&format!(
-                    r#"(?i)"(--(?:[A-Za-z0-9_.-]*\.)?(?:{CLI_FLAG_NAMES})=)(?:[^"\\]|\\.)*""#,
+                    r#"(?i)"(--(?:[A-Za-z0-9_.-]*\.)?(?:{cli_flag_names})=)(?:[^"\\]|\\.)*""#,
                 ))
                 .expect("cli double-quoted eq credential regex"),
                 replacement: "\"$1<redacted>\"",
@@ -1630,7 +1668,7 @@ fn credential_regexes() -> &'static [CredentialRule] {
                 name: "cli_credential_flag_scrubbing",
                 trigger: CredentialTrigger::CliDoubleDash,
                 regex: Regex::new(&format!(
-                    r#"(?mi)(^|[^'"A-Za-z0-9_-])(--(?:[A-Za-z0-9_.-]*\.)?(?:{CLI_FLAG_NAMES})=)(?:'(?:[^']|'\\''|'"'"')*'|"(?:[^"\\]|\\.)*"|[^\s'"`]+)"#,
+                    r#"(?mi)(^|[^'"A-Za-z0-9_-])(--(?:[A-Za-z0-9_.-]*\.)?(?:{cli_flag_names})=)(?:'(?:[^']|'\\''|'"'"')*'|"(?:[^"\\]|\\.)*"|[^\s'"`]+)"#,
                 ))
                 .expect("cli eq credential regex"),
                 replacement: "$1$2<redacted>",
@@ -1639,7 +1677,7 @@ fn credential_regexes() -> &'static [CredentialRule] {
                 name: "cli_credential_flag_scrubbing",
                 trigger: CredentialTrigger::CliDoubleDash,
                 regex: Regex::new(&format!(
-                    r#"(?i)('--(?:[A-Za-z0-9_.-]*\.)?(?:{CLI_FLAG_NAMES})'\s+)'(?:[^']|'\\''|'"'"')*'"#,
+                    r#"(?i)('--(?:[A-Za-z0-9_.-]*\.)?(?:{cli_flag_names})'\s+)'(?:[^']|'\\''|'"'"')*'"#,
                 ))
                 .expect("cli single-quoted pair credential regex"),
                 replacement: "$1'<redacted>'",
@@ -1648,7 +1686,7 @@ fn credential_regexes() -> &'static [CredentialRule] {
                 name: "cli_credential_flag_scrubbing",
                 trigger: CredentialTrigger::CliDoubleDash,
                 regex: Regex::new(&format!(
-                    r#"(?i)(--(?:[A-Za-z0-9_.-]*\.)?(?:{CLI_FLAG_NAMES})\s+)(?:'(?:[^']|'\\''|'"'"')*'|"(?:[^"\\]|\\.)*"|[^\s"'`]+)"#,
+                    r#"(?i)(--(?:[A-Za-z0-9_.-]*\.)?(?:{cli_flag_names})\s+)(?:'(?:[^']|'\\''|'"'"')*'|"(?:[^"\\]|\\.)*"|[^\s"'`]+)"#,
                 ))
                 .expect("cli space pair credential regex"),
                 replacement: "$1<redacted>",
@@ -1660,25 +1698,29 @@ fn credential_regexes() -> &'static [CredentialRule] {
 fn sensitive_env_assignment_regexes() -> &'static [(Regex, &'static str)] {
     static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     RULES.get_or_init(|| {
-        const NEEDLES: &str = "SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|AUTH|COOKIE|SESSION|BEARER";
+        let needles = crate::domain::SENSITIVE_NAME_NEEDLES
+            .iter()
+            .map(|needle| regex::escape(needle))
+            .collect::<Vec<_>>()
+            .join("|");
         vec![
             (
                 Regex::new(&format!(
-                    r#"(?i)'([A-Za-z0-9_]*(?:{NEEDLES})[A-Za-z0-9_]*)=(?:[^']|'\\''|'"'"')*'"#
+                    r#"(?i)'([A-Za-z0-9_]*(?:{needles})[A-Za-z0-9_]*)=(?:[^']|'\\''|'"'"')*'"#
                 ))
                 .expect("single-quoted sensitive env regex"),
                 "'$1=<redacted>'",
             ),
             (
                 Regex::new(&format!(
-                    r#"(?i)"([A-Za-z0-9_]*(?:{NEEDLES})[A-Za-z0-9_]*)=(?:[^"\\]|\\.)*""#
+                    r#"(?i)"([A-Za-z0-9_]*(?:{needles})[A-Za-z0-9_]*)=(?:[^"\\]|\\.)*""#
                 ))
                 .expect("double-quoted sensitive env regex"),
                 "\"$1=<redacted>\"",
             ),
             (
                 Regex::new(&format!(
-                    r#"(?mi)\b([A-Za-z0-9_]*(?:{NEEDLES})[A-Za-z0-9_]*)=(?:'(?:[^']|'\\''|'"'"')*'|"(?:[^"\\]|\\.)*"|[^\s"'`]+)"#
+                    r#"(?mi)\b([A-Za-z0-9_]*(?:{needles})[A-Za-z0-9_]*)=(?:'(?:[^']|'\\''|'"'"')*'|"(?:[^"\\]|\\.)*"|[^\s"'`]+)"#
                 ))
                 .expect("unquoted sensitive env regex"),
                 "$1=<redacted>",
@@ -2484,5 +2526,100 @@ mod tests {
             "--plain=ignored-value".to_string(),
         ]);
         assert_eq!(extracted, vec!["my-super-secret".to_string()]);
+    }
+
+    #[test]
+    fn sensitive_cli_flags_and_env_needles_stay_in_parity_with_scrubbing_regexes() {
+        let empty = BTreeSet::new();
+        for parts in SENSITIVE_CLI_FLAG_STEMS {
+            let forms: Vec<String> = if parts.len() == 1 {
+                vec![parts[0].to_string()]
+            } else {
+                vec![parts.join("-"), parts.join("_"), parts.join("")]
+            };
+            for form in forms {
+                for flag in [
+                    format!("--{form}"),
+                    format!("--ServerApp.{form}"),
+                    format!("--{}", form.to_ascii_uppercase()),
+                ] {
+                    assert!(
+                        is_sensitive_cli_flag(&flag),
+                        "expected is_sensitive_cli_flag to accept {flag}"
+                    );
+                    let secret = "super-secret-value-123";
+                    assert_eq!(
+                        extract_command_secret_values(&[flag.clone(), secret.to_string()]),
+                        vec![secret.to_string()],
+                        "space-separated extraction failed for {flag}"
+                    );
+                    assert_eq!(
+                        extract_command_secret_values(&[format!("{flag}={secret}")]),
+                        vec![secret.to_string()],
+                        "equals-separated extraction failed for {flag}"
+                    );
+
+                    let mut redactor = PublishRedactor::new();
+                    let (space_scrubbed, space_hits) =
+                        redactor.scrub_text(&format!("cmd {flag} {secret}"), &empty);
+                    assert!(
+                        space_hits > 0
+                            && !space_scrubbed.contains(secret)
+                            && space_scrubbed.contains("<redacted>"),
+                        "regex scrubbing missed space-separated {flag}: {space_scrubbed}"
+                    );
+                    let (eq_scrubbed, eq_hits) =
+                        redactor.scrub_text(&format!("cmd {flag}={secret}"), &empty);
+                    assert!(
+                        eq_hits > 0
+                            && !eq_scrubbed.contains(secret)
+                            && eq_scrubbed.contains("<redacted>"),
+                        "regex scrubbing missed equals-separated {flag}: {eq_scrubbed}"
+                    );
+                }
+            }
+        }
+
+        for non_sensitive in [
+            "-token",
+            "--api--key",
+            "--api-_key",
+            "--token-count",
+            "--model-name",
+            "--plain-flag",
+        ] {
+            assert!(
+                !is_sensitive_cli_flag(non_sensitive),
+                "unexpectedly flagged {non_sensitive}"
+            );
+            let value = "harmless-arg-value";
+            let mut redactor = PublishRedactor::new();
+            let (scrubbed, hits) =
+                redactor.scrub_text(&format!("cmd {non_sensitive} {value}"), &empty);
+            assert!(
+                hits == 0 && scrubbed.contains(value),
+                "cli flag scrubbing over-redacted {non_sensitive}: {scrubbed}"
+            );
+            let eq_sample = format!("cmd {non_sensitive}={value}");
+            assert!(
+                credential_regexes()
+                    .iter()
+                    .filter(|rule| rule.name == "cli_credential_flag_scrubbing")
+                    .all(|rule| !rule.regex.is_match(&eq_sample)),
+                "cli_credential_flag_scrubbing over-matched {eq_sample}"
+            );
+        }
+
+        // Every needle exported from `domain::SENSITIVE_NAME_NEEDLES` must be
+        // scrubbed in env assignments by `PublishRedactor`.
+        for needle in crate::domain::SENSITIVE_NAME_NEEDLES {
+            let secret = "literal-secret-payload-999";
+            let mut redactor = PublishRedactor::new();
+            let (scrubbed, hits) = redactor.scrub_text(&format!("MY_{needle}={secret}"), &empty);
+            assert!(
+                hits > 0 && !scrubbed.contains(secret) && scrubbed.contains("<redacted>"),
+                "env scrubbing missed needle {needle}: {scrubbed}"
+            );
+        }
     }
 }

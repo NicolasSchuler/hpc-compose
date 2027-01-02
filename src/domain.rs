@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 
 /// Substrings (case-insensitive) that mark an environment name as sensitive
 /// when it has not been declared as a secret.
-const SENSITIVE_NAME_NEEDLES: &[&str] = &[
+pub(crate) const SENSITIVE_NAME_NEEDLES: &[&str] = &[
     "SECRET",
     "TOKEN",
     "PASSWORD",
