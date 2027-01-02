@@ -114,6 +114,11 @@ jobs:
               - 'Formula/**'
               - 'man/**'
               - 'README.md'
+              - 'scripts/serve_docs.py'
+              - 'scripts/ci/smoke_installer.sh'
+              - 'scripts/ci/package_homebrew_smoke.sh'
+              - 'scripts/ci/smoke_homebrew_formula.sh'
+              - 'scripts/release/read_cargo_version.sh'
               - '.github/workflows/ci.yml'
             dev_cluster:
               - 'src/**'
@@ -141,14 +146,7 @@ jobs:
 
       - name: Install actionlint
         shell: bash
-        run: |
-          set -euo pipefail
-          archive="${RUNNER_TEMP}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          curl -fsSL -o "${archive}" \
-            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum -c -
-          tar -xzf "${archive}" -C "${RUNNER_TEMP}" actionlint
-          sudo install -m 0755 "${RUNNER_TEMP}/actionlint" /usr/local/bin/actionlint
+        run: scripts/ci/install_actionlint.sh
 
       - name: Run actionlint
         run: actionlint -color
@@ -159,38 +157,14 @@ jobs:
           advanced-security: false
 
       - name: Secret scan (betterleaks)
+        shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BEFORE_SHA: ${{ github.event.before }}
           CURRENT_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          archive="${RUNNER_TEMP}/betterleaks.tar.gz"
-          curl -fsSL -o "${archive}" \
-            "https://github.com/betterleaks/betterleaks/releases/download/v${BETTERLEAKS_VERSION}/betterleaks_${BETTERLEAKS_VERSION}_linux_x64.tar.gz"
-          echo "${BETTERLEAKS_SHA256}  ${archive}" | sha256sum -c -
-          tar -xzf "${archive}" -C "${RUNNER_TEMP}" betterleaks
-          config_args=()
-          if [ -f .betterleaks.toml ]; then
-            config_args=(--config .betterleaks.toml)
-          fi
-          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${BASE_SHA}" ] && [ -n "${HEAD_SHA}" ] \
-            && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null \
-            && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
-            rev="${BASE_SHA}..${HEAD_SHA}"
-          elif [ "${EVENT_NAME}" = "push" ] && [ -n "${BEFORE_SHA}" ] \
-            && [ "${BEFORE_SHA}" != "0000000000000000000000000000000000000000" ] \
-            && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null \
-            && git cat-file -e "${CURRENT_SHA}^{commit}" 2>/dev/null; then
-            rev="${BEFORE_SHA}..${CURRENT_SHA}"
-          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
-            rev="HEAD~1..HEAD"
-          else
-            rev="HEAD"
-          fi
-          "${RUNNER_TEMP}/betterleaks" git . --revision "${rev}" "${config_args[@]}" --no-banner --redact
+        run: scripts/ci/secret_scan.sh
 
   docs:
     name: Docs
@@ -239,19 +213,12 @@ jobs:
 
       - name: Build mdBook docs
         id: manual
-        run: |
-          python3 scripts/generate_site_guides.py --check
-          python3 scripts/generate_agent_assets.py --check
-          python3 scripts/package_skill.py --check
-          python3 -m unittest discover -s scripts/tests -v
-          python3 -m unittest discover -s skills/hpc-compose/tests -v
-          mdbook build docs
-          python3 scripts/generate_agent_assets.py --site-dir target/mdbook
-          python3 scripts/generate_agent_assets.py --check --site-dir target/mdbook
-          echo "index_sha256=$(sha256sum target/mdbook/index.html | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        shell: bash
+        run: scripts/ci/build_docs.sh
 
       - name: Spell check docs
-        run: typos docs/src docs/brand docs/plans/2026-07-feature-brainstorm.md examples dev-cluster/README.md artifact/*.md companions/README.md .github/copilot-instructions.md skills/hpc-compose .agents/reviews llms.txt README.md AGENTS.md ARCHITECTURE.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md
+        shell: bash
+        run: scripts/ci/check_docs_spelling.sh
 
       - name: Lint markdown
         run: markdownlint-cli2
@@ -273,36 +240,13 @@ jobs:
         run: |
           cargo test --locked --test project_contracts -- docs_examples:: agent_policy:: release_metadata::
 
-      - &install-shellcheck
-        name: Install shellcheck
+      - name: Install shellcheck
         shell: bash
-        run: |
-          set -euo pipefail
-          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" -o /tmp/shellcheck.tar.xz
-          echo "${SHELLCHECK_SHA256}  /tmp/shellcheck.tar.xz" | sha256sum --check --strict
-          tar -xJf /tmp/shellcheck.tar.xz -C /tmp
-          echo "/tmp/shellcheck-v${SHELLCHECK_VERSION}" >> "$GITHUB_PATH"
+        run: scripts/ci/install_shellcheck.sh
 
       - name: Validate and render all shipped examples and artifact specs
         shell: bash
-        run: |
-          set -euo pipefail
-          cargo build --locked --bin hpc-compose
-          tmpdir="$(mktemp -d)"
-          trap 'rm -rf "$tmpdir"' EXIT
-          for f in examples/*.yaml artifact/specs/*.yaml; do
-            echo "Checking $f"
-            env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" ./target/debug/hpc-compose validate -f "$f"
-            case "$f" in
-              artifact/specs/*)
-                env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" ./target/debug/hpc-compose lint -f "$f"
-                ;;
-            esac
-            stem="${f%.yaml}"
-            out="$tmpdir/${stem//\//_}.sbatch"
-            env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" ./target/debug/hpc-compose render -f "$f" --output "$out"
-          done
-          printf '%s\0' "$tmpdir"/*.sbatch | xargs -0 -n 4 -P 4 shellcheck -e SC2034 -x -s bash
+        run: scripts/ci/check_examples.sh
 
       - name: Verify offline ICPE 2027 artifact bundle
         shell: bash
@@ -312,34 +256,11 @@ jobs:
 
       - name: Check docs links
         shell: bash
-        run: |
-          set -euo pipefail
-          shopt -s globstar nullglob
-          lychee --no-progress \
-            --include-fragments \
-            --fallback-extensions md \
-            --exclude '^https://github\.com/NicolasSchuler/hpc-compose/edit/main/' \
-            --exclude '^https://nicolasschuler\.github\.io/hpc-compose/(raw/|llms-ctx(-full)?\.txt$|agent-command-policy(-v[0-9.]+)?\.json$|schema/)' \
-            --exclude '^https://nicolasschuler\.github\.io/hpc-compose/[^#]+\.html#' \
-            --exclude-path 'target/mdbook/404\.html$' \
-            README.md AGENTS.md ARCHITECTURE.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md llms.txt dev-cluster/README.md artifact/*.md companions/README.md .github/copilot-instructions.md docs/brand/README.md docs/plans/2026-07-feature-brainstorm.md .agents/reviews/**/*.md docs/src/**/*.md examples/**/*.md skills/hpc-compose/**/*.md target/mdbook/**/*.html
+        run: scripts/ci/check_docs_links.sh
 
       - name: Check docs accessibility
         shell: bash
-        run: |
-          set -euo pipefail
-          python3 scripts/gen_pa11y_urls.py --output target/pa11y-ci.json
-          python3 -c 'import functools, http.server; http.server.ThreadingHTTPServer.request_queue_size = 128; handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory="target/mdbook"); http.server.ThreadingHTTPServer(("127.0.0.1", 3000), handler).serve_forever()' >/tmp/hpc-compose-docs-http.log 2>&1 &
-          server_pid=$!
-          trap 'kill "$server_pid"' EXIT
-          for _ in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:3000/ >/dev/null; then
-              break
-            fi
-            sleep 1
-          done
-          python3 scripts/generate_agent_assets.py --check --site-dir target/mdbook --base-url http://127.0.0.1:3000
-          pa11y-ci --config target/pa11y-ci.json
+        run: scripts/ci/check_docs_a11y.sh
 
       - name: Upload Pages artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -472,13 +393,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - *install-shellcheck
+      - name: Install shellcheck
+        shell: bash
+        run: scripts/ci/install_shellcheck.sh
 
       - name: Run shellcheck
         shell: bash
-        run: |
-          set -euo pipefail
-          shellcheck .githooks/pre-commit install.sh docs/brand/render.sh artifact/check.sh scripts/benchmark/pilot_preflight.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_engine.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_eval_drills.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh scripts/test_linux.sh dev-cluster/entrypoint.sh dev-cluster/otp-sim.sh dev-cluster/simgpu/nvidia-smi companions/hpc-compose-bar/macos/scripts/bundle-app.sh
+        run: scripts/ci/check_shell_scripts.sh
 
   python-lint:
     name: Python Lint
@@ -494,14 +415,7 @@ jobs:
 
       - name: Install ruff
         shell: bash
-        run: |
-          set -euo pipefail
-          archive="${RUNNER_TEMP}/ruff-x86_64-unknown-linux-musl.tar.gz"
-          curl -fsSL -o "${archive}" \
-            "https://github.com/astral-sh/ruff/releases/download/${RUFF_VERSION}/ruff-x86_64-unknown-linux-musl.tar.gz"
-          echo "${RUFF_SHA256}  ${archive}" | sha256sum --check --strict
-          tar -xzf "${archive}" -C "${RUNNER_TEMP}"
-          echo "${RUNNER_TEMP}/ruff-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+        run: scripts/ci/install_ruff.sh
 
       - name: Run ruff check
         run: ruff check .
@@ -563,14 +477,7 @@ jobs:
 
       - name: Smoke test authoring commands
         shell: bash
-        run: |
-          set -euo pipefail
-          # `cli_authoring` already compiled `target/debug/hpc-compose`; invoke
-          # it directly instead of `cargo run` to avoid a dev-dep feature rebuild.
-          ./target/debug/hpc-compose validate -f examples/minimal-batch.yaml
-          ./target/debug/hpc-compose render -f examples/minimal-batch.yaml --output "$RUNNER_TEMP/minimal.sbatch"
-          ./target/debug/hpc-compose schema > "$RUNNER_TEMP/hpc-compose.schema.json"
-          python3 -m json.tool "$RUNNER_TEMP/hpc-compose.schema.json" >/dev/null
+        run: scripts/ci/smoke_authoring.sh
 
       - name: Cache Swift build artifacts
         if: matrix.os == 'macos-15'
@@ -626,12 +533,7 @@ jobs:
 
       - name: Smoke test authoring commands
         shell: bash
-        run: |
-          set -euo pipefail
-          ./target/debug/hpc-compose validate -f examples/minimal-batch.yaml
-          ./target/debug/hpc-compose render -f examples/minimal-batch.yaml --output "$RUNNER_TEMP/minimal.sbatch"
-          ./target/debug/hpc-compose schema > "$RUNNER_TEMP/hpc-compose.schema.json"
-          python3 -m json.tool "$RUNNER_TEMP/hpc-compose.schema.json" >/dev/null
+        run: scripts/ci/smoke_authoring.sh
 
   windows-check:
     name: Windows Compile Check
@@ -813,133 +715,14 @@ jobs:
         env:
           MATRIX_TARGET: ${{ matrix.target }}
         shell: bash
-        run: |
-          set -euo pipefail
-
-          version="v0.0.0-test"
-          binary_name="hpc-compose"
-          target="${MATRIX_TARGET}"
-          install_root="$PWD/.tmp/install-root"
-          install_dir="$install_root/bin"
-          bad_install_root="$PWD/.tmp/install-root-bad"
-          bad_install_dir="$bad_install_root/bin"
-          stage_dir="$PWD/.tmp/install-stage"
-          dist_dir="$PWD/.tmp/install-dist"
-
-          rm -rf "$install_root" "$bad_install_root" "$stage_dir" "$dist_dir"
-          mkdir -p "$install_dir" "$bad_install_dir" "$stage_dir/share/man" "$dist_dir"
-
-          asset="${binary_name}-${version}-${target}.tar.gz"
-          cp "target/${target}/release/${binary_name}" "$stage_dir/"
-          cp README.md "$stage_dir/"
-          cp -R man/man1 "$stage_dir/share/man/"
-          tar -C "$stage_dir" -czf "$dist_dir/$asset" "$binary_name" README.md share/man/man1
-          if command -v shasum >/dev/null 2>&1; then
-            hash="$(shasum -a 256 "$dist_dir/$asset" | cut -d ' ' -f 1)"
-          else
-            hash="$(sha256sum "$dist_dir/$asset" | cut -d ' ' -f 1)"
-          fi
-          printf '%s  dist/%s\n' "$hash" "$asset" > "$dist_dir/$asset.sha256"
-
-          python3 -m http.server 8123 --directory "$dist_dir" >/tmp/hpc-compose-install-http.log 2>&1 &
-          server_pid=$!
-          trap 'kill "$server_pid"' EXIT
-          for _ in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8123/ >/dev/null; then
-              break
-            fi
-            sleep 1
-          done
-
-          if HPC_COMPOSE_BASE_URL=http://127.0.0.1:8123 sh install.sh >/tmp/install-missing.out 2>/tmp/install-missing.err; then
-            echo "expected missing-version install to fail" >&2
-            exit 1
-          fi
-          grep -q "HPC_COMPOSE_VERSION is required when HPC_COMPOSE_BASE_URL is set" /tmp/install-missing.err
-
-          HPC_COMPOSE_BASE_URL=http://127.0.0.1:8123 \
-          HPC_COMPOSE_VERSION="$version" \
-          HPC_COMPOSE_INSTALL_DIR="$install_dir" \
-          sh install.sh
-          "$install_dir/$binary_name" --help >/dev/null
-          test -f "$install_root/share/man/man1/hpc-compose.1"
-          test -f "$install_root/share/man/man1/hpc-compose-up.1"
-
-          readonly_root="$PWD/.tmp/install-root-readonly"
-          readonly_dir="$readonly_root/bin"
-          rm -rf "$readonly_root"
-          mkdir -p "$readonly_dir"
-          chmod 0555 "$readonly_root"
-          chmod 0755 "$readonly_dir"
-          HPC_COMPOSE_BASE_URL=http://127.0.0.1:8123 \
-          HPC_COMPOSE_VERSION="$version" \
-          HPC_COMPOSE_INSTALL_DIR="$readonly_dir" \
-          sh install.sh >/tmp/install-readonly.out 2>/tmp/install-readonly.err
-          "$readonly_dir/$binary_name" --help >/dev/null
-          grep -q "skipping manpage installation" /tmp/install-readonly.err
-          test ! -e "$readonly_root/share/man/man1/hpc-compose.1"
-
-          printf '0000000000000000000000000000000000000000000000000000000000000000  %s\n' "$asset" > "$dist_dir/$asset.sha256"
-          if HPC_COMPOSE_BASE_URL=http://127.0.0.1:8123 \
-            HPC_COMPOSE_VERSION="$version" \
-            HPC_COMPOSE_INSTALL_DIR="$bad_install_dir" \
-            sh install.sh >/tmp/install-bad.out 2>/tmp/install-bad.err; then
-            echo "expected checksum verification failure" >&2
-            exit 1
-          fi
-          grep -q "checksum verification failed" /tmp/install-bad.err
+        run: scripts/ci/smoke_installer.sh
 
       - name: Package checkout artifact for Homebrew formula smoke test
         if: matrix.run_homebrew
         env:
           MATRIX_TARGET: ${{ matrix.target }}
         shell: bash
-        run: |
-          set -euo pipefail
-
-          target="${MATRIX_TARGET}"
-          version="$(awk '
-            BEGIN { in_pkg = 0 }
-            $0 == "[package]" { in_pkg = 1; next }
-            /^\[/ && in_pkg { in_pkg = 0 }
-            in_pkg && $1 == "version" {
-              gsub(/"/, "", $3)
-              print $3
-              exit
-            }
-          ' Cargo.toml)"
-          if [ -z "${version}" ]; then
-            echo "failed to read [package].version from Cargo.toml" >&2
-            exit 1
-          fi
-
-          asset_dir="$PWD/.tmp/homebrew-dist"
-          stage_dir="$PWD/.tmp/homebrew-stage"
-          # This builds a synthetic local tap to validate the FORMULA CONTENT
-          # (it installs from a file:// URL), since the release asset is not yet
-          # published at PR time. The documented public command
-          # `brew install NicolasSchuler/tap/hpc-compose` resolves the
-          # `NicolasSchuler/homebrew-tap` repository and should be verified
-          # manually on a clean macOS box after each release.
-          tap_name="hpc-compose/local"
-          formula_name="hpc-compose"
-          asset_path="$asset_dir/hpc-compose-v${version}-${target}.tar.gz"
-
-          rm -rf "$asset_dir" "$stage_dir"
-          mkdir -p "$asset_dir" "$stage_dir/share/man"
-
-          cp "target/${target}/release/hpc-compose" "$stage_dir/"
-          cp README.md "$stage_dir/"
-          cp -R man/man1 "$stage_dir/share/man/"
-          tar -C "$stage_dir" -czf "$asset_path" hpc-compose README.md share/man/man1
-
-          sha="$(shasum -a 256 "$asset_path" | cut -d ' ' -f 1)"
-          brew tap-new --no-git "$tap_name"
-          formula_path="$(brew --repo "$tap_name")/Formula/${formula_name}.rb"
-          cp Formula/hpc-compose.rb "$formula_path"
-          perl -0pi -e 's#url "[^"]+"#url "file://'"$asset_path"'"#g; s/sha256 "[^"]+"/sha256 "'"$sha"'"/g' "$formula_path"
-
-          printf 'HPC_COMPOSE_HOMEBREW_FORMULA=%s/%s\n' "$tap_name" "$formula_name" >> "$GITHUB_ENV"
+        run: scripts/ci/package_homebrew_smoke.sh
 
       - name: Install formula from checkout artifact
         if: matrix.run_homebrew
@@ -948,13 +731,7 @@ jobs:
       - name: Smoke test installed formula
         if: matrix.run_homebrew
         shell: bash
-        run: |
-          set -euo pipefail
-
-          hpc-compose --version >/dev/null
-          brew test hpc-compose
-          prefix="$(brew --prefix hpc-compose)"
-          test -f "${prefix}/share/man/man1/hpc-compose.1"
+        run: scripts/ci/smoke_homebrew_formula.sh
 
   coverage:
     name: Test & Coverage
@@ -1079,15 +856,7 @@ jobs:
 
       - name: Smoke test cargo install surface
         shell: bash
-        run: |
-          set -euo pipefail
-          install_root="$PWD/.tmp/cargo-install"
-          rm -rf "$install_root"
-          # `--debug` checks the same autobins/feature-gated binary surface
-          # without spending ~2 minutes on a redundant thin-LTO release link.
-          cargo install --debug --path . --locked --offline --root "$install_root"
-          test -x "$install_root/bin/hpc-compose"
-          test ! -e "$install_root/bin/gen-manpages"
+        run: scripts/ci/smoke_cargo_install.sh
 
   latest-stable:
     name: Latest Stable Lint

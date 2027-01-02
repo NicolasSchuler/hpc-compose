@@ -47,28 +47,8 @@ jobs:
           persist-credentials: false
 
       - name: Check the live homepage, icons and agent files
+        shell: bash
         env:
           PAGES_URL: ${{ needs.deploy.outputs.page_url }}
           INDEX_SHA256: ${{ inputs.index_sha256 }}
-        run: |
-          set -euo pipefail
-          check_icons() {
-            local file
-            for file in favicon.svg favicon.png brand/batch.svg; do
-              curl -fsSL --max-time 20 "${PAGES_URL%/}/$file" | cmp "docs/src/$file" - || return 1
-            done
-          }
-
-          # A new Pages deployment can briefly serve the previous revision.
-          index="$RUNNER_TEMP/index.html"
-          for delay in 0 15 45; do
-            sleep "$delay"
-            if curl -fsSL --max-time 20 "${PAGES_URL%/}/" -o "$index" &&
-               printf '%s  %s\n' "$INDEX_SHA256" "$index" | sha256sum --check &&
-               check_icons &&
-               python3 scripts/generate_agent_assets.py --check --base-url "$PAGES_URL"; then
-              exit 0
-            fi
-          done
-          echo "::error::Public documentation still differs from the verified build."
-          exit 1
+        run: scripts/ci/verify_docs_pages.sh

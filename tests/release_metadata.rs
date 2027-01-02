@@ -1906,9 +1906,35 @@ fn linux_package_metadata_matches_release_layout() {
 fn release_workflow_publishes_checksum_manifest_and_rendered_notes() {
     let workflow = fs::read_to_string(repo_root().join(".github/workflows/release.yml"))
         .expect("read release workflow");
+    let checksums_script =
+        fs::read_to_string(repo_root().join("scripts/release/generate_checksums.sh"))
+            .expect("read generate_checksums.sh");
+    let update_formula_script =
+        fs::read_to_string(repo_root().join("scripts/release/update_homebrew_formula.sh"))
+            .expect("read update_homebrew_formula.sh");
+    let open_pr_script =
+        fs::read_to_string(repo_root().join("scripts/release/open_formula_refresh_pr.sh"))
+            .expect("read open_formula_refresh_pr.sh");
+    let package_linux_script =
+        fs::read_to_string(repo_root().join("scripts/release/package_linux_native_assets.sh"))
+            .expect("read package_linux_native_assets.sh");
+    let smoke_unix_script =
+        fs::read_to_string(repo_root().join("scripts/release/smoke_unix_assets.sh"))
+            .expect("read smoke_unix_assets.sh");
+    let smoke_linux_script =
+        fs::read_to_string(repo_root().join("scripts/release/smoke_linux_native_assets.sh"))
+            .expect("read smoke_linux_native_assets.sh");
+
+    assert_eq!(
+        workflow
+            .matches("scripts/release/generate_checksums.sh")
+            .count(),
+        2,
+        "release workflow should generate the aggregate checksum manifest via the shared helper in both publish and homebrew-formula-refresh"
+    );
     assert!(
-        workflow.contains("dist/SHA256SUMS"),
-        "release workflow should publish an aggregate checksum manifest"
+        checksums_script.contains("SHA256SUMS"),
+        "generate_checksums.sh should publish an aggregate SHA256SUMS manifest"
     );
     assert!(
         workflow.contains("scripts/render_release_notes.py"),
@@ -1919,44 +1945,55 @@ fn release_workflow_publishes_checksum_manifest_and_rendered_notes() {
         "release workflow should refresh the Homebrew formula after publishing assets"
     );
     assert!(
-        workflow.contains(".github/latest-published-release")
-            && workflow.contains("printf '%s\\n' \"${RELEASE_TAG}\""),
+        workflow.contains("scripts/release/update_homebrew_formula.sh")
+            && update_formula_script.contains(".github/latest-published-release")
+            && update_formula_script.contains("printf '%s\\n' \"${RELEASE_TAG}\""),
         "formula refresh should advance the canonical published-release marker only after assets exist"
     );
     assert!(
-        !workflow.contains("::warning::Unable to") && !workflow.contains("/pull/new/${branch}"),
+        workflow.contains("scripts/release/open_formula_refresh_pr.sh")
+            && !workflow.contains("::warning::Unable to")
+            && !workflow.contains("/pull/new/${branch}")
+            && !open_pr_script.contains("::warning::Unable to")
+            && !open_pr_script.contains("/pull/new/${branch}"),
         "Homebrew formula refresh must fail visibly when it cannot establish or update its PR"
     );
     assert!(
-        workflow.contains("hpc-compose-up.1"),
+        workflow.contains("scripts/release/smoke_unix_assets.sh")
+            && workflow.contains("scripts/release/smoke_linux_native_assets.sh")
+            && smoke_unix_script.contains("hpc-compose-up.1")
+            && smoke_linux_script.contains("hpc-compose-up.1"),
         "release workflow should smoke-test a current subcommand manpage"
     );
     assert!(
-        workflow.contains("require_manpage"),
-        "release workflow should validate native package manpages through the helper"
+        smoke_linux_script.contains("require_manpage"),
+        "Linux native smoke test should validate native package manpages through the helper"
     );
     assert!(
-        workflow.contains("\".gz\"") && workflow.contains("\".zst\""),
+        smoke_linux_script.contains("\".gz\"") && smoke_linux_script.contains("\".zst\""),
         "native package manpage checks should allow common package-manager compression"
     );
     assert!(
-        workflow.contains("cargo generate-rpm --target"),
+        workflow.contains("scripts/release/package_linux_native_assets.sh")
+            && package_linux_script.contains("cargo generate-rpm --target"),
         "release workflow should pass the matrix target to cargo-generate-rpm"
     );
     assert!(
-        workflow.contains("--payload-compress gzip"),
+        package_linux_script.contains("--payload-compress gzip"),
         "release workflow should build rpm payloads readable by the smoke-test tooling"
     );
     assert!(
-        workflow.contains("require_rpm_entry"),
-        "release workflow should validate rpm contents through rpm query output"
+        smoke_linux_script.contains("require_rpm_entry"),
+        "Linux native smoke test should validate rpm contents through rpm query output"
     );
     assert!(
-        !workflow.contains("rpm2cpio"),
+        !workflow.contains("rpm2cpio") && !smoke_linux_script.contains("rpm2cpio"),
         "release workflow should not depend on rpm2cpio extraction for rpm smoke checks"
     );
     assert!(
-        !workflow.contains("hpc-compose-submit.1"),
+        !workflow.contains("hpc-compose-submit.1")
+            && !smoke_unix_script.contains("hpc-compose-submit.1")
+            && !smoke_linux_script.contains("hpc-compose-submit.1"),
         "release workflow should not reference removed submit manpages"
     );
 }
@@ -1965,18 +2002,37 @@ fn release_workflow_publishes_checksum_manifest_and_rendered_notes() {
 fn release_formula_refresh_rejects_stale_or_rollback_tags() {
     let workflow = fs::read_to_string(repo_root().join(".github/workflows/release.yml"))
         .expect("read release workflow");
+    let freshness_script =
+        fs::read_to_string(repo_root().join("scripts/release/check_formula_freshness.sh"))
+            .expect("read check_formula_freshness.sh");
+    let open_pr_script =
+        fs::read_to_string(repo_root().join("scripts/release/open_formula_refresh_pr.sh"))
+            .expect("read open_formula_refresh_pr.sh");
+
+    assert!(
+        workflow.contains("scripts/release/check_formula_freshness.sh"),
+        "release workflow must run scripts/release/check_formula_freshness.sh before formula refresh"
+    );
+    assert!(
+        workflow.contains("scripts/release/open_formula_refresh_pr.sh"),
+        "release workflow must run scripts/release/open_formula_refresh_pr.sh to open the formula PR"
+    );
 
     for expected in [
         "repos/${GITHUB_REPOSITORY}/releases/latest",
         ".github/latest-published-release",
         "sort -V",
         "refusing to roll back published release metadata",
-        "headRefName",
-        "gh pr close",
     ] {
         assert!(
-            workflow.contains(expected),
-            "formula refresh must guard its canonical latest-release state with {expected:?}"
+            freshness_script.contains(expected),
+            "check_formula_freshness.sh must guard its canonical latest-release state with {expected:?}"
+        );
+    }
+    for expected in ["headRefName", "gh pr close"] {
+        assert!(
+            open_pr_script.contains(expected),
+            "open_formula_refresh_pr.sh must close superseded formula refresh PRs with {expected:?}"
         );
     }
 
@@ -2004,17 +2060,15 @@ fn release_formula_refresh_rejects_stale_or_rollback_tags() {
         "a newer tag must wait rather than cancel a formula refresh during its critical section"
     );
 
-    let open_step = workflow
-        .split("- name: Open formula refresh pull request")
-        .nth(1)
-        .expect("formula PR step");
-    let latest_recheck = open_step
+    let latest_recheck = open_pr_script
         .find("repos/${GITHUB_REPOSITORY}/releases/latest")
-        .expect("formula PR step must recheck GitHub latest immediately before mutation");
-    let stale_pr_close = open_step
+        .expect("formula PR script must recheck GitHub latest immediately before mutation");
+    let stale_pr_close = open_pr_script
         .find("stale_pr_numbers=")
         .expect("stale PR closure seam");
-    let push = open_step.find("git push").expect("formula branch push");
+    let push = open_pr_script
+        .find("git push")
+        .expect("formula branch push");
     assert!(
         latest_recheck < stale_pr_close && latest_recheck < push,
         "latest-release recheck must precede stale-PR closure and branch push"
@@ -2103,12 +2157,20 @@ fn release_workflow_toolchains_match_rust_toolchain_toml_and_use_dist_profile() 
 
     let release_workflow = fs::read_to_string(repo_root().join(".github/workflows/release.yml"))
         .expect("read release workflow");
+    let package_unix_script =
+        fs::read_to_string(repo_root().join("scripts/release/package_unix_assets.sh"))
+            .expect("read package_unix_assets.sh");
+    let package_linux_script =
+        fs::read_to_string(repo_root().join("scripts/release/package_linux_native_assets.sh"))
+            .expect("read package_linux_native_assets.sh");
     assert!(
         release_workflow.contains("cargo build --locked --profile dist --target"),
         "release.yml should build published artifacts with Cargo [profile.dist]"
     );
     assert!(
-        release_workflow.contains("target/${MATRIX_TARGET}/dist/")
+        release_workflow.contains("scripts/release/package_unix_assets.sh")
+            && package_unix_script.contains("target/${MATRIX_TARGET}/dist/")
+            && package_linux_script.contains("target/${MATRIX_TARGET}/dist")
             && release_workflow.contains("target/$env:MATRIX_TARGET/dist/"),
         "release.yml packaging steps should collect binaries from the dist profile target directory"
     );
@@ -2118,12 +2180,17 @@ fn release_workflow_toolchains_match_rust_toolchain_toml_and_use_dist_profile() 
 fn release_formula_refresh_uses_an_explicit_remote_branch_lease() {
     let workflow = fs::read_to_string(repo_root().join(".github/workflows/release.yml"))
         .expect("read release workflow");
+    let open_pr_script =
+        fs::read_to_string(repo_root().join("scripts/release/open_formula_refresh_pr.sh"))
+            .expect("read open_formula_refresh_pr.sh");
 
     assert!(
-        workflow.contains("git ls-remote --heads origin")
-            && workflow.contains("refs/remotes/origin/${branch}")
-            && workflow.contains("--force-with-lease=refs/heads/${branch}:${remote_branch_oid}")
-            && workflow.contains("HEAD:refs/heads/${branch}"),
+        workflow.contains("scripts/release/open_formula_refresh_pr.sh")
+            && open_pr_script.contains("git ls-remote --heads origin")
+            && open_pr_script.contains("refs/remotes/origin/${branch}")
+            && open_pr_script
+                .contains("--force-with-lease=refs/heads/${branch}:${remote_branch_oid}")
+            && open_pr_script.contains("HEAD:refs/heads/${branch}"),
         "formula refresh reruns must fetch the existing PR branch and push with an explicit lease"
     );
 }
@@ -2132,18 +2199,29 @@ fn release_formula_refresh_uses_an_explicit_remote_branch_lease() {
 fn release_workflow_packages_a_version_matched_skill_and_checksum() {
     let workflow = fs::read_to_string(repo_root().join(".github/workflows/release.yml"))
         .expect("read release workflow");
+    let skill_script =
+        fs::read_to_string(repo_root().join("scripts/release/package_skill_assets.sh"))
+            .expect("read package_skill_assets.sh");
+    for expected in [
+        "scripts/release/package_skill_assets.sh",
+        "name: release-skill",
+        "needs: [build, skill]",
+    ] {
+        assert!(
+            workflow.contains(expected),
+            "release workflow should wire version-matched skill packaging `{expected}`"
+        );
+    }
     for expected in [
         "scripts/generate_agent_assets.py --check",
         "scripts/package_skill.py --version \"${RELEASE_TAG}\"",
         "hpc-compose-skill-${RELEASE_TAG}.tar.gz",
         "hpc-compose/SKILL.md",
         "hpc-compose/VERSION",
-        "name: release-skill",
-        "needs: [build, skill]",
     ] {
         assert!(
-            workflow.contains(expected),
-            "release workflow should package version-matched skill evidence `{expected}`"
+            skill_script.contains(expected),
+            "package_skill_assets.sh should package version-matched skill evidence `{expected}`"
         );
     }
 }
@@ -2497,9 +2575,17 @@ fn ci_docs_qa_covers_agent_guidance() {
     let workflow =
         fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read CI workflow");
     let justfile = fs::read_to_string(repo_root().join("justfile")).expect("read justfile");
-    for (step, next_step) in [
-        ("Spell check docs", "Lint markdown"),
-        ("Check docs links", "Check docs accessibility"),
+    for (step, next_step, script_path) in [
+        (
+            "Spell check docs",
+            "Lint markdown",
+            "scripts/ci/check_docs_spelling.sh",
+        ),
+        (
+            "Check docs links",
+            "Check docs accessibility",
+            "scripts/ci/check_docs_links.sh",
+        ),
     ] {
         let marker = format!("- name: {step}");
         let next_marker = format!("- name: {next_step}");
@@ -2510,6 +2596,16 @@ fn ci_docs_qa_covers_agent_guidance() {
             .split_once(&next_marker)
             .unwrap_or_else(|| panic!("CI should define {next_step} after {step}"))
             .0;
+        assert!(
+            block.contains(script_path),
+            "CI {step} should delegate to {script_path}"
+        );
+        assert!(
+            justfile.contains(script_path),
+            "justfile docs-check should delegate to {script_path}"
+        );
+        let script = fs::read_to_string(repo_root().join(script_path))
+            .unwrap_or_else(|e| panic!("read {script_path}: {e}"));
         for required_path in [
             "AGENTS.md",
             "artifact/*.md",
@@ -2517,12 +2613,8 @@ fn ci_docs_qa_covers_agent_guidance() {
             ".github/copilot-instructions.md",
         ] {
             assert!(
-                block.contains(required_path),
-                "CI {step} must include {required_path} so PR checks match the local docs gate"
-            );
-            assert!(
-                justfile.contains(required_path),
-                "justfile docs-check must include {required_path}"
+                script.contains(required_path),
+                "{script_path} must include {required_path} so PR checks match the local docs gate"
             );
         }
     }
@@ -2533,18 +2625,27 @@ fn ci_and_justfile_cover_shellcheck_js_syntax_and_companion_policy_filters() {
     let workflow =
         fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read CI workflow");
     let justfile = fs::read_to_string(repo_root().join("justfile")).expect("read justfile");
+    let shellcheck_script =
+        fs::read_to_string(repo_root().join("scripts/ci/check_shell_scripts.sh"))
+            .expect("read scripts/ci/check_shell_scripts.sh");
 
+    assert!(
+        justfile.contains("scripts/ci/check_shell_scripts.sh"),
+        "justfile examples-check should run scripts/ci/check_shell_scripts.sh"
+    );
+    assert!(
+        workflow.contains("scripts/ci/check_shell_scripts.sh"),
+        "ci.yml shellcheck should run scripts/ci/check_shell_scripts.sh"
+    );
     for script in [
         ".githooks/pre-commit",
         "scripts/benchmark/pilot_preflight.sh",
+        "scripts/ci/*.sh",
+        "scripts/release/*.sh",
     ] {
         assert!(
-            justfile.contains(script),
-            "justfile shellcheck should include {script}"
-        );
-        assert!(
-            workflow.contains(script),
-            "ci.yml shellcheck should include {script}"
+            shellcheck_script.contains(script),
+            "scripts/ci/check_shell_scripts.sh should include {script}"
         );
     }
 
@@ -2652,6 +2753,9 @@ fn ci_gating_cargo_subcommands_are_version_pinned() {
 fn ci_runs_actionlint_and_uses_explicit_rust_cache_keys() {
     let workflow =
         fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read CI workflow");
+    let install_actionlint =
+        fs::read_to_string(repo_root().join("scripts/ci/install_actionlint.sh"))
+            .expect("read scripts/ci/install_actionlint.sh");
     let justfile = fs::read_to_string(repo_root().join("justfile")).expect("read justfile");
     let just_pins = parse_justfile_version_pins(&justfile);
     let actionlint_version = just_pins
@@ -2663,12 +2767,13 @@ fn ci_runs_actionlint_and_uses_explicit_rust_cache_keys() {
         workflow.contains(&format!("ACTIONLINT_VERSION: \"{actionlint_version}\""))
             && sha256_re.is_match(&workflow)
             && workflow.contains("workflow-lint:")
-            && workflow.contains("sha256sum -c -")
+            && workflow.contains("scripts/ci/install_actionlint.sh")
+            && install_actionlint.contains("sha256sum -c -")
             && workflow.contains("actionlint -color"),
         "CI should install digest-pinned actionlint and lint GitHub workflows"
     );
     assert!(
-        !workflow.contains("_checksums.txt"),
+        !workflow.contains("_checksums.txt") && !install_actionlint.contains("_checksums.txt"),
         "CI must pin ACTIONLINT_SHA256 directly instead of fetching upstream checksums alongside the tarball"
     );
 

@@ -102,32 +102,21 @@ companions-check:
 [group('gates')]
 [doc('Build mdBook/rustdoc and check manpages, agent assets, spelling, links, and a11y')]
 docs-check: (_require-tools "mdbook" "lychee" "pa11y-ci" "typos" "markdownlint-cli2" "curl" "python3")
-    python3 scripts/generate_site_guides.py --check
-    python3 scripts/generate_agent_assets.py --check
-    python3 scripts/package_skill.py --check
-    python3 -m unittest discover -s scripts/tests -v
-    python3 -m unittest discover -s skills/hpc-compose/tests -v
-    mdbook build docs
-    python3 scripts/generate_agent_assets.py --site-dir target/mdbook
+    scripts/ci/build_docs.sh
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --locked --no-deps
     (cd companions/hpc-compose-bar && RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps)
     (cd companions/hpc-compose-mcp && RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps)
     cargo run --locked --features manpage-bin --bin gen-manpages -- --check
-    typos docs/src docs/brand docs/plans/2026-07-feature-brainstorm.md examples dev-cluster/README.md artifact/*.md companions/README.md .github/copilot-instructions.md skills/hpc-compose .agents/reviews llms.txt README.md AGENTS.md ARCHITECTURE.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md
+    scripts/ci/check_docs_spelling.sh
     markdownlint-cli2
-    shopt -s globstar nullglob; lychee --no-progress --include-fragments --fallback-extensions md --exclude '^https://github\.com/NicolasSchuler/hpc-compose/edit/main/' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/(raw/|llms-ctx(-full)?\.txt$|agent-command-policy(-v[0-9.]+)?\.json$|schema/)' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/[^#]+\.html#' --exclude-path 'target/mdbook/404\.html$' README.md AGENTS.md ARCHITECTURE.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md llms.txt dev-cluster/README.md artifact/*.md companions/README.md .github/copilot-instructions.md docs/brand/README.md docs/plans/2026-07-feature-brainstorm.md .agents/reviews/**/*.md docs/src/**/*.md examples/**/*.md skills/hpc-compose/**/*.md target/mdbook/**/*.html
-    python3 scripts/gen_pa11y_urls.py --output target/pa11y-ci.json
-    # Browser asset bursts can overflow Python's default five-connection queue.
-    python3 -c 'import functools, http.server; http.server.ThreadingHTTPServer.request_queue_size = 128; handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory="target/mdbook"); http.server.ThreadingHTTPServer(("127.0.0.1", 3000), handler).serve_forever()' >/tmp/hpc-compose-docs-http.log 2>&1 & server_pid=$!; trap 'kill "$server_pid"' EXIT; for _ in $(seq 1 30); do if curl -fsS http://127.0.0.1:3000/ >/dev/null; then break; fi; sleep 1; done; python3 scripts/generate_agent_assets.py --check --site-dir target/mdbook --base-url http://127.0.0.1:3000; pa11y-ci --config target/pa11y-ci.json
+    scripts/ci/check_docs_links.sh
+    scripts/ci/check_docs_a11y.sh
 
 [group('gates')]
 [doc('Validate shipped examples and artifact specs and shellcheck helper scripts plus rendered sbatch files')]
 examples-check: (_require-tools "shellcheck")
-    cargo build --locked --bin hpc-compose
-    hpc_bin="${CARGO_TARGET_DIR}/debug/hpc-compose"; printf '%s\0' examples/*.yaml artifact/specs/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'echo "Validating $2"; env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" "$1" validate -f "$2"' _ "$hpc_bin"
-    hpc_bin="${CARGO_TARGET_DIR}/debug/hpc-compose"; printf '%s\0' artifact/specs/*.yaml | xargs -0 -n 1 -P 4 bash -euo pipefail -c 'echo "Linting $2"; env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" "$1" lint -f "$2"' _ "$hpc_bin"
-    shellcheck .githooks/pre-commit install.sh docs/brand/render.sh artifact/check.sh scripts/benchmark/pilot_preflight.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_engine.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_eval_drills.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh scripts/test_linux.sh dev-cluster/otp-sim.sh dev-cluster/entrypoint.sh dev-cluster/simgpu/nvidia-smi companions/hpc-compose-bar/macos/scripts/bundle-app.sh
-    hpc_bin="${CARGO_TARGET_DIR}/debug/hpc-compose"; tmpdir="$(mktemp -d)"; trap 'rm -rf "$tmpdir"' EXIT; printf '%s\0' examples/*.yaml artifact/specs/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'stem="${3%.yaml}"; out="$2/${stem//\//_}.sbatch"; echo "Rendering $3"; env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" "$1" render -f "$3" --output "$out"' _ "$hpc_bin" "$tmpdir"; printf '%s\0' "$tmpdir"/*.sbatch | xargs -0 -n 4 -P 8 shellcheck -e SC2034 -x -s bash
+    scripts/ci/check_examples.sh
+    scripts/ci/check_shell_scripts.sh
 
 [group('gates')]
 [doc('Verify the ICPE 2027 offline artifact bundle end-to-end')]

@@ -64,33 +64,7 @@ jobs:
 
       - name: Verify release tag matches Cargo package versions
         shell: bash
-        run: |
-          set -euo pipefail
-          read_pkg_version() {
-            awk '
-              BEGIN { in_pkg = 0 }
-              $0 == "[package]" { in_pkg = 1; next }
-              /^\[/ && in_pkg { in_pkg = 0 }
-              in_pkg && $1 == "version" {
-                gsub(/"/, "", $3)
-                print $3
-                exit
-              }
-            ' "$1"
-          }
-          for manifest in Cargo.toml companions/hpc-compose-bar/Cargo.toml companions/hpc-compose-mcp/Cargo.toml; do
-            crate_version="$(read_pkg_version "${manifest}")"
-            if [ -z "${crate_version}" ]; then
-              echo "failed to read [package].version from ${manifest}" >&2
-              exit 1
-            fi
-            expected_tag="v${crate_version}"
-            if [ "${RELEASE_TAG}" != "${expected_tag}" ]; then
-              echo "release tag/version mismatch: RELEASE_TAG=${RELEASE_TAG}, ${manifest} version=${crate_version}" >&2
-              echo "expected release tag ${expected_tag}" >&2
-              exit 1
-            fi
-          done
+        run: scripts/release/verify_release_tag.sh
 
       - name: Run test suite
         run: |
@@ -187,23 +161,7 @@ jobs:
           MATRIX_TARGET: ${{ matrix.target }}
           MATRIX_BINARY_NAME: ${{ matrix.binary_name }}
         shell: bash
-        run: |
-          set -euo pipefail
-
-          version="${RELEASE_TAG}"
-          asset="hpc-compose-${version}-${MATRIX_TARGET}.tar.gz"
-          checksum="${asset}.sha256"
-          stage_dir="$(mktemp -d)"
-
-          mkdir -p dist
-          cp "target/${MATRIX_TARGET}/dist/${MATRIX_BINARY_NAME}" "${stage_dir}/"
-          cp README.md "${stage_dir}/"
-          mkdir -p "${stage_dir}/share/man"
-          cp -R man/man1 "${stage_dir}/share/man/"
-          cp -R examples "${stage_dir}/examples"
-          tar -C "${stage_dir}" -czf "dist/${asset}" "${MATRIX_BINARY_NAME}" README.md share/man/man1 examples
-          hash="$(shasum -a 256 "dist/${asset}" | cut -d ' ' -f 1)"
-          printf '%s  %s\n' "${hash}" "${asset}" > "dist/${checksum}"
+        run: scripts/release/package_unix_assets.sh
 
       - name: Package Linux native assets
         if: endsWith(matrix.target, '-unknown-linux-musl')
@@ -211,42 +169,7 @@ jobs:
           MATRIX_TARGET: ${{ matrix.target }}
           MATRIX_BINARY_NAME: ${{ matrix.binary_name }}
         shell: bash
-        run: |
-          set -euo pipefail
-
-          version="${RELEASE_TAG#v}"
-          target_dir="target/${MATRIX_TARGET}/dist"
-          mkdir -p target/release "target/${MATRIX_TARGET}/release"
-          cp "${target_dir}/${MATRIX_BINARY_NAME}" target/release/hpc-compose
-          cp "${target_dir}/${MATRIX_BINARY_NAME}" "target/${MATRIX_TARGET}/release/${MATRIX_BINARY_NAME}"
-
-          deb_suffix="$(dpkg --print-architecture)"
-          case "${MATRIX_TARGET}" in
-            x86_64-unknown-linux-musl)
-              rpm_arch="x86_64"
-              ;;
-            aarch64-unknown-linux-musl)
-              rpm_arch="aarch64"
-              ;;
-            *)
-              echo "unsupported linux packaging target: ${MATRIX_TARGET}" >&2
-              exit 1
-              ;;
-          esac
-
-          cargo deb --no-build --no-strip --target "${MATRIX_TARGET}"
-          deb_src="target/${MATRIX_TARGET}/debian/hpc-compose_${version}-1_${deb_suffix}.deb"
-          deb_asset="hpc-compose-${RELEASE_TAG}-${MATRIX_TARGET}.deb"
-          cp "${deb_src}" "dist/${deb_asset}"
-          deb_hash="$(shasum -a 256 "dist/${deb_asset}" | cut -d ' ' -f 1)"
-          printf '%s  %s\n' "${deb_hash}" "${deb_asset}" > "dist/${deb_asset}.sha256"
-
-          cargo generate-rpm --target "${MATRIX_TARGET}" --payload-compress gzip
-          rpm_src="target/${MATRIX_TARGET}/generate-rpm/hpc-compose-${version}-1.${rpm_arch}.rpm"
-          rpm_asset="hpc-compose-${RELEASE_TAG}-${MATRIX_TARGET}.rpm"
-          cp "${rpm_src}" "dist/${rpm_asset}"
-          rpm_hash="$(shasum -a 256 "dist/${rpm_asset}" | cut -d ' ' -f 1)"
-          printf '%s  %s\n' "${rpm_hash}" "${rpm_asset}" > "dist/${rpm_asset}.sha256"
+        run: scripts/release/package_linux_native_assets.sh
 
       - name: Smoke test Unix release assets
         if: runner.os != 'Windows'
@@ -254,72 +177,14 @@ jobs:
           MATRIX_TARGET: ${{ matrix.target }}
           MATRIX_BINARY_NAME: ${{ matrix.binary_name }}
         shell: bash
-        run: |
-          set -euo pipefail
-
-          version="${RELEASE_TAG}"
-          asset="hpc-compose-${version}-${MATRIX_TARGET}.tar.gz"
-          smoke_dir="$(mktemp -d)"
-
-          tar -C "${smoke_dir}" -xzf "dist/${asset}"
-          "${smoke_dir}/${MATRIX_BINARY_NAME}" --version >/dev/null
-          test -f "${smoke_dir}/share/man/man1/hpc-compose.1"
-          test -f "${smoke_dir}/share/man/man1/hpc-compose-up.1"
-          test -f "${smoke_dir}/examples/minimal-batch.yaml"
+        run: scripts/release/smoke_unix_assets.sh
 
       - name: Smoke test Linux native assets
         if: endsWith(matrix.target, '-unknown-linux-musl')
         env:
           MATRIX_TARGET: ${{ matrix.target }}
         shell: bash
-        run: |
-          set -euo pipefail
-
-          require_manpage() {
-            local root="$1"
-            local page="$2"
-            local rel="usr/share/man/man1/${page}"
-
-            for suffix in "" ".gz" ".xz" ".bz2" ".zst"; do
-              if [ -f "${root}/${rel}${suffix}" ]; then
-                return 0
-              fi
-            done
-
-            echo "missing manpage ${rel} under ${root}" >&2
-            find "${root}/usr/share/man/man1" -maxdepth 1 -type f -print | sort >&2 || true
-            return 1
-          }
-
-          require_rpm_entry() {
-            local contents="$1"
-            local pattern="$2"
-
-            if grep -Eq "${pattern}" "${contents}"; then
-              return 0
-            fi
-
-            echo "missing rpm entry matching ${pattern}" >&2
-            cat "${contents}" >&2
-            return 1
-          }
-
-          deb_asset="dist/hpc-compose-${RELEASE_TAG}-${MATRIX_TARGET}.deb"
-          rpm_asset="dist/hpc-compose-${RELEASE_TAG}-${MATRIX_TARGET}.rpm"
-          smoke_dir="$(mktemp -d)"
-          deb_root="${smoke_dir}/deb-root"
-
-          dpkg-deb --contents "${deb_asset}" >/dev/null
-          dpkg-deb --extract "${deb_asset}" "${deb_root}"
-          "${deb_root}/usr/bin/hpc-compose" --version >/dev/null
-          require_manpage "${deb_root}" "hpc-compose.1"
-          require_manpage "${deb_root}" "hpc-compose-up.1"
-
-          rpm_contents="${smoke_dir}/rpm-contents.txt"
-          rpm --query --list --package "${rpm_asset}" >"${rpm_contents}"
-          require_rpm_entry "${rpm_contents}" '^/usr/bin/hpc-compose$'
-          require_rpm_entry "${rpm_contents}" '^/usr/share/man/man1/hpc-compose\.1(\.(gz|xz|bz2|zst))?$'
-          require_rpm_entry "${rpm_contents}" '^/usr/share/man/man1/hpc-compose-up\.1(\.(gz|xz|bz2|zst))?$'
+        run: scripts/release/smoke_linux_native_assets.sh
 
       - name: Package Windows release assets
         if: runner.os == 'Windows'
@@ -388,14 +253,7 @@ jobs:
 
       - name: Validate and package skill
         shell: bash
-        run: |
-          set -euo pipefail
-          python3 scripts/generate_agent_assets.py --check
-          python3 scripts/package_skill.py --version "${RELEASE_TAG}" --output-dir dist
-          archive="hpc-compose-skill-${RELEASE_TAG}.tar.gz"
-          (cd dist && shasum -a 256 -c "${archive}.sha256")
-          tar -tzf "dist/${archive}" | grep -Fx 'hpc-compose/SKILL.md'
-          tar -tzf "dist/${archive}" | grep -Fx 'hpc-compose/VERSION'
+        run: scripts/release/package_skill_assets.sh
 
       - name: Attest skill assets
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -433,32 +291,11 @@ jobs:
 
       - name: Generate aggregate checksum manifest
         shell: bash
-        run: |
-          set -euo pipefail
-
-          assets=()
-          while IFS= read -r -d '' file; do
-            assets+=("${file#dist/}")
-          done < <(find dist -maxdepth 1 -type f ! -name '*.sha256' ! -name 'SHA256SUMS' -print0 | sort -z)
-
-          : > dist/SHA256SUMS
-          for asset in "${assets[@]}"; do
-            hash="$(shasum -a 256 "dist/${asset}" | cut -d ' ' -f 1)"
-            printf '%s  %s\n' "${hash}" "${asset}" >> dist/SHA256SUMS
-          done
+        run: scripts/release/generate_checksums.sh
 
       - name: Prepare release notes inputs
         shell: bash
-        run: |
-          set -euo pipefail
-
-          mkdir -p .tmp
-          git tag -l --format='%(contents)' "${RELEASE_TAG}" > .tmp/tag-release-notes.txt
-          if [ ! -s .tmp/tag-release-notes.txt ]; then
-            printf '%s\n' "See the tagged commit history for the user-visible changes in this release." > .tmp/tag-release-notes.txt
-          fi
-
-          find dist -maxdepth 1 -type f -exec basename {} \; | sort > .tmp/release-assets.txt
+        run: scripts/release/prepare_release_notes.sh
 
       - name: Render release notes
         run: |
@@ -474,18 +311,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: |
-          set -euo pipefail
-
-          tag="${RELEASE_TAG}"
-          gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null
-
-          if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release edit "${tag}" --notes-file .tmp/release-notes.md --repo "${GITHUB_REPOSITORY}"
-            gh release upload "${tag}" dist/* --clobber --repo "${GITHUB_REPOSITORY}"
-          else
-            gh release create "${tag}" dist/* --notes-file .tmp/release-notes.md --repo "${GITHUB_REPOSITORY}"
-          fi
+        run: scripts/release/publish_github_release.sh
 
   homebrew-formula-refresh:
     name: Refresh Homebrew formula
@@ -509,21 +335,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: |
-          set -euo pipefail
-
-          latest_release_tag="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name')"
-          IFS= read -r marker_tag < .github/latest-published-release
-          if [ "${RELEASE_TAG}" != "${latest_release_tag}" ]; then
-            echo "formula refresh for ${RELEASE_TAG} was superseded by latest published release ${latest_release_tag}" >&2
-            exit 1
-          fi
-
-          newest_tag="$(printf '%s\n' "${marker_tag}" "${RELEASE_TAG}" | sort -V | tail -n 1)"
-          if [ "${newest_tag}" != "${RELEASE_TAG}" ]; then
-            echo "refusing to roll back published release metadata from ${marker_tag} to ${RELEASE_TAG}" >&2
-            exit 1
-          fi
+        run: scripts/release/check_formula_freshness.sh
 
       - name: Download packaged assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -534,199 +346,21 @@ jobs:
 
       - name: Generate aggregate checksum manifest
         shell: bash
-        run: |
-          set -euo pipefail
-
-          assets=()
-          while IFS= read -r -d '' file; do
-            assets+=("${file#dist/}")
-          done < <(find dist -maxdepth 1 -type f ! -name '*.sha256' ! -name 'SHA256SUMS' -print0 | sort -z)
-
-          : > dist/SHA256SUMS
-          for asset in "${assets[@]}"; do
-            hash="$(shasum -a 256 "dist/${asset}" | cut -d ' ' -f 1)"
-            printf '%s  %s\n' "${hash}" "${asset}" >> dist/SHA256SUMS
-          done
+        run: scripts/release/generate_checksums.sh
 
       - name: Update Homebrew formula
         shell: bash
-        run: |
-          set -euo pipefail
-
-          version="${RELEASE_TAG#v}"
-          arm64_asset="hpc-compose-${RELEASE_TAG}-aarch64-apple-darwin.tar.gz"
-          x86_64_asset="hpc-compose-${RELEASE_TAG}-x86_64-apple-darwin.tar.gz"
-          linux_arm64_asset="hpc-compose-${RELEASE_TAG}-aarch64-unknown-linux-musl.tar.gz"
-          linux_x86_64_asset="hpc-compose-${RELEASE_TAG}-x86_64-unknown-linux-musl.tar.gz"
-          arm64_sha="$(awk -v asset="${arm64_asset}" '$2 == asset { print $1 }' dist/SHA256SUMS)"
-          x86_64_sha="$(awk -v asset="${x86_64_asset}" '$2 == asset { print $1 }' dist/SHA256SUMS)"
-          linux_arm64_sha="$(awk -v asset="${linux_arm64_asset}" '$2 == asset { print $1 }' dist/SHA256SUMS)"
-          linux_x86_64_sha="$(awk -v asset="${linux_x86_64_asset}" '$2 == asset { print $1 }' dist/SHA256SUMS)"
-
-          [ -n "${arm64_sha}" ] || { echo "missing checksum for ${arm64_asset}" >&2; exit 1; }
-          [ -n "${x86_64_sha}" ] || { echo "missing checksum for ${x86_64_asset}" >&2; exit 1; }
-          [ -n "${linux_arm64_sha}" ] || { echo "missing checksum for ${linux_arm64_asset}" >&2; exit 1; }
-          [ -n "${linux_x86_64_sha}" ] || { echo "missing checksum for ${linux_x86_64_asset}" >&2; exit 1; }
-
-          python3 scripts/update_homebrew_formula.py \
-            --version "${version}" \
-            --arm64-sha256 "${arm64_sha}" \
-            --x86-64-sha256 "${x86_64_sha}" \
-            --linux-arm64-sha256 "${linux_arm64_sha}" \
-            --linux-x86-64-sha256 "${linux_x86_64_sha}"
-          ruby -c Formula/hpc-compose.rb
-
-          # Canonical offline record of the latest GitHub release with published
-          # assets. Keep it in the formula-refresh PR: Cargo.toml may describe
-          # unreleased work on main, while this marker must only advance after
-          # the release assets and their checksums exist.
-          printf '%s\n' "${RELEASE_TAG}" > .github/latest-published-release
+        run: scripts/release/update_homebrew_formula.sh
 
       - name: Publish formula to Homebrew tap
         env:
           GH_TOKEN: ${{ github.token }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         shell: bash
-        run: |
-          set -euo pipefail
-
-          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
-            echo "HOMEBREW_TAP_TOKEN secret is not configured; skipping NicolasSchuler/homebrew-tap PR."
-            exit 0
-          fi
-
-          latest_release_tag="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name')"
-          if [ "${RELEASE_TAG}" != "${latest_release_tag}" ]; then
-            echo "tap publish for ${RELEASE_TAG} was superseded by latest published release ${latest_release_tag}" >&2
-            exit 1
-          fi
-
-          tap_repo="NicolasSchuler/homebrew-tap"
-          tap_branch="hpc-compose-${RELEASE_TAG}"
-          tap_dir="$(mktemp -d)"
-          trap 'rm -rf "${tap_dir}"' EXIT
-
-          auth_header="$(printf 'x-access-token:%s' "${HOMEBREW_TAP_TOKEN}" | base64 | tr -d '\n')"
-          export GIT_CONFIG_COUNT=1
-          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
-          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth_header}"
-
-          git clone --depth 1 --branch main "https://github.com/${tap_repo}.git" "${tap_dir}"
-          mkdir -p "${tap_dir}/Formula"
-          cp Formula/hpc-compose.rb "${tap_dir}/Formula/hpc-compose.rb"
-
-          if [ -z "$(git -C "${tap_dir}" status --porcelain -- Formula/hpc-compose.rb)" ]; then
-            echo "${tap_repo} Formula/hpc-compose.rb already up to date"
-            exit 0
-          fi
-
-          remote_tap_oid="$(git -C "${tap_dir}" ls-remote --heads origin "refs/heads/${tap_branch}" | awk 'NR == 1 { print $1 }')"
-          if [ -n "${remote_tap_oid}" ]; then
-            git -C "${tap_dir}" fetch --no-tags origin "refs/heads/${tap_branch}:refs/remotes/origin/${tap_branch}"
-          fi
-
-          git -C "${tap_dir}" config user.name "github-actions[bot]"
-          git -C "${tap_dir}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git -C "${tap_dir}" switch -c "${tap_branch}"
-          git -C "${tap_dir}" add Formula/hpc-compose.rb
-          git -C "${tap_dir}" commit -m "Update hpc-compose to ${RELEASE_TAG}"
-          git -C "${tap_dir}" push "--force-with-lease=refs/heads/${tap_branch}:${remote_tap_oid}" \
-            origin "HEAD:refs/heads/${tap_branch}"
-
-          pr_title="Update hpc-compose to ${RELEASE_TAG}"
-          pr_body="Automated formula update for \`hpc-compose\` ${RELEASE_TAG} from ${GITHUB_REPOSITORY}."
-          pr_number="$(GH_TOKEN="${HOMEBREW_TAP_TOKEN}" gh pr list \
-            --repo "${tap_repo}" \
-            --head "${tap_branch}" \
-            --base main \
-            --state open \
-            --json number \
-            --jq '.[0].number')"
-
-          if [ -n "${pr_number}" ]; then
-            GH_TOKEN="${HOMEBREW_TAP_TOKEN}" gh pr edit "${pr_number}" \
-              --repo "${tap_repo}" \
-              --title "${pr_title}" \
-              --body "${pr_body}"
-          else
-            GH_TOKEN="${HOMEBREW_TAP_TOKEN}" gh pr create \
-              --repo "${tap_repo}" \
-              --base main \
-              --head "${tap_branch}" \
-              --title "${pr_title}" \
-              --body "${pr_body}"
-          fi
+        run: scripts/release/publish_homebrew_tap.sh
 
       - name: Open formula refresh pull request
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: |
-          set -euo pipefail
-
-          branch="release/homebrew-formula-${RELEASE_TAG}"
-          latest_release_tag="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name')"
-          if [ "${RELEASE_TAG}" != "${latest_release_tag}" ]; then
-            echo "formula refresh for ${RELEASE_TAG} was superseded by latest published release ${latest_release_tag} before PR mutation" >&2
-            exit 1
-          fi
-          stale_pr_numbers="$(gh pr list \
-            --repo "${GITHUB_REPOSITORY}" \
-            --base main \
-            --state open \
-            --limit 100 \
-            --json number,headRefName \
-            --jq ".[] | select(.headRefName | startswith(\"release/homebrew-formula-\")) | select(.headRefName != \"${branch}\") | .number")"
-          while IFS= read -r stale_pr_number; do
-            if [ -n "${stale_pr_number}" ]; then
-              gh pr close "${stale_pr_number}" \
-                --repo "${GITHUB_REPOSITORY}" \
-                --comment "Superseded by the published ${RELEASE_TAG} release."
-            fi
-          done <<< "${stale_pr_numbers}"
-
-          if git diff --quiet -- Formula/hpc-compose.rb .github/latest-published-release; then
-            echo "Formula and published-release marker already up to date"
-            exit 0
-          fi
-
-          self_auth_header="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
-          export GIT_CONFIG_COUNT=1
-          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
-          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${self_auth_header}"
-
-          remote_branch_oid="$(git ls-remote --heads origin "refs/heads/${branch}" | awk 'NR == 1 { print $1 }')"
-          if [ -n "${remote_branch_oid}" ]; then
-            git fetch --no-tags origin "refs/heads/${branch}:refs/remotes/origin/${branch}"
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "${branch}"
-          git add Formula/hpc-compose.rb .github/latest-published-release
-          git commit -m "Update published release metadata for ${RELEASE_TAG}"
-          git push \
-            "--force-with-lease=refs/heads/${branch}:${remote_branch_oid}" \
-            origin "HEAD:refs/heads/${branch}"
-
-          pr_body="Refresh \`Formula/hpc-compose.rb\` and the latest-published marker for the ${RELEASE_TAG} assets."
-          pr_number="$(gh pr list \
-            --repo "${GITHUB_REPOSITORY}" \
-            --head "${branch}" \
-            --base main \
-            --state open \
-            --json number \
-            --jq '.[0].number')"
-
-          if [ -n "${pr_number}" ]; then
-            gh pr edit "${pr_number}" \
-              --repo "${GITHUB_REPOSITORY}" \
-              --title "Update Homebrew formula for ${RELEASE_TAG}" \
-              --body "${pr_body}"
-          else
-            gh pr create \
-              --repo "${GITHUB_REPOSITORY}" \
-              --base main \
-              --head "${branch}" \
-              --title "Update Homebrew formula for ${RELEASE_TAG}" \
-              --body "${pr_body}"
-          fi
+        run: scripts/release/open_formula_refresh_pr.sh
