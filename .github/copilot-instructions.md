@@ -1,12 +1,10 @@
 # Copilot instructions
 
-The canonical guidance for working inside this repository lives in [`AGENTS.md`](../AGENTS.md) — read it for project structure, build/test commands, coding conventions, and scope rules. It is kept current; this file is a thin pointer so it does not drift.
+The canonical contributor and agent guidance for working inside this repository lives in [`AGENTS.md`](../AGENTS.md) and [`ARCHITECTURE.md`](../ARCHITECTURE.md). Read both before editing code; this file is kept intentionally thin so it does not drift.
 
-Quick reminders:
+Key pointers:
 
-- Build with `cargo build --release`; run tests with `cargo test`.
-- The CLI entrypoint is `src/main.rs`; core behavior lives in the library modules (`src/spec/`, `src/planner.rs`, `src/prepare.rs`, `src/preflight.rs`, `src/render.rs`, `src/cache/`, `src/job/`), with command families under `src/commands/`. See [`ARCHITECTURE.md`](../ARCHITECTURE.md) for the 1-page module DAG and invariants, and [`docs/src/architecture.md`](../docs/src/architecture.md) for the full contributor walkthrough.
-- In specs, prefer the backend-neutral `x-runtime.prepare.commands`; `x-enroot.prepare` is a valid Pyxis/Enroot compatibility alias, only accepted when `runtime.backend: pyxis`.
-- `x-slurm.cache_dir` must be storage shared between login and compute nodes; `/tmp`, `/var/tmp`, `/private/tmp`, and `/dev/shm` are rejected.
-
-To help a user set up hpc-compose on their own cluster (rather than change this codebase), use the skill bundle at `skills/hpc-compose/` and [`docs/src/ai-agent-setup.md`](../docs/src/ai-agent-setup.md).
+- **Verification gate:** run `just check` before finishing any Rust change (`just ci` runs all local gates).
+- **Architecture & boundaries:** see [`ARCHITECTURE.md`](../ARCHITECTURE.md) for the 1-page module DAG, extension axes, and invariants, and [`docs/src/architecture.md`](../docs/src/architecture.md) for the full walkthrough.
+- **Specs & config:** examples and docs use spec `version: "2"` with top-level `slurm:` (where `slurm.cache_dir` must be shared cluster storage, never `/tmp`-style node-local paths) and backend-neutral `services.<svc>.prepare`.
+- **Helping a user set up `hpc-compose` on their cluster:** use [`skills/hpc-compose/`](../skills/hpc-compose/SKILL.md) and [`docs/src/ai-agent-setup.md`](../docs/src/ai-agent-setup.md).

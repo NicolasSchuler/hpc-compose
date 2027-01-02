@@ -32,6 +32,8 @@ globs:
   - "dev-cluster/README.md"
   - "artifact/ARTIFACT_README.md"
   - "artifact/REDACTION.md"
+  - "companions/README.md"
+  - ".github/copilot-instructions.md"
   - "docs/brand/README.md"
   - "examples/**/*.md"
 ignores:

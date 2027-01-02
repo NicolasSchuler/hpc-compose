@@ -2006,36 +2006,230 @@ fn workflow_action_references_are_sha_pinned() {
     }
 }
 
+fn parse_justfile_version_pins(justfile: &str) -> BTreeMap<String, String> {
+    let re = regex::Regex::new(r#"(?m)^([A-Z0-9_]+_VERSION)\s*:=\s*"([^"]+)"$"#)
+        .expect("compile justfile version pin regex");
+    let mut pins = BTreeMap::new();
+    for caps in re.captures_iter(justfile) {
+        let key = caps[1].to_string();
+        let val = caps[2].to_string();
+        let prev = pins.insert(key.clone(), val);
+        assert!(prev.is_none(), "duplicate {key} pin in justfile");
+    }
+    pins
+}
+
+fn collect_workflow_version_env_pins(
+    workflow: &serde_norway::Value,
+    label: &str,
+) -> BTreeMap<String, String> {
+    fn visit_env(
+        mapping: &serde_norway::Mapping,
+        out: &mut BTreeMap<String, String>,
+        label: &str,
+        scope: &str,
+    ) {
+        for (k, v) in mapping {
+            let Some(key) = k.as_str() else {
+                continue;
+            };
+            if !key.ends_with("_VERSION") {
+                continue;
+            }
+            let Some(val) = v.as_str() else {
+                continue;
+            };
+            if val.contains("${{") {
+                continue;
+            }
+            if let Some(existing) = out.get(key) {
+                assert_eq!(
+                    existing, val,
+                    "{label} defines conflicting values for {key} ({existing} vs {val} in {scope})"
+                );
+            } else {
+                out.insert(key.to_string(), val.to_string());
+            }
+        }
+    }
+
+    let mut pins = BTreeMap::new();
+    if let Some(env) = workflow
+        .get("env")
+        .and_then(serde_norway::Value::as_mapping)
+    {
+        visit_env(env, &mut pins, label, "workflow.env");
+    }
+    if let Some(jobs) = workflow
+        .get("jobs")
+        .and_then(serde_norway::Value::as_mapping)
+    {
+        for (job_name, job) in jobs {
+            let jname = job_name.as_str().unwrap_or("<job>");
+            if let Some(env) = job.get("env").and_then(serde_norway::Value::as_mapping) {
+                visit_env(env, &mut pins, label, &format!("jobs.{jname}.env"));
+            }
+            if let Some(steps) = job.get("steps").and_then(serde_norway::Value::as_sequence) {
+                for (idx, step) in steps.iter().enumerate() {
+                    if let Some(env) = step.get("env").and_then(serde_norway::Value::as_mapping) {
+                        visit_env(
+                            env,
+                            &mut pins,
+                            label,
+                            &format!("jobs.{jname}.steps[{idx}].env"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    pins
+}
+
+#[test]
+fn tool_and_toolchain_version_pins_stay_in_sync_across_repo() {
+    let toolchain_toml = fs::read_to_string(repo_root().join("rust-toolchain.toml"))
+        .expect("read rust-toolchain.toml")
+        .parse::<Table>()
+        .expect("parse rust-toolchain.toml");
+    let rust_channel = toolchain_toml["toolchain"]["channel"]
+        .as_str()
+        .expect("rust-toolchain.toml [toolchain].channel")
+        .to_string();
+    assert_eq!(
+        rust_channel,
+        cargo_package_string("rust-version"),
+        "rust-toolchain.toml channel should match Cargo.toml rust-version"
+    );
+
+    let justfile = fs::read_to_string(repo_root().join("justfile")).expect("read justfile");
+    let just_pins = parse_justfile_version_pins(&justfile);
+    assert_eq!(
+        just_pins.get("RUST_TOOLCHAIN_VERSION").map(String::as_str),
+        Some(rust_channel.as_str()),
+        "justfile RUST_TOOLCHAIN_VERSION should match rust-toolchain.toml"
+    );
+
+    let ci_raw =
+        fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read ci.yml");
+    let release_raw = fs::read_to_string(repo_root().join(".github/workflows/release.yml"))
+        .expect("read release.yml");
+    let ci: serde_norway::Value = serde_norway::from_str(&ci_raw).expect("parse ci.yml");
+    let release: serde_norway::Value =
+        serde_norway::from_str(&release_raw).expect("parse release.yml");
+
+    let ci_pins = collect_workflow_version_env_pins(&ci, "ci.yml");
+    let release_pins = collect_workflow_version_env_pins(&release, "release.yml");
+
+    // Every tool pin in justfile (other than RUST_TOOLCHAIN_VERSION, verified
+    // against `with.toolchain` below) must match ci.yml verbatim.
+    for (key, just_val) in &just_pins {
+        if key == "RUST_TOOLCHAIN_VERSION" {
+            continue;
+        }
+        assert_eq!(
+            ci_pins.get(key),
+            Some(just_val),
+            "justfile {key}={just_val} drifted from ci.yml ({:?})",
+            ci_pins.get(key)
+        );
+    }
+
+    // Any *_VERSION pin shared across ci.yml and release.yml must agree.
+    for (key, rel_val) in &release_pins {
+        if let Some(ci_val) = ci_pins.get(key) {
+            assert_eq!(
+                ci_val, rel_val,
+                "{key} drifted between ci.yml ({ci_val}) and release.yml ({rel_val})"
+            );
+        }
+        if let Some(just_val) = just_pins.get(key) {
+            assert_eq!(
+                just_val, rel_val,
+                "{key} drifted between justfile ({just_val}) and release.yml ({rel_val})"
+            );
+        }
+    }
+    assert!(
+        release_pins.contains_key("CARGO_NEXTEST_VERSION"),
+        "release.yml should pin CARGO_NEXTEST_VERSION"
+    );
+
+    // Every dtolnay/rust-toolchain step across ci.yml and release.yml must use
+    // rust-toolchain.toml's channel (except ci.yml's scheduled latest-stable job).
+    for (label, doc) in [("ci.yml", &ci), ("release.yml", &release)] {
+        let jobs = doc["jobs"]
+            .as_mapping()
+            .unwrap_or_else(|| panic!("{label} missing jobs"));
+        let mut checked_steps = 0usize;
+        for (job_name, job) in jobs {
+            let jname = job_name.as_str().unwrap_or("<job>");
+            let Some(steps) = job.get("steps").and_then(serde_norway::Value::as_sequence) else {
+                continue;
+            };
+            for step in steps {
+                let uses = step
+                    .get("uses")
+                    .and_then(serde_norway::Value::as_str)
+                    .unwrap_or("");
+                if !uses.starts_with("dtolnay/rust-toolchain@") {
+                    continue;
+                }
+                checked_steps += 1;
+                let toolchain = step
+                    .get("with")
+                    .and_then(|w| w.get("toolchain"))
+                    .and_then(serde_norway::Value::as_str)
+                    .unwrap_or_else(|| panic!("{label} jobs.{jname} missing with.toolchain"));
+                let expected = if label == "ci.yml" && jname == "latest-stable" {
+                    "stable"
+                } else {
+                    rust_channel.as_str()
+                };
+                assert_eq!(
+                    toolchain, expected,
+                    "{label} jobs.{jname} toolchain pin drifted from {expected}"
+                );
+            }
+        }
+        assert!(
+            checked_steps > 0,
+            "{label} should configure at least one dtolnay/rust-toolchain step"
+        );
+    }
+}
+
 #[test]
 fn ci_docs_qa_tools_are_version_pinned() {
     let workflow =
         fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read CI workflow");
-    assert!(
-        workflow.contains("LYCHEE_VERSION: \"0.23.0\"")
-            && workflow.contains("lychee@${{ env.LYCHEE_VERSION }}"),
-        "CI should pin lychee so docs link checks remain reproducible"
-    );
-    assert!(
-        workflow.contains("PA11Y_CI_VERSION: \"4.0.1\"")
-            && workflow.contains("pa11y-ci@${PA11Y_CI_VERSION}"),
-        "CI should pin pa11y-ci so accessibility checks remain reproducible"
-    );
-    assert!(
-        workflow.contains("TYPOS_VERSION: \"1.28.4\"")
-            && workflow.contains("typos-cli@${{ env.TYPOS_VERSION }}"),
-        "CI should pin typos so spell checks remain reproducible"
-    );
-    assert!(
-        workflow.contains("MARKDOWNLINT_CLI2_VERSION: \"0.14.0\"")
-            && workflow.contains("markdownlint-cli2@${MARKDOWNLINT_CLI2_VERSION}"),
-        "CI should pin markdownlint-cli2 so markdown lint remains reproducible"
-    );
+    let justfile = fs::read_to_string(repo_root().join("justfile")).expect("read justfile");
+    let just_pins = parse_justfile_version_pins(&justfile);
+
+    for (env_var, usage) in [
+        ("LYCHEE_VERSION", "lychee@${{ env.LYCHEE_VERSION }}"),
+        ("PA11Y_CI_VERSION", "pa11y-ci@${PA11Y_CI_VERSION}"),
+        ("TYPOS_VERSION", "typos-cli@${{ env.TYPOS_VERSION }}"),
+        (
+            "MARKDOWNLINT_CLI2_VERSION",
+            "markdownlint-cli2@${MARKDOWNLINT_CLI2_VERSION}",
+        ),
+    ] {
+        let pinned = just_pins
+            .get(env_var)
+            .unwrap_or_else(|| panic!("justfile should pin {env_var}"));
+        assert!(
+            workflow.contains(&format!("{env_var}: \"{pinned}\"")) && workflow.contains(usage),
+            "CI should pin {env_var}={pinned} and install via {usage}"
+        );
+    }
 }
 
 #[test]
 fn ci_docs_qa_covers_agent_guidance() {
     let workflow =
         fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read CI workflow");
+    let justfile = fs::read_to_string(repo_root().join("justfile")).expect("read justfile");
     for (step, next_step) in [
         ("Spell check docs", "Lint markdown"),
         ("Check docs links", "Check docs accessibility"),
@@ -2049,9 +2243,93 @@ fn ci_docs_qa_covers_agent_guidance() {
             .split_once(&next_marker)
             .unwrap_or_else(|| panic!("CI should define {next_step} after {step}"))
             .0;
+        for required_path in [
+            "AGENTS.md",
+            "artifact/*.md",
+            "companions/README.md",
+            ".github/copilot-instructions.md",
+        ] {
+            assert!(
+                block.contains(required_path),
+                "CI {step} must include {required_path} so PR checks match the local docs gate"
+            );
+            assert!(
+                justfile.contains(required_path),
+                "justfile docs-check must include {required_path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ci_and_justfile_cover_shellcheck_js_syntax_and_companion_policy_filters() {
+    let workflow =
+        fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read CI workflow");
+    let justfile = fs::read_to_string(repo_root().join("justfile")).expect("read justfile");
+
+    for script in [
+        ".githooks/pre-commit",
+        "scripts/benchmark/pilot_preflight.sh",
+    ] {
         assert!(
-            block.contains("AGENTS.md"),
-            "CI {step} must include AGENTS.md so PR checks match the local docs gate"
+            justfile.contains(script),
+            "justfile shellcheck should include {script}"
+        );
+        assert!(
+            workflow.contains(script),
+            "ci.yml shellcheck should include {script}"
+        );
+    }
+
+    let ci: serde_norway::Value = serde_norway::from_str(&workflow).expect("parse ci.yml");
+    let filter_yaml = ci["jobs"]["changes"]["steps"]
+        .as_sequence()
+        .expect("changes steps")
+        .iter()
+        .find_map(|step| step.get("with").and_then(|w| w.get("filters")))
+        .and_then(serde_norway::Value::as_str)
+        .expect("dorny/paths-filter filters string");
+    let filters: serde_norway::Value =
+        serde_norway::from_str(filter_yaml).expect("parse paths-filter YAML");
+    let companions_filter: Vec<&str> = filters["companions"]
+        .as_sequence()
+        .expect("companions filter list")
+        .iter()
+        .filter_map(serde_norway::Value::as_str)
+        .collect();
+    for expected in [
+        "agent-command-policy.toml",
+        "docs/src/agent-command-policy.json",
+    ] {
+        assert!(
+            companions_filter.contains(&expected),
+            "ci.yml companions path filter should watch {expected}; got {companions_filter:?}"
+        );
+    }
+    let shell_filter: Vec<&str> = filters["shell"]
+        .as_sequence()
+        .expect("shell filter list")
+        .iter()
+        .filter_map(serde_norway::Value::as_str)
+        .collect();
+    assert!(
+        shell_filter.contains(&".githooks/pre-commit"),
+        "ci.yml shell path filter should watch .githooks/pre-commit; got {shell_filter:?}"
+    );
+
+    for js_file in [
+        "src/report/assets/ports.js",
+        "src/report/assets/app.js",
+        "docs/theme/custom.js",
+    ] {
+        let cmd = format!("node --check {js_file}");
+        assert!(
+            workflow.contains(&cmd),
+            "ci.yml should run `{cmd}` in fast lint"
+        );
+        assert!(
+            justfile.matches(&cmd).count() >= 2,
+            "justfile should run `{cmd}` in both pre-commit and lint recipes"
         );
     }
 }
@@ -2107,8 +2385,13 @@ fn ci_gating_cargo_subcommands_are_version_pinned() {
 fn ci_runs_actionlint_and_uses_explicit_rust_cache_keys() {
     let workflow =
         fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read CI workflow");
+    let justfile = fs::read_to_string(repo_root().join("justfile")).expect("read justfile");
+    let just_pins = parse_justfile_version_pins(&justfile);
+    let actionlint_version = just_pins
+        .get("ACTIONLINT_VERSION")
+        .expect("justfile ACTIONLINT_VERSION");
     assert!(
-        workflow.contains("ACTIONLINT_VERSION: \"1.7.12\"")
+        workflow.contains(&format!("ACTIONLINT_VERSION: \"{actionlint_version}\""))
             && workflow.contains("workflow-lint:")
             && workflow.contains("sha256sum -c -")
             && workflow.contains("actionlint -color"),
@@ -2143,23 +2426,13 @@ fn ci_runs_actionlint_and_uses_explicit_rust_cache_keys() {
 #[test]
 fn justfile_exposes_bootstrap_and_workflow_lint_recipes() {
     let justfile = fs::read_to_string(repo_root().join("justfile")).expect("read justfile");
-    let ci =
-        fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read CI workflow");
     let release = fs::read_to_string(repo_root().join(".github/workflows/release.yml"))
         .expect("read release workflow");
-    assert!(
-        ci.contains("MDBOOK_VERSION: \"0.5.4\""),
-        "CI and justfile should stay aligned on MDBOOK_VERSION"
-    );
     assert!(
         !release.contains("lookup-only: true"),
         "release.yml must not keep no-op lookup-only rust-cache steps"
     );
     for expected in [
-        "MDBOOK_VERSION := \"0.5.4\"",
-        "LYCHEE_VERSION := \"0.23.0\"",
-        "PA11Y_CI_VERSION := \"4.0.1\"",
-        "ACTIONLINT_VERSION := \"1.7.12\"",
         "bootstrap-docs-tools:",
         "cargo install mdbook --locked --version",
         "cargo install lychee --locked --version",
@@ -2167,6 +2440,7 @@ fn justfile_exposes_bootstrap_and_workflow_lint_recipes() {
         "workflow-check:",
         "actionlint -color",
         "check: workflow-check",
+        "python3 scripts/bump_version.py",
     ] {
         assert!(
             justfile.contains(expected),

@@ -404,18 +404,18 @@ _cache-sweep mode days max_size:
 check: workflow-check lint test
 
 [group('gates')]
-[doc('Fast pre-commit loop: fmt, library clippy, and report JS syntax checks')]
+[doc('Fast pre-commit loop: fmt, library clippy, and JS syntax checks')]
 pre-commit:
     cargo fmt --all -- --check
     cargo clippy -p hpc-compose --lib --locked -- -D warnings
-    if command -v node >/dev/null 2>&1; then node --check src/report/assets/ports.js && node --check src/report/assets/app.js; elif [[ "${HPC_COMPOSE_SKIP_NODE_TESTS:-0}" == "1" ]]; then echo "skip: node not installed and HPC_COMPOSE_SKIP_NODE_TESTS=1" >&2; else echo "missing required tool: node (install Node.js or set HPC_COMPOSE_SKIP_NODE_TESTS=1)" >&2; exit 1; fi
+    if command -v node >/dev/null 2>&1; then node --check src/report/assets/ports.js && node --check src/report/assets/app.js && node --check docs/theme/custom.js; elif [[ "${HPC_COMPOSE_SKIP_NODE_TESTS:-0}" == "1" ]]; then echo "skip: node not installed and HPC_COMPOSE_SKIP_NODE_TESTS=1" >&2; else echo "missing required tool: node (install Node.js or set HPC_COMPOSE_SKIP_NODE_TESTS=1)" >&2; exit 1; fi
 
 [group('gates')]
-[doc('Run workflow-check, cargo fmt --check, workspace clippy, and report JS syntax checks')]
+[doc('Run workflow-check, cargo fmt --check, workspace clippy, and JS syntax checks')]
 lint: workflow-check
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
-    if command -v node >/dev/null 2>&1; then node --check src/report/assets/ports.js && node --check src/report/assets/app.js; elif [[ "${HPC_COMPOSE_SKIP_NODE_TESTS:-0}" == "1" ]]; then echo "skip: node not installed and HPC_COMPOSE_SKIP_NODE_TESTS=1" >&2; else echo "missing required tool: node (install Node.js or set HPC_COMPOSE_SKIP_NODE_TESTS=1)" >&2; exit 1; fi
+    if command -v node >/dev/null 2>&1; then node --check src/report/assets/ports.js && node --check src/report/assets/app.js && node --check docs/theme/custom.js; elif [[ "${HPC_COMPOSE_SKIP_NODE_TESTS:-0}" == "1" ]]; then echo "skip: node not installed and HPC_COMPOSE_SKIP_NODE_TESTS=1" >&2; else echo "missing required tool: node (install Node.js or set HPC_COMPOSE_SKIP_NODE_TESTS=1)" >&2; exit 1; fi
 
 [group('gates')]
 [doc('Run workspace tests (nextest when installed) and doc tests')]
@@ -449,9 +449,9 @@ docs-check: (_require-tools "mdbook" "lychee" "pa11y-ci" "typos" "markdownlint-c
     python3 scripts/generate_agent_assets.py --site-dir target/mdbook
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --locked --no-deps
     cargo run --locked --features manpage-bin --bin gen-manpages -- --check
-    typos docs/src docs/brand docs/plans/2026-07-feature-brainstorm.md examples dev-cluster/README.md skills/hpc-compose .agents/reviews llms.txt README.md AGENTS.md ARCHITECTURE.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md
+    typos docs/src docs/brand docs/plans/2026-07-feature-brainstorm.md examples dev-cluster/README.md artifact/*.md companions/README.md .github/copilot-instructions.md skills/hpc-compose .agents/reviews llms.txt README.md AGENTS.md ARCHITECTURE.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md
     markdownlint-cli2
-    shopt -s globstar nullglob; lychee --no-progress --include-fragments --fallback-extensions md --exclude '^https://github\.com/NicolasSchuler/hpc-compose/edit/main/' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/(raw/|llms-ctx(-full)?\.txt$|agent-command-policy(-v[0-9.]+)?\.json$|schema/)' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/[^#]+\.html#' --exclude-path 'target/mdbook/404\.html$' README.md AGENTS.md ARCHITECTURE.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md llms.txt dev-cluster/README.md docs/brand/README.md docs/plans/2026-07-feature-brainstorm.md .agents/reviews/**/*.md docs/src/**/*.md examples/**/*.md skills/hpc-compose/**/*.md target/mdbook/**/*.html
+    shopt -s globstar nullglob; lychee --no-progress --include-fragments --fallback-extensions md --exclude '^https://github\.com/NicolasSchuler/hpc-compose/edit/main/' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/(raw/|llms-ctx(-full)?\.txt$|agent-command-policy(-v[0-9.]+)?\.json$|schema/)' --exclude '^https://nicolasschuler\.github\.io/hpc-compose/[^#]+\.html#' --exclude-path 'target/mdbook/404\.html$' README.md AGENTS.md ARCHITECTURE.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md llms.txt dev-cluster/README.md artifact/*.md companions/README.md .github/copilot-instructions.md docs/brand/README.md docs/plans/2026-07-feature-brainstorm.md .agents/reviews/**/*.md docs/src/**/*.md examples/**/*.md skills/hpc-compose/**/*.md target/mdbook/**/*.html
     python3 scripts/gen_pa11y_urls.py --output target/pa11y-ci.json
     # Browser asset bursts can overflow Python's default five-connection queue.
     python3 -c 'import functools, http.server; http.server.ThreadingHTTPServer.request_queue_size = 128; handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory="target/mdbook"); http.server.ThreadingHTTPServer(("127.0.0.1", 3000), handler).serve_forever()' >/tmp/hpc-compose-docs-http.log 2>&1 & server_pid=$!; trap 'kill "$server_pid"' EXIT; for _ in $(seq 1 30); do if curl -fsS http://127.0.0.1:3000/ >/dev/null; then break; fi; sleep 1; done; python3 scripts/generate_agent_assets.py --check --site-dir target/mdbook --base-url http://127.0.0.1:3000; pa11y-ci --config target/pa11y-ci.json
@@ -462,7 +462,7 @@ examples-check: (_require-tools "shellcheck")
     cargo build --locked --bin hpc-compose
     hpc_bin="${CARGO_TARGET_DIR}/debug/hpc-compose"; printf '%s\0' examples/*.yaml artifact/specs/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'echo "Validating $2"; env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" "$1" validate -f "$2"' _ "$hpc_bin"
     hpc_bin="${CARGO_TARGET_DIR}/debug/hpc-compose"; printf '%s\0' artifact/specs/*.yaml | xargs -0 -n 1 -P 4 bash -euo pipefail -c 'echo "Linting $2"; env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" "$1" lint -f "$2"' _ "$hpc_bin"
-    shellcheck install.sh docs/brand/render.sh artifact/check.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_engine.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_eval_drills.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh scripts/test_linux.sh dev-cluster/otp-sim.sh dev-cluster/entrypoint.sh dev-cluster/simgpu/nvidia-smi companions/hpc-compose-bar/macos/scripts/bundle-app.sh
+    shellcheck .githooks/pre-commit install.sh docs/brand/render.sh artifact/check.sh scripts/benchmark/pilot_preflight.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_engine.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_eval_drills.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh scripts/test_linux.sh dev-cluster/otp-sim.sh dev-cluster/entrypoint.sh dev-cluster/simgpu/nvidia-smi companions/hpc-compose-bar/macos/scripts/bundle-app.sh
     hpc_bin="${CARGO_TARGET_DIR}/debug/hpc-compose"; tmpdir="$(mktemp -d)"; trap 'rm -rf "$tmpdir"' EXIT; printf '%s\0' examples/*.yaml artifact/specs/*.yaml | xargs -0 -n 1 -P 8 bash -euo pipefail -c 'stem="${3%.yaml}"; out="$2/${stem//\//_}.sbatch"; echo "Rendering $3"; env -i PATH="$PATH" HOME="$HOME" USER="${USER:-ci}" "$1" render -f "$3" --output "$out"' _ "$hpc_bin" "$tmpdir"; printf '%s\0' "$tmpdir"/*.sbatch | xargs -0 -n 4 -P 8 shellcheck -e SC2034 -x -s bash
 
 [group('gates')]
@@ -620,9 +620,10 @@ clean:
     rm -rf target companions/hpc-compose-bar/target companions/hpc-compose-mcp/target companions/hpc-compose-bar/macos/.build coverage htmlcov tarpaulin-report.html lcov.info lcov.prod.info *.profraw *.profdata
 
 [group('maintenance')]
-[doc('Remove the local .tmp/ scratch directory')]
+[doc('Remove .tmp/ scratch files plus Python __pycache__ and .ruff_cache directories')]
 clean-scratch:
     rm -rf .tmp
+    find . \( -path './.git' -o -path './target' -o -path './.venv' -o -path './venv' \) -prune -o -type d \( -name '__pycache__' -o -name '.ruff_cache' \) -prune -exec rm -rf {} +
 
 # Preview stale Cargo 1.100 build artifacts that `just cache-sweep` would
 # reclaim across root and companion targets without deleting anything.
