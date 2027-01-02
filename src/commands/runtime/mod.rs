@@ -594,6 +594,7 @@ fn launch_with_options_and_lock(
             crate::path_util::default_script_path(&file)
         }
     });
+    let script_line_count = script.lines().count();
     let script_bytes = script.into_bytes();
     let script_sha256 = sha256_bytes(&script_bytes);
     crate::secure_io::write_atomic(&script_path, &script_bytes, true).with_context(|| {
@@ -609,6 +610,7 @@ fn launch_with_options_and_lock(
                 output::print_dry_run_result(
                     &runtime_plan,
                     &script_path,
+                    Some(script_line_count),
                     local,
                     quiet,
                     output::diagnostics::verbose(),

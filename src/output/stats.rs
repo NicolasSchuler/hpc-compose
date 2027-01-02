@@ -1,22 +1,18 @@
-use std::collections::BTreeMap;
-use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
 use std::path::Path;
 
 use hpc_compose::job::{
-    AllocationEvidence, JobState, StatsSnapshot, TypedConfigSnapshot, allocation_totals_evidence,
+    AllocationEvidence, JobState, StatsSnapshot, allocation_totals_evidence,
     collector_coverage_summaries, scheduler_source_label,
 };
 use hpc_compose::term::StyleContext;
 
 use crate::insight::run_telemetry::{
-    CpuUtilizationBreakdown, SamplingAdequacy, device_display_name, format_mib_as_gib,
-    node_cpu_label,
+    CpuUtilizationBreakdown, RequestedVsUsedOptions, SamplingAdequacy, derive_requested_vs_used,
+    device_display_name, format_mib_as_gib, metrics_explicitly_off, node_cpu_label, work_end_unix,
 };
-use crate::memory::{format_binary_bytes, parse_memory_bytes, parse_slurm_memory_request_bytes};
-use crate::spec::parse_slurm_time_limit;
+use crate::memory::{format_binary_bytes, parse_memory_bytes};
 use crate::time_util::{format_duration_human, format_gpu_time};
-use crate::tracked_paths::MetricsFile;
 
 use super::jobs::{csv_field, format_wh_human, write_report_notes, yes_no};
 use super::layout::{
@@ -27,8 +23,7 @@ use super::status::scheduler_source_text;
 use super::status::{write_telemetry_coverage_warnings, write_watchdog_snapshot};
 use super::table::{Cell, Column, Shrink, Table};
 
-/// Extra insight context attached to human-readable `stats` text output
-/// (`ANA-03`, `ANA-10`, `ANA-21`, `ANA-27`).
+/// Extra insight context attached to human-readable `stats` text output.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StatsTextContext<'a> {
     /// Node-wide vs job-level CPU breakdown derived from `LoadedRunTelemetry`.
@@ -39,6 +34,10 @@ pub(crate) struct StatsTextContext<'a> {
     pub(crate) cpu_only_job: bool,
     /// True when `--window A..B` was requested.
     pub(crate) windowed: bool,
+    /// Optional inclusive `[start_unix, end_unix]` analysis window.
+    pub(crate) window: Option<(u64, u64)>,
+    /// Optional archive root boundary confining fallback file reads.
+    pub(crate) archive_boundary: Option<&'a Path>,
     /// `-v`: a finished job also shows its host, watchdog, collectors, last
     /// samples and Slurm steps. A running job always does.
     pub(crate) details: bool,
@@ -99,22 +98,6 @@ fn process_gpu_name(
         )
 }
 
-fn snapshot_metrics_explicitly_off(snapshot: &StatsSnapshot) -> bool {
-    snapshot
-        .record
-        .as_ref()
-        .and_then(|rec| rec.config_snapshot_yaml.as_deref())
-        .and_then(|yaml| crate::spec::parse_upgraded_snapshot_yaml(yaml).ok())
-        .and_then(|doc| doc.get("slurm").and_then(|s| s.get("metrics")).cloned())
-        .is_some_and(|metrics| {
-            metrics.as_bool() == Some(false)
-                || metrics
-                    .get("enabled")
-                    .and_then(serde_norway::Value::as_bool)
-                    == Some(false)
-        })
-}
-
 fn summary_has_no_metrics_recorded(
     snapshot: &StatsSnapshot,
     summary: &hpc_compose::job::RunTelemetrySummary,
@@ -125,7 +108,7 @@ fn summary_has_no_metrics_recorded(
         && summary.cpu_util_pct.is_none()
         && summary.gpu_energy_wh.is_none()
         && summary.idle_gpu_seconds.is_none()
-        && (snapshot_metrics_explicitly_off(snapshot) || snapshot.sampler.is_none())
+        && (metrics_explicitly_off(snapshot) || snapshot.sampler.is_none())
 }
 
 fn format_step_memory(raw: &str) -> String {
@@ -380,6 +363,7 @@ pub(super) fn write_stats_snapshot_with_context(
             sampler,
             snapshot.scheduler.terminal,
             ctx.cpu_only_job,
+            ctx.archive_boundary,
         )?;
     }
     if !snapshot.available || snapshot.steps.is_empty() {
@@ -800,318 +784,6 @@ fn write_telemetry_rollup_summary(
     Ok(())
 }
 
-#[derive(serde::Deserialize)]
-struct SlurmRssLine {
-    #[serde(default)]
-    sampled_at: Option<String>,
-    #[serde(default)]
-    step_id: Option<String>,
-    #[serde(default)]
-    ntasks: Option<String>,
-    #[serde(default)]
-    ave_rss: Option<String>,
-    #[serde(default)]
-    max_rss: Option<String>,
-}
-
-fn bytes_to_mib_rounded(bytes: u64) -> Option<u64> {
-    (bytes > 0).then(|| (bytes.saturating_add(524_288) / 1_048_576).max(1))
-}
-
-fn estimated_step_rss_bytes(
-    max_rss: Option<&str>,
-    ave_rss: Option<&str>,
-    ntasks: Option<&str>,
-) -> Option<u64> {
-    let max_bytes = max_rss.and_then(parse_memory_bytes);
-    let ave_total = ave_rss.and_then(parse_memory_bytes).map(|bytes| {
-        let tasks = ntasks
-            .and_then(|raw| raw.trim().parse::<u64>().ok())
-            .unwrap_or(1)
-            .max(1);
-        bytes.saturating_mul(tasks)
-    });
-    match (max_bytes, ave_total) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (Some(v), None) | (None, Some(v)) => Some(v),
-        (None, None) => None,
-    }
-    .filter(|&bytes| bytes > 0)
-}
-
-fn stats_requested_walltime_s(snapshot: &StatsSnapshot) -> Option<u64> {
-    let record = snapshot.record.as_ref()?;
-    if let Some(walltime) = record.requested_walltime.as_ref() {
-        if walltime.seconds > 0 {
-            return Some(walltime.seconds);
-        }
-        if let Ok(parsed) = parse_slurm_time_limit(&walltime.original)
-            && parsed > 0
-        {
-            return Some(parsed);
-        }
-    }
-    record
-        .config_snapshot_yaml
-        .as_deref()
-        .and_then(|yaml| TypedConfigSnapshot::from_yaml_str(yaml).ok())
-        .and_then(|parsed| parsed.effective_slurm()?.time.clone())
-        .and_then(|raw| parse_slurm_time_limit(&raw).ok())
-        .filter(|&seconds| seconds > 0)
-}
-
-fn stats_requested_memory_mib(snapshot: &StatsSnapshot) -> Option<u64> {
-    if let Some(record) = snapshot.record.as_ref()
-        && let Some(yaml) = record.config_snapshot_yaml.as_deref()
-        && let Ok(parsed) = TypedConfigSnapshot::from_yaml_str(yaml)
-        && let Some(slurm) = parsed.effective_slurm()
-    {
-        let nodes = slurm
-            .nodes
-            .filter(|&n| n > 0)
-            .or_else(|| {
-                snapshot
-                    .host_facts
-                    .as_ref()
-                    .and_then(|h| h.node_count)
-                    .filter(|&n| n > 0)
-                    .map(u64::from)
-            })
-            .unwrap_or(1);
-        if let Some(mem_raw) = slurm.mem.as_deref()
-            && let Some(per_node_bytes) = parse_slurm_memory_request_bytes(mem_raw)
-            && per_node_bytes > 0
-        {
-            return bytes_to_mib_rounded(per_node_bytes.saturating_mul(nodes));
-        }
-        if let Some(per_gpu_raw) = slurm.mem_per_gpu.as_deref()
-            && let Some(per_gpu_bytes) = parse_slurm_memory_request_bytes(per_gpu_raw)
-            && per_gpu_bytes > 0
-        {
-            let total_gpus = slurm
-                .gpus
-                .filter(|&g| g > 0)
-                .map(u64::from)
-                .or_else(|| {
-                    slurm
-                        .gpus_per_node
-                        .filter(|&g| g > 0)
-                        .map(|g| u64::from(g).saturating_mul(nodes))
-                })
-                .or_else(|| {
-                    snapshot
-                        .host_facts
-                        .as_ref()
-                        .map(|h| (h.gpus.len() as u64).saturating_mul(nodes))
-                        .filter(|&g| g > 0)
-                });
-            if let Some(gpus) = total_gpus {
-                return bytes_to_mib_rounded(per_gpu_bytes.saturating_mul(gpus));
-            }
-        }
-    }
-    let tres_mem = |map: &BTreeMap<String, String>| {
-        map.get("mem")
-            .or_else(|| map.get("memory"))
-            .and_then(|raw| parse_memory_bytes(raw))
-            .filter(|&bytes| bytes > 0)
-    };
-    if let Some(accounting) = snapshot.accounting.as_ref() {
-        let from_req = accounting
-            .rows
-            .iter()
-            .filter_map(|row| tres_mem(&row.req_tres_map))
-            .max();
-        let from_alloc = accounting
-            .rows
-            .iter()
-            .filter_map(|row| tres_mem(&row.alloc_tres_map))
-            .max();
-        if let Some(bytes) = from_req.or(from_alloc) {
-            return bytes_to_mib_rounded(bytes);
-        }
-    }
-    snapshot
-        .steps
-        .iter()
-        .filter_map(|step| tres_mem(&step.alloc_tres_map))
-        .max()
-        .and_then(bytes_to_mib_rounded)
-}
-
-fn scan_slurm_jsonl_peak_rss(path: &Path) -> Option<(u64, usize)> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return None;
-    }
-    let file = fs::File::open(path).ok()?;
-    let mut reader = BufReader::new(file);
-    let mut line = String::new();
-    let mut per_tick: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
-    let mut row_index = 0usize;
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let Ok(row) = serde_json::from_str::<SlurmRssLine>(trimmed) else {
-                    continue;
-                };
-                let Some(bytes) = estimated_step_rss_bytes(
-                    row.max_rss.as_deref(),
-                    row.ave_rss.as_deref(),
-                    row.ntasks.as_deref(),
-                ) else {
-                    continue;
-                };
-                let tick_key = row
-                    .sampled_at
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("row-{row_index}"));
-                let step_key = row
-                    .step_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("step-{row_index}"));
-                row_index += 1;
-                per_tick
-                    .entry(tick_key)
-                    .or_default()
-                    .entry(step_key)
-                    .and_modify(|existing| *existing = (*existing).max(bytes))
-                    .or_insert(bytes);
-            }
-            Err(_) => break,
-        }
-    }
-    per_tick
-        .values()
-        .map(|steps| {
-            let sum = steps.values().copied().fold(0u64, u64::saturating_add);
-            (sum, steps.len())
-        })
-        .filter(|(sum, _)| *sum > 0)
-        .max_by_key(|(sum, _)| *sum)
-}
-
-fn stats_peak_rss_mib(snapshot: &StatsSnapshot) -> Option<(u64, usize)> {
-    let from_slurm = snapshot
-        .metrics_dir
-        .as_deref()
-        .map(|dir| MetricsFile::Slurm.path_in(dir))
-        .and_then(|path| scan_slurm_jsonl_peak_rss(&path));
-    let from_accounting = snapshot
-        .accounting
-        .as_ref()
-        .and_then(|acc| acc.summary.as_ref())
-        .and_then(|sum| sum.max_rss_bytes)
-        .filter(|&bytes| bytes > 0)
-        .map(|bytes| (bytes, 1usize));
-    let chosen = match (from_slurm, from_accounting) {
-        (Some((sb, sc)), Some((ab, ac))) => {
-            if ab > sb {
-                Some((ab, ac))
-            } else {
-                Some((sb, sc))
-            }
-        }
-        (Some(v), None) | (None, Some(v)) => Some(v),
-        (None, None) => {
-            let mut count = 0usize;
-            let mut sum = 0u64;
-            for step in &snapshot.steps {
-                if let Some(bytes) = estimated_step_rss_bytes(
-                    Some(&step.max_rss),
-                    Some(&step.ave_rss),
-                    Some(&step.ntasks),
-                ) {
-                    sum = sum.saturating_add(bytes);
-                    count += 1;
-                }
-            }
-            (sum > 0).then_some((sum, count))
-        }
-    };
-    chosen.and_then(|(bytes, count)| bytes_to_mib_rounded(bytes).map(|mib| (mib, count)))
-}
-
-fn stats_total_gpu_memory_mib(
-    snapshot: &StatsSnapshot,
-    gpu_covers_allocation: bool,
-) -> Option<u64> {
-    if let Some(host) = snapshot.host_facts.as_ref() {
-        let node_count = host.node_count.filter(|&n| n > 0).unwrap_or(1) as u64;
-        if gpu_covers_allocation || node_count == 1 {
-            let per_node: u64 = host.gpus.iter().filter_map(|g| g.memory_total_mib).sum();
-            let total = per_node.saturating_mul(node_count);
-            if total > 0 {
-                return Some(total);
-            }
-        }
-    }
-    let gpu = snapshot.sampler.as_ref()?.gpu.as_ref()?;
-    let from_nodes: u64 = gpu
-        .nodes
-        .iter()
-        .filter_map(|node| node.memory_total_mib)
-        .sum();
-    if from_nodes > 0 {
-        return Some(from_nodes);
-    }
-    let from_devices: u64 = gpu
-        .gpus
-        .iter()
-        .filter(|d| {
-            !d.device_kind
-                .as_deref()
-                .is_some_and(|k| k.eq_ignore_ascii_case("mig"))
-        })
-        .filter_map(|d| d.memory_total_mib.as_deref())
-        .filter_map(|raw| raw.trim().parse::<u64>().ok())
-        .sum();
-    (from_devices > 0).then_some(from_devices)
-}
-
-fn stats_single_gpu_memory_mib(snapshot: &StatsSnapshot) -> Option<u64> {
-    if let Some(host) = snapshot.host_facts.as_ref()
-        && let Some(max_dev) = host.gpus.iter().filter_map(|g| g.memory_total_mib).max()
-        && max_dev > 0
-    {
-        return Some(max_dev);
-    }
-    let gpu = snapshot.sampler.as_ref()?.gpu.as_ref()?;
-    if let Some(max_dev) = gpu
-        .gpus
-        .iter()
-        .filter(|d| {
-            !d.device_kind
-                .as_deref()
-                .is_some_and(|k| k.eq_ignore_ascii_case("mig"))
-        })
-        .filter_map(|d| d.memory_total_mib.as_deref())
-        .filter_map(|raw| raw.trim().parse::<u64>().ok())
-        .max()
-        && max_dev > 0
-    {
-        return Some(max_dev);
-    }
-    gpu.nodes
-        .iter()
-        .filter(|node| node.gpu_count > 0)
-        .filter_map(|node| node.memory_total_mib.map(|tot| tot / node.gpu_count as u64))
-        .max()
-        .filter(|&per_gpu| per_gpu > 0)
-}
-
 fn write_requested_vs_used_summary(
     writer: &mut impl Write,
     style: &StyleContext,
@@ -1119,16 +791,23 @@ fn write_requested_vs_used_summary(
     gpu_covers_allocation: bool,
     ctx: &StatsTextContext<'_>,
 ) -> io::Result<()> {
+    let derived = derive_requested_vs_used(
+        snapshot,
+        &RequestedVsUsedOptions {
+            gpu_covers_allocation,
+            cpu_only_job: ctx.cpu_only_job,
+            expected_nodes: None,
+            archive_boundary: ctx.archive_boundary,
+            window: ctx.window,
+            scan_slurm_jsonl: true,
+            preloaded_slurm_peak: None,
+        },
+    );
     let mut pairs: Vec<(&str, String)> = Vec::new();
     let sep = if style.unicode() { "—" } else { "--" };
 
-    let wall_s = snapshot
-        .phases
-        .as_ref()
-        .and_then(|phases| phases.conservation.wall_seconds_total)
-        .or_else(|| snapshot.summary.as_ref().and_then(|s| s.wall_seconds))
-        .filter(|&s| s > 0);
-    if let (Some(wall_s), Some(req_s)) = (wall_s, stats_requested_walltime_s(snapshot)) {
+    if let (Some(wall_s), Some(req_s)) = (derived.wall_seconds, derived.requested_walltime_seconds)
+    {
         let pct = ((wall_s as f64 / req_s as f64) * 100.0).round() as u64;
         let base = format!(
             "{} of {} ({pct}%)",
@@ -1162,10 +841,8 @@ fn write_requested_vs_used_summary(
         pairs.push(("time", line));
     }
 
-    if let (Some((peak_mib, step_count)), Some(req_mib)) = (
-        stats_peak_rss_mib(snapshot),
-        stats_requested_memory_mib(snapshot),
-    ) {
+    if let (Some(peak_mib), Some(req_mib)) = (derived.peak_rss_mib, derived.requested_memory_mib) {
+        let step_count = derived.peak_rss_step_count.unwrap_or(1);
         let pct = ((peak_mib as f64 / req_mib as f64) * 100.0).round() as u64;
         let qualifier = if step_count > 1 {
             format!("{pct}%; sum of {step_count} concurrent step peaks")
@@ -1184,42 +861,26 @@ fn write_requested_vs_used_summary(
         pairs.push(("memory", value));
     }
 
-    if !ctx.cpu_only_job
-        && let Some(summary) = snapshot.summary.as_ref()
+    if let (Some(peak_mib), Some(cap_mib)) =
+        (derived.peak_gpu_memory_mib, derived.gpu_memory_capacity_mib)
+        && cap_mib > 0
     {
-        let gpu_mem_row = if let (Some(peak_fleet_mib), Some(total_gpu_mib)) = (
-            summary.peak_fleet_gpu_memory_mib,
-            stats_total_gpu_memory_mib(snapshot, gpu_covers_allocation),
-        ) {
-            Some((peak_fleet_mib, total_gpu_mib, false))
-        } else if let (Some(peak_device_mib), Some(single_gpu_mib)) = (
-            summary.peak_gpu_memory_mib,
-            stats_single_gpu_memory_mib(snapshot),
-        ) {
-            Some((peak_device_mib, single_gpu_mib, true))
+        let pct = ((peak_mib as f64 / cap_mib as f64) * 100.0).round() as u64;
+        let suffix = if derived.gpu_memory_per_gpu_fallback {
+            format!("({pct}%, per GPU)")
         } else {
-            None
+            format!("({pct}%)")
         };
-        if let Some((peak_mib, cap_mib, per_gpu_fallback)) = gpu_mem_row
-            && cap_mib > 0
-        {
-            let pct = ((peak_mib as f64 / cap_mib as f64) * 100.0).round() as u64;
-            let suffix = if per_gpu_fallback {
-                format!("({pct}%, per GPU)")
-            } else {
-                format!("({pct}%)")
-            };
-            let value = if peak_mib < 1024 && cap_mib < 1024 {
-                format!("{peak_mib} of {cap_mib} MiB {suffix}")
-            } else {
-                format!(
-                    "{} of {} GiB {suffix}",
-                    format_mib_as_gib(peak_mib as f64, 1),
-                    format_mib_as_gib(cap_mib as f64, 1)
-                )
-            };
-            pairs.push(("GPU memory", value));
-        }
+        let value = if peak_mib < 1024 && cap_mib < 1024 {
+            format!("{peak_mib} of {cap_mib} MiB {suffix}")
+        } else {
+            format!(
+                "{} of {} GiB {suffix}",
+                format_mib_as_gib(peak_mib as f64, 1),
+                format_mib_as_gib(cap_mib as f64, 1)
+            )
+        };
+        pairs.push(("GPU memory", value));
     }
 
     if pairs.is_empty() {
@@ -1372,79 +1033,6 @@ fn write_phase_telemetry_report(
     writeln!(writer, "  {}", style.muted(&cons_parts.join("; ")))
 }
 
-fn load_runtime_state_for_stats(
-    snapshot: &StatsSnapshot,
-) -> Option<hpc_compose::job::ServiceRuntimeStateFile> {
-    let metrics_dir = snapshot.metrics_dir.as_deref()?;
-    let job_dir = metrics_dir.parent()?;
-    let candidates = [
-        job_dir.join(crate::tracked_paths::STATE_FILE_NAME),
-        job_dir
-            .parent()
-            .and_then(Path::parent)
-            .map(|root| root.join(crate::tracked_paths::STATE_FILE_NAME))
-            .unwrap_or_default(),
-    ];
-    for path in candidates {
-        if path.as_os_str().is_empty() {
-            continue;
-        }
-        if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file()) {
-            continue;
-        }
-        if let Ok(raw) = fs::read_to_string(&path)
-            && let Ok(state) = serde_json::from_str(&raw)
-        {
-            return Some(state);
-        }
-    }
-    None
-}
-
-fn stats_work_end_unix(snapshot: &StatsSnapshot) -> Option<u64> {
-    if let Some(phases) = snapshot.phases.as_ref() {
-        if let Some(teardown_start) = phases
-            .phases
-            .iter()
-            .find(|p| p.track == "main" && p.name == "teardown")
-            .and_then(|p| p.start_unix)
-        {
-            return Some(teardown_start);
-        }
-        if let Some(active_end) = phases
-            .phases
-            .iter()
-            .find(|p| p.track == "main" && p.name == "active_run")
-            .and_then(|p| p.end_unix)
-        {
-            return Some(active_end);
-        }
-    }
-    if let Some(state) = load_runtime_state_for_stats(snapshot) {
-        let non_stopped_end = state
-            .services
-            .iter()
-            .filter(|svc| svc.stop_reason.is_none())
-            .filter_map(|svc| svc.finished_at)
-            .max();
-        if let Some(ts) = non_stopped_end {
-            return Some(ts);
-        }
-        if let Some(ts) = state.job_finished_at {
-            return Some(ts);
-        }
-        if let Some(ts) = state
-            .services
-            .iter()
-            .filter_map(|svc| svc.finished_at)
-            .max()
-        {
-            return Some(ts);
-        }
-    }
-    None
-}
-
 fn sample_taken_at_or_after_work_end(
     snapshot: &StatsSnapshot,
     sampled_at: &str,
@@ -1468,6 +1056,7 @@ fn write_sampler_telemetry(
     sampler: &hpc_compose::job::SamplerSnapshot,
     terminal: bool,
     cpu_only_job: bool,
+    archive_boundary: Option<&Path>,
 ) -> io::Result<()> {
     let enabled: Vec<_> = sampler
         .collectors
@@ -1520,7 +1109,9 @@ fn write_sampler_telemetry(
         }
         collectors.write(writer, style)?;
     }
-    let work_end_unix = terminal.then(|| stats_work_end_unix(snapshot)).flatten();
+    let work_end_unix = terminal
+        .then(|| work_end_unix(snapshot, None, archive_boundary))
+        .flatten();
     if let Some(gpu) = &sampler.gpu {
         writeln!(writer)?;
         let gpu_heading = if terminal {
@@ -2226,10 +1817,14 @@ pub(super) fn format_optional_f64(value: Option<f64>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+
     use super::*;
+    use crate::tracked_paths::MetricsFile;
     use hpc_compose::job::{
         StatsOptions, build_stats_snapshot_from_record_bounded,
-        load_submission_record_from_archive_root,
+        load_submission_record_from_archive_root, scan_slurm_jsonl_peak_rss_bounded,
     };
 
     fn load_archived_snapshot(job_id: &str) -> StatsSnapshot {
@@ -2426,61 +2021,72 @@ mod tests {
 
         let mut snap = load_archived_snapshot("205");
 
-        // snapshot_metrics_explicitly_off
+        let derive = |snap: &StatsSnapshot, gpu_covers_allocation: bool| {
+            derive_requested_vs_used(
+                snap,
+                &RequestedVsUsedOptions {
+                    gpu_covers_allocation,
+                    scan_slurm_jsonl: true,
+                    ..RequestedVsUsedOptions::default()
+                },
+            )
+        };
+
+        // metrics_explicitly_off
         if let Some(rec) = snap.record.as_mut() {
             rec.config_snapshot_yaml = Some("slurm:\n  metrics: false\nservices: {}\n".into());
         }
-        assert!(snapshot_metrics_explicitly_off(&snap));
+        assert!(metrics_explicitly_off(&snap));
         if let Some(rec) = snap.record.as_mut() {
             rec.config_snapshot_yaml =
                 Some("slurm:\n  metrics:\n    enabled: false\nservices: {}\n".into());
         }
-        assert!(snapshot_metrics_explicitly_off(&snap));
+        assert!(metrics_explicitly_off(&snap));
         if let Some(rec) = snap.record.as_mut() {
             rec.config_snapshot_yaml = Some("slurm:\n  metrics: true\nservices: {}\n".into());
         }
-        assert!(!snapshot_metrics_explicitly_off(&snap));
+        assert!(!metrics_explicitly_off(&snap));
 
-        // stats_requested_walltime_s: seconds > 0, seconds == 0 + original, config_snapshot fallback
+        // requested_walltime_seconds: seconds > 0, seconds == 0 + original, config_snapshot fallback
         if let Some(rec) = snap.record.as_mut() {
             rec.requested_walltime = Some(RequestedWalltime {
                 original: "00:10:00".into(),
                 seconds: 600,
             });
         }
-        assert_eq!(stats_requested_walltime_s(&snap), Some(600));
+        assert_eq!(derive(&snap, true).requested_walltime_seconds, Some(600));
         if let Some(rec) = snap.record.as_mut() {
             rec.requested_walltime = Some(RequestedWalltime {
                 original: "00:15:00".into(),
                 seconds: 0,
             });
         }
-        assert_eq!(stats_requested_walltime_s(&snap), Some(900));
+        assert_eq!(derive(&snap, true).requested_walltime_seconds, Some(900));
         if let Some(rec) = snap.record.as_mut() {
             rec.requested_walltime = None;
             rec.config_snapshot_yaml = Some("slurm:\n  time: '00:20:00'\nservices: {}\n".into());
         }
-        assert_eq!(stats_requested_walltime_s(&snap), Some(1_200));
+        assert_eq!(derive(&snap, true).requested_walltime_seconds, Some(1_200));
 
-        // stats_requested_memory_mib: slurm.mem * nodes, mem_per_gpu via gpus / gpus_per_node / host_facts,
+        // requested_memory_mib: slurm.mem * nodes, mem_per_gpu via gpus / gpus_per_node / host_facts,
         // accounting req_tres_map & alloc_tres_map, steps alloc_tres_map
         if let Some(rec) = snap.record.as_mut() {
             rec.config_snapshot_yaml = Some("slurm:\n  nodes: 2\n  mem: 4G\nservices: {}\n".into());
         }
-        assert_eq!(stats_requested_memory_mib(&snap), Some(8 * 1024));
+        assert_eq!(derive(&snap, true).requested_memory_mib, Some(8 * 1024));
 
         if let Some(rec) = snap.record.as_mut() {
             rec.config_snapshot_yaml =
                 Some("slurm:\n  gpus: 3\n  mem_per_gpu: 2G\nservices: {}\n".into());
         }
-        assert_eq!(stats_requested_memory_mib(&snap), Some(6 * 1024));
+        assert_eq!(derive(&snap, true).requested_memory_mib, Some(6 * 1024));
 
         if let Some(rec) = snap.record.as_mut() {
             rec.config_snapshot_yaml = Some(
                 "slurm:\n  nodes: 2\n  gpus_per_node: 2\n  mem_per_gpu: 1G\nservices: {}\n".into(),
             );
         }
-        assert_eq!(stats_requested_memory_mib(&snap), Some(4 * 1024));
+        assert_eq!(derive(&snap, true).requested_memory_mib, Some(4 * 1024));
 
         // mem_per_gpu falling back to host_facts.gpus
         snap.host_facts = Some(HostFacts {
@@ -2506,7 +2112,7 @@ mod tests {
         if let Some(rec) = snap.record.as_mut() {
             rec.config_snapshot_yaml = Some("slurm:\n  mem_per_gpu: 4G\nservices: {}\n".into());
         }
-        assert_eq!(stats_requested_memory_mib(&snap), Some(8 * 1024));
+        assert_eq!(derive(&snap, true).requested_memory_mib, Some(8 * 1024));
 
         // Accounting req_tres_map then alloc_tres_map then steps fallback
         snap.record = None;
@@ -2540,12 +2146,12 @@ mod tests {
             summary: None,
             rows: vec![empty_row.clone()],
         });
-        assert_eq!(stats_requested_memory_mib(&snap), Some(5 * 1024));
+        assert_eq!(derive(&snap, true).requested_memory_mib, Some(5 * 1024));
 
         let mut alloc_only_row = empty_row;
         alloc_only_row.req_tres_map.clear();
         snap.accounting.as_mut().expect("acc").rows = vec![alloc_only_row];
-        assert_eq!(stats_requested_memory_mib(&snap), Some(3 * 1024));
+        assert_eq!(derive(&snap, true).requested_memory_mib, Some(3 * 1024));
 
         snap.accounting = None;
         snap.steps = vec![StepStats {
@@ -2562,11 +2168,19 @@ mod tests {
             alloc_tres_map: BTreeMap::from([("mem".into(), "2G".into())]),
             usage_tres_in_ave_map: BTreeMap::new(),
         }];
-        assert_eq!(stats_requested_memory_mib(&snap), Some(2 * 1024));
+        assert_eq!(derive(&snap, true).requested_memory_mib, Some(2 * 1024));
 
-        // stats_total_gpu_memory_mib & stats_single_gpu_memory_mib
-        assert_eq!(stats_total_gpu_memory_mib(&snap, true), Some(81_920));
-        assert_eq!(stats_single_gpu_memory_mib(&snap), Some(40_960));
+        // GPU memory capacity via fleet host_facts & single-GPU fallback
+        assert_eq!(derive(&snap, true).gpu_memory_capacity_mib, Some(81_920));
+        if let Some(summary) = snap.summary.as_mut() {
+            summary.peak_fleet_gpu_memory_mib = None;
+        }
+        let single_from_host = derive(&snap, true);
+        assert_eq!(single_from_host.gpu_memory_capacity_mib, Some(40_960));
+        assert!(single_from_host.gpu_memory_per_gpu_fallback);
+        if let Some(summary) = snap.summary.as_mut() {
+            summary.peak_fleet_gpu_memory_mib = Some(10_000);
+        }
 
         // Partial coverage on multi-node skips host_facts and falls back to sampler gpu.nodes -> gpu.gpus (skipping MIG)
         snap.sampler = Some(SamplerSnapshot {
@@ -2652,11 +2266,17 @@ mod tests {
             slurm: None,
         });
         // gpu_covers_allocation = false & node_count = 2 -> falls through to gpu.nodes (48_000)
-        assert_eq!(stats_total_gpu_memory_mib(&snap, false), Some(48_000));
-        // Clear host_facts -> single_gpu uses non-MIG gpu.gpus (24_000, ignores 99999 MIG)
+        assert_eq!(derive(&snap, false).gpu_memory_capacity_mib, Some(48_000));
+        // Clear host_facts & peak_fleet -> single_gpu uses non-MIG gpu.gpus (24_000, ignores 99999 MIG)
         snap.host_facts = None;
-        assert_eq!(stats_single_gpu_memory_mib(&snap), Some(24_000));
-        // Clear gpu.nodes -> total_gpu uses non-MIG gpu.gpus (24_000)
+        if let Some(summary) = snap.summary.as_mut() {
+            summary.peak_fleet_gpu_memory_mib = None;
+        }
+        assert_eq!(derive(&snap, true).gpu_memory_capacity_mib, Some(24_000));
+        // Restore peak_fleet & clear gpu.nodes -> total_gpu uses non-MIG gpu.gpus (24_000)
+        if let Some(summary) = snap.summary.as_mut() {
+            summary.peak_fleet_gpu_memory_mib = Some(10_000);
+        }
         snap.sampler
             .as_mut()
             .unwrap()
@@ -2665,8 +2285,11 @@ mod tests {
             .unwrap()
             .nodes
             .clear();
-        assert_eq!(stats_total_gpu_memory_mib(&snap, true), Some(24_000));
-        // Clear gpu.gpus and restore gpu.nodes -> single_gpu divides node total / gpu_count
+        assert_eq!(derive(&snap, true).gpu_memory_capacity_mib, Some(24_000));
+        // Clear gpu.gpus & peak_fleet and restore gpu.nodes -> single_gpu divides node total / gpu_count
+        if let Some(summary) = snap.summary.as_mut() {
+            summary.peak_fleet_gpu_memory_mib = None;
+        }
         snap.sampler
             .as_mut()
             .unwrap()
@@ -2691,7 +2314,7 @@ mod tests {
                 power_draw_w: None,
                 power_limit_w: None,
             });
-        assert_eq!(stats_single_gpu_memory_mib(&snap), Some(32_000));
+        assert_eq!(derive(&snap, true).gpu_memory_capacity_mib, Some(32_000));
     }
 
     #[test]
@@ -2710,17 +2333,17 @@ mod tests {
         )
         .expect("write slurm jsonl");
         // t1 has 200M + (150M * 2) = 500M across 2 steps
-        let (peak_bytes, count) = scan_slurm_jsonl_peak_rss(&slurm_file).expect("peak");
-        assert_eq!(count, 2);
-        assert!(peak_bytes >= 500 * 1_000_000, "peak_bytes={peak_bytes}");
+        let peak = scan_slurm_jsonl_peak_rss_bounded(&slurm_file, None, None).expect("peak");
+        assert_eq!(peak.step_count, 2);
+        assert!(peak.bytes >= 500 * 1_000_000, "peak_bytes={}", peak.bytes);
 
         // Symlink and directory are refused
         let link = tmpdir.path().join("link.jsonl");
         symlink(&slurm_file, &link).expect("symlink");
-        assert!(scan_slurm_jsonl_peak_rss(&link).is_none());
-        assert!(scan_slurm_jsonl_peak_rss(tmpdir.path()).is_none());
+        assert!(scan_slurm_jsonl_peak_rss_bounded(&link, None, None).is_none());
+        assert!(scan_slurm_jsonl_peak_rss_bounded(tmpdir.path(), None, None).is_none());
 
-        // stats_peak_rss_mib: accounting > slurm, slurm > accounting, fallback to steps
+        // Requested-vs-used peak RSS: accounting > slurm, slurm > accounting, fallback to steps
         let metrics_dir = tmpdir.path().join("job/metrics");
         fs::create_dir_all(&metrics_dir).expect("metrics dir");
         fs::copy(&slurm_file, MetricsFile::Slurm.path_in(&metrics_dir)).expect("copy");
@@ -2740,7 +2363,22 @@ mod tests {
             }),
             rows: Vec::new(),
         });
-        assert_eq!(stats_peak_rss_mib(&snap), Some((2048, 1)));
+        let rvu = |s: &StatsSnapshot, boundary: Option<&Path>| {
+            derive_requested_vs_used(
+                s,
+                &RequestedVsUsedOptions {
+                    gpu_covers_allocation: true,
+                    archive_boundary: boundary,
+                    scan_slurm_jsonl: true,
+                    ..RequestedVsUsedOptions::default()
+                },
+            )
+        };
+        let high_acc = rvu(&snap, None);
+        assert_eq!(
+            (high_acc.peak_rss_mib, high_acc.peak_rss_step_count),
+            (Some(2048), Some(1))
+        );
         // Lower accounting than slurm -> picks slurm (2 steps)
         snap.accounting
             .as_mut()
@@ -2749,10 +2387,29 @@ mod tests {
             .as_mut()
             .unwrap()
             .max_rss_bytes = Some(1024);
-        assert_eq!(stats_peak_rss_mib(&snap).map(|(_, c)| c), Some(2));
+        assert_eq!(rvu(&snap, None).peak_rss_step_count, Some(2));
+        // Archive boundary outside metrics_dir rejects the slurm.jsonl scan during text rendering.
+        let other_root = tempfile::tempdir().expect("other archive root");
+        let mut bounded_out = Vec::new();
+        snap.accounting = None;
+        snap.steps.clear();
+        write_stats_snapshot_with_context(
+            &mut bounded_out,
+            &StyleContext::plain(),
+            &snap,
+            &StatsTextContext {
+                archive_boundary: Some(other_root.path()),
+                ..StatsTextContext::default()
+            },
+        )
+        .expect("bounded stats render");
+        let bounded_text = String::from_utf8(bounded_out).expect("utf8");
+        assert!(
+            !bounded_text.contains("concurrent step peaks"),
+            "archive boundary must reject external slurm.jsonl: {bounded_text}"
+        );
         // Neither slurm nor accounting -> falls back to snapshot.steps
         snap.metrics_dir = None;
-        snap.accounting = None;
         snap.steps = vec![StepStats {
             step_id: "0".into(),
             ntasks: "2".into(),
@@ -2767,9 +2424,9 @@ mod tests {
             alloc_tres_map: BTreeMap::new(),
             usage_tres_in_ave_map: BTreeMap::new(),
         }];
-        assert_eq!(stats_peak_rss_mib(&snap).map(|(_, c)| c), Some(1));
+        assert_eq!(rvu(&snap, None).peak_rss_step_count, Some(1));
 
-        // stats_work_end_unix: teardown start_unix -> active_run end_unix -> state.json non-stopped -> job_finished_at -> stopped-only
+        // work_end_unix: teardown start_unix -> active_run end_unix -> state.json non-stopped -> job_finished_at -> stopped-only
         snap.phases = Some(hpc_compose::job::PhaseTelemetryReport {
             source: hpc_compose::job::PhaseSourceKind::Declared,
             sampler_interval_seconds: 5,
@@ -2826,9 +2483,9 @@ mod tests {
                 conserved_within_tolerance: true,
             },
         });
-        assert_eq!(stats_work_end_unix(&snap), Some(2000));
+        assert_eq!(work_end_unix(&snap, None, None), Some(2000));
         snap.phases.as_mut().unwrap().phases[0].name = "active_run".into();
-        assert_eq!(stats_work_end_unix(&snap), Some(2010));
+        assert_eq!(work_end_unix(&snap, None, None), Some(2010));
 
         // State file fallbacks
         snap.phases = None;
@@ -2850,7 +2507,8 @@ mod tests {
             }],
             ..ServiceRuntimeStateFile::default()
         });
-        assert_eq!(stats_work_end_unix(&snap), Some(2900));
+        assert_eq!(work_end_unix(&snap, None, None), Some(2900));
+        assert_eq!(work_end_unix(&snap, None, Some(other_root.path())), None);
 
         write_state(&ServiceRuntimeStateFile {
             job_finished_at: Some(3000),
@@ -2862,7 +2520,7 @@ mod tests {
             }],
             ..ServiceRuntimeStateFile::default()
         });
-        assert_eq!(stats_work_end_unix(&snap), Some(3000));
+        assert_eq!(work_end_unix(&snap, None, None), Some(3000));
 
         write_state(&ServiceRuntimeStateFile {
             job_finished_at: None,
@@ -2874,7 +2532,7 @@ mod tests {
             }],
             ..ServiceRuntimeStateFile::default()
         });
-        assert_eq!(stats_work_end_unix(&snap), Some(2950));
+        assert_eq!(work_end_unix(&snap, None, None), Some(2950));
     }
 
     #[test]

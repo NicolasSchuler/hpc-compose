@@ -867,12 +867,14 @@ fn print_helpers_cover_manifest_and_summary_paths() {
             base_artifact: Some(CacheArtifactInspect {
                 path: base_path.clone(),
                 artifact_present: false,
+                artifact_size_bytes: None,
                 manifest_path: hpc_compose::cache::manifest_path_for(&base_path),
                 manifest: None,
             }),
             runtime_artifact: CacheArtifactInspect {
                 path: runtime_image.clone(),
                 artifact_present: true,
+                artifact_size_bytes: Some(1),
                 manifest_path: hpc_compose::cache::manifest_path_for(&runtime_image),
                 manifest: Some(manifest),
             },
@@ -4082,6 +4084,7 @@ fn dry_run_result_names_the_skipped_step() {
             &StyleContext::plain(),
             &plan,
             &script,
+            Some(42),
             local,
             false,
         )
@@ -4095,6 +4098,7 @@ fn dry_run_result_names_the_skipped_step() {
             &StyleContext::plain(),
             &plan,
             &script,
+            Some(42),
             local,
             true,
         )
@@ -4659,6 +4663,7 @@ fn stats_text_context_surfaces_cpu_breakdown_sampling_warning_window_and_no_metr
             cpu_only_job: false,
             windowed: true,
             details: true,
+            ..StatsTextContext::default()
         },
     )
     .expect("windowed stats");

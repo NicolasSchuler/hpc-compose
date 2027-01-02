@@ -230,6 +230,7 @@ pub(super) fn write_submit_result(
 pub(crate) fn print_dry_run_result(
     plan: &RuntimePlan,
     script_path: &Path,
+    script_line_count: Option<usize>,
     local: bool,
     quiet: bool,
     details: bool,
@@ -243,6 +244,7 @@ pub(crate) fn print_dry_run_result(
         &StyleContext::stdout(),
         plan,
         script_path,
+        script_line_count,
         local,
         details,
     )
@@ -253,6 +255,7 @@ pub(super) fn write_dry_run_result(
     style: &StyleContext,
     plan: &RuntimePlan,
     script_path: &Path,
+    script_line_count: Option<usize>,
     local: bool,
     details: bool,
 ) -> io::Result<()> {
@@ -290,9 +293,7 @@ pub(super) fn write_dry_run_result(
     if !details {
         return Ok(());
     }
-    let line_note = std::fs::read_to_string(script_path)
-        .ok()
-        .map(|text| text.lines().count())
+    let line_note = script_line_count
         .filter(|&count| count > 0)
         .map(|total| {
             format!(
@@ -764,6 +765,7 @@ mod tests {
             &StyleContext::plain(),
             &gpu_and_cpu,
             Path::new("/project/job.sbatch"),
+            None,
             false,
             false,
         )

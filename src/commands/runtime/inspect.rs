@@ -536,6 +536,8 @@ pub(crate) fn stats(
                 sampling_adequacy: sampling_adequacy.as_ref(),
                 cpu_only_job,
                 windowed: parsed_window.is_some(),
+                window: parsed_window,
+                archive_boundary: archive_root.as_deref(),
                 details: render.details,
             };
             output::print_stats_snapshot_with_context(&snapshot, &text_ctx)

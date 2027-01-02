@@ -14,6 +14,10 @@ use super::yes_no;
 pub(crate) struct CacheArtifactInspect {
     pub(crate) path: PathBuf,
     pub(crate) artifact_present: bool,
+    /// File size in bytes captured at the command boundary for human text
+    /// rendering without touching the filesystem inside the output layer.
+    #[serde(skip)]
+    pub(crate) artifact_size_bytes: Option<u64>,
     pub(crate) manifest_path: PathBuf,
     pub(crate) manifest: Option<hpc_compose::cache::CacheEntryManifest>,
 }
@@ -182,16 +186,13 @@ fn artifact_presence(style: &StyleContext, artifact: &CacheArtifactInspect) -> S
     if !artifact.artifact_present {
         return style.warning("no");
     }
-    match std::fs::metadata(&artifact.path) {
-        Ok(metadata) if metadata.is_file() => format!(
+    match artifact.artifact_size_bytes {
+        Some(bytes) => format!(
             "{}  {}",
             style.success("yes"),
-            style.muted(&format!(
-                "({})",
-                crate::memory::format_binary_bytes(metadata.len())
-            ))
+            style.muted(&format!("({})", crate::memory::format_binary_bytes(bytes)))
         ),
-        _ => style.success("yes"),
+        None => style.success("yes"),
     }
 }
 

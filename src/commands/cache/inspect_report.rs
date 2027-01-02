@@ -25,9 +25,13 @@ pub(super) fn build(plan: &RuntimePlan, filter: Option<&str>) -> Result<CacheIns
         let base_artifact = if let ImageSource::Remote(_) = &service.source {
             let base_path =
                 base_image_path_for_backend(&plan.cache_dir, service, plan.runtime.backend);
+            let artifact_present = artifact_presence(&base_path).is_present();
             Some(CacheArtifactInspect {
+                artifact_size_bytes: artifact_present
+                    .then(|| artifact_file_size(&base_path))
+                    .flatten(),
                 path: base_path.clone(),
-                artifact_present: artifact_presence(&base_path).is_present(),
+                artifact_present,
                 manifest_path: manifest_path_for(&base_path),
                 manifest: load_manifest_if_exists(&base_path)?,
             })
@@ -69,9 +73,11 @@ pub(super) fn build(plan: &RuntimePlan, filter: Option<&str>) -> Result<CacheIns
 
 fn build_artifact_inspect(path: &Path) -> Result<CacheArtifactInspect> {
     let has_artifact_path = !path.as_os_str().is_empty();
+    let artifact_present = has_artifact_path && artifact_presence(path).is_present();
     Ok(CacheArtifactInspect {
         path: path.to_path_buf(),
-        artifact_present: has_artifact_path && artifact_presence(path).is_present(),
+        artifact_present,
+        artifact_size_bytes: artifact_present.then(|| artifact_file_size(path)).flatten(),
         manifest_path: manifest_path_for(path),
         manifest: if has_artifact_path {
             load_manifest_if_exists(path)?
@@ -79,4 +85,11 @@ fn build_artifact_inspect(path: &Path) -> Result<CacheArtifactInspect> {
             None
         },
     })
+}
+
+fn artifact_file_size(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()
+        .filter(|metadata| metadata.is_file())
+        .map(|metadata| metadata.len())
 }

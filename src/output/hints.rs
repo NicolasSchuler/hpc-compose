@@ -413,26 +413,16 @@ fn paths_match(left: &Path, right: &Path) -> bool {
     {
         return true;
     }
-    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
+    crate::path_util::comparable_path(left) == crate::path_util::comparable_path(right)
 }
 
 fn display_path_for_hint(path: &Path, cwd: &Path) -> String {
-    if let Ok(rel) = path.strip_prefix(cwd)
-        && !rel.as_os_str().is_empty()
-    {
-        return rel.display().to_string();
+    let rel = crate::path_util::relative_display_path(path, cwd);
+    if rel == "." {
+        path.display().to_string()
+    } else {
+        rel
     }
-    if let (Ok(canon_path), Ok(canon_cwd)) =
-        (std::fs::canonicalize(path), std::fs::canonicalize(cwd))
-        && let Ok(rel) = canon_path.strip_prefix(&canon_cwd)
-        && !rel.as_os_str().is_empty()
-    {
-        return rel.display().to_string();
-    }
-    path.display().to_string()
 }
 
 /// Shell arguments that keep a suggested command in the selected spec context.
