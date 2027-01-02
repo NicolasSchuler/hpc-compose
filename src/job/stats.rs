@@ -7,6 +7,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::spec::MetricsCollector;
 use crate::time_util::unix_timestamp_now;
 use crate::tracked_paths::{MetricsFile, STEP_MAP_FILE_NAME};
 
@@ -793,9 +794,11 @@ pub(crate) fn live_stats_from_observation(
             .data
             .meta
             .as_ref()
-            .is_some_and(|meta| collector_enabled(&meta.collectors, "slurm"))
+            .is_some_and(|meta| collector_enabled(&meta.collectors, MetricsCollector::Slurm))
     {
-        let path = MetricsFile::Slurm.path_in(&metrics_dir_for_record_bounded(record, None));
+        let path = MetricsCollector::Slurm
+            .metrics_file()
+            .path_in(&metrics_dir_for_record_bounded(record, None));
         let window =
             window.saturating_add(metrics_latest_tick_window_seconds(metrics.interval_seconds));
         let rows = read_metrics_tail(&path, window);
@@ -973,7 +976,7 @@ fn stats_from_observation(
             .and_then(crate::spec::EffectiveComposeConfig::snapshot_requests_gpu);
         if snapshot_requests_gpu == Some(false) && sampler.gpu.is_none() {
             let gpu_collector_missing = sampler.collectors.iter().any(|collector| {
-                collector.name == "gpu"
+                collector.collector_kind() == Some(MetricsCollector::Gpu)
                     && collector.enabled
                     && !collector.available
                     && collector
@@ -989,15 +992,17 @@ fn stats_from_observation(
                     .is_some_and(|facts| !facts.gpus.is_empty());
                 if !host_has_gpus {
                     for collector in &mut sampler.collectors {
-                        if collector.name == "gpu" {
+                        if collector.collector_kind() == Some(MetricsCollector::Gpu) {
                             collector.enabled = false;
                             collector.available = false;
                             collector.note = Some("no GPU on this job".to_string());
                             collector.coverage = None;
                         }
                     }
-                    notes.retain(|note| !note.starts_with("metrics collector 'gpu':"));
-                    notes.push("metrics collector 'gpu': no GPU on this job".to_string());
+                    let gpu_note_prefix =
+                        format!("metrics collector '{}':", MetricsCollector::Gpu.as_str());
+                    notes.retain(|note| !note.starts_with(&gpu_note_prefix));
+                    notes.push(format!("{gpu_note_prefix} no GPU on this job"));
                 }
             }
         }
@@ -1285,10 +1290,12 @@ fn load_sampler_snapshot_bounded(
         fs::symlink_metadata(file).is_err()
             || is_regular_file_within_boundary(file, archive_boundary)
     };
-    let gpu_files_ok = optional_regular_in_boundary(&MetricsFile::Gpu.path_in(metrics_dir))
-        && optional_regular_in_boundary(&MetricsFile::GpuProcesses.path_in(metrics_dir))
+    let gpu_files_ok = MetricsCollector::Gpu
+        .all_metrics_files()
+        .iter()
+        .all(|file| optional_regular_in_boundary(&file.path_in(metrics_dir)))
         && optional_regular_in_boundary(&metrics_dir.join(STEP_MAP_FILE_NAME));
-    let gpu = if collector_enabled(&meta.collectors, "gpu") && gpu_files_ok {
+    let gpu = if collector_enabled(&meta.collectors, MetricsCollector::Gpu) && gpu_files_ok {
         let mut skipped_gpu = 0usize;
         let result = if let Some(samples) = recorded {
             gpu_snapshot_from_rows(
@@ -1327,8 +1334,9 @@ fn load_sampler_snapshot_bounded(
         None
     };
 
-    let slurm_file_ok = optional_regular_in_boundary(&MetricsFile::Slurm.path_in(metrics_dir));
-    let slurm = if collector_enabled(&meta.collectors, "slurm") && slurm_file_ok {
+    let slurm_file_ok =
+        optional_regular_in_boundary(&MetricsCollector::Slurm.metrics_file().path_in(metrics_dir));
+    let slurm = if collector_enabled(&meta.collectors, MetricsCollector::Slurm) && slurm_file_ok {
         let result = if let Some(slurm) = recorded.and_then(|data| data.slurm.as_ref()) {
             if slurm.skipped > 0 {
                 notes.push(format!(
@@ -1361,8 +1369,9 @@ fn load_sampler_snapshot_bounded(
         None
     };
 
-    let cpu_file_ok = optional_regular_in_boundary(&MetricsFile::Cpu.path_in(metrics_dir));
-    let cpu = if collector_enabled(&meta.collectors, "cpu") && cpu_file_ok {
+    let cpu_file_ok =
+        optional_regular_in_boundary(&MetricsCollector::Cpu.metrics_file().path_in(metrics_dir));
+    let cpu = if collector_enabled(&meta.collectors, MetricsCollector::Cpu) && cpu_file_ok {
         let result = if let Some(samples) = recorded {
             Ok(cpu_snapshot_from_rows(&samples.cpu_rows))
         } else {
@@ -1474,11 +1483,11 @@ fn summarize_cpu_nodes(nodes: &[CpuNodeSample]) -> CpuSummary {
     }
 }
 
-fn collector_enabled(collectors: &[CollectorStatus], name: &str) -> bool {
+fn collector_enabled(collectors: &[CollectorStatus], collector: MetricsCollector) -> bool {
     collectors
         .iter()
-        .find(|collector| collector.name == name)
-        .is_some_and(|collector| collector.enabled)
+        .find(|status| status.collector_kind() == Some(collector))
+        .is_some_and(|status| status.enabled)
 }
 
 fn latest_ordered_jsonl_group(

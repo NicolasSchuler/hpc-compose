@@ -11,6 +11,7 @@ use crate::job::measurements::{
 };
 use crate::job::observations::{JobObservation, SchedulerStatus};
 use crate::job::repository::SubmissionRecord;
+use crate::spec::MetricsCollector;
 use crate::time_util::parse_rfc3339_utc_unix;
 use crate::tracked_paths::MetricsFile;
 use std::collections::{BTreeMap, BTreeSet};
@@ -763,19 +764,21 @@ impl SamplerTail {
     /// Match the recorded view's fallback when the default GPU collector
     /// has never seen a node. Once GPU samples exist, keep its outages.
     fn primary_coverage(&self, tick: &PendingSamplerTick) -> Option<(u32, u32)> {
-        let gpu = tick.coverage.get("gpu");
+        let gpu_name = MetricsCollector::Gpu.as_str();
+        let cpu_name = MetricsCollector::Cpu.as_str();
+        let gpu = tick.coverage.get(gpu_name);
         if self.gpu.newest_ts.is_none()
             && self.gpu_node_last_seen.is_empty()
             && tick.gpu_rows.is_empty()
             && gpu.is_none_or(|&(observed, _)| observed == 0)
-            && (self.cpu.newest_ts.is_some() || tick.coverage.contains_key("cpu"))
+            && (self.cpu.newest_ts.is_some() || tick.coverage.contains_key(cpu_name))
         {
-            return tick.coverage.get("cpu").copied();
+            return tick.coverage.get(cpu_name).copied();
         }
         if self.gpu.newest_ts.is_some()
             || !self.gpu_node_last_seen.is_empty()
             || !tick.gpu_rows.is_empty()
-            || self.collectors.contains("gpu")
+            || self.collectors.contains(gpu_name)
         {
             return gpu.copied();
         }

@@ -12,6 +12,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::spec::MetricsCollector;
 use crate::time_util::parse_rfc3339_utc_unix;
 use crate::tracked_paths;
 
@@ -687,8 +688,9 @@ fn classify_allocation_evidence_with_gaps_parsed(
     if events_by_collector.values().any(observed_a_node) {
         events_by_collector.retain(|_, events| observed_a_node(events));
     }
-    let Some((&deciding_collector, events)) =
-        events_by_collector.get_key_value("gpu").or_else(|| {
+    let Some((&deciding_collector, events)) = events_by_collector
+        .get_key_value(MetricsCollector::Gpu.as_str())
+        .or_else(|| {
             events_by_collector
                 .iter()
                 .max_by_key(|(_, events)| events.len())
@@ -1168,7 +1170,7 @@ fn select_coverage(
                 uncovered += (b - a) as f64;
             }
         }
-        let is_gpu = collector == "gpu";
+        let is_gpu = MetricsCollector::from_wire_name(collector) == Some(MetricsCollector::Gpu);
         let replace = match best.as_ref() {
             None => true,
             Some(previous) => {
@@ -1503,7 +1505,7 @@ pub(super) fn gpu_node_coverage_gaps(
 ) -> (Vec<(u64, u64)>, Vec<u64>) {
     let mut events: Vec<&CoverageEvent> = coverage_events
         .iter()
-        .filter(|e| e.collector == "gpu")
+        .filter(|e| e.collector_kind() == Some(MetricsCollector::Gpu))
         .collect();
     events.sort_by_key(|e| e.ts);
     let observed = node_timestamps.get(node);
@@ -1849,7 +1851,7 @@ fn compute_idle_gpu_seconds_parsed(
 
     let mut sorted_gpu_events: Vec<&CoverageEvent> = coverage_events
         .iter()
-        .filter(|e| e.collector == "gpu")
+        .filter(|e| e.collector_kind() == Some(MetricsCollector::Gpu))
         .collect();
     sorted_gpu_events.sort_by_key(|e| e.ts);
     let mut node_gaps_cache: BTreeMap<u32, NodeCoverageGaps> = BTreeMap::new();
@@ -1976,7 +1978,7 @@ fn compute_gpu_energy_parsed(
 
     let mut sorted_gpu_events: Vec<&CoverageEvent> = coverage_events
         .iter()
-        .filter(|e| e.collector == "gpu")
+        .filter(|e| e.collector_kind() == Some(MetricsCollector::Gpu))
         .collect();
     sorted_gpu_events.sort_by_key(|e| e.ts);
     let mut node_gaps_cache: BTreeMap<u32, NodeCoverageGaps> = BTreeMap::new();

@@ -17,6 +17,7 @@ use crate::job::measurements::{
 };
 use crate::job::observations::{PsSnapshot, parse_scheduler_timestamp};
 use crate::job::repository::SubmissionRecord;
+use crate::spec::MetricsCollector;
 use crate::time_util::parse_rfc3339_utc_unix;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
@@ -551,7 +552,11 @@ pub(super) fn live_uptime_for(
 ) -> Option<LiveUptime> {
     let first = history.first()?;
     let gpu_primary = gpu_is_primary(history);
-    let collector = if gpu_primary { "gpu" } else { "cpu" };
+    let collector = if gpu_primary {
+        MetricsCollector::Gpu.as_str()
+    } else {
+        MetricsCollector::Cpu.as_str()
+    };
     let bucket_interval = interval.max(1);
     let bucket_ticks = first.tick_count();
     let tick_s = bucket_interval as f64 / f64::from(bucket_ticks);
@@ -765,7 +770,7 @@ impl WatchTelemetry {
     /// historical gaps that have already recovered.
     pub(super) fn has_partial_gpu_coverage_now(&self) -> bool {
         self.collector_coverages.iter().any(|cov| {
-            cov.collector == "gpu"
+            cov.collector_kind() == Some(MetricsCollector::Gpu)
                 && (cov.coverage.is_incomplete_now()
                     || cov.coverage.observed_nodes < cov.coverage.expected_nodes.max(1))
         }) || (!self.gpu_nodes.is_empty() && self.expected_nodes > self.gpu_nodes.len())
@@ -831,7 +836,7 @@ impl WatchTelemetry {
             && let Some(cpu) = self
                 .collector_coverages
                 .iter()
-                .find(|cov| cov.collector == "cpu")
+                .find(|cov| cov.collector_kind() == Some(MetricsCollector::Cpu))
         {
             let expected = cpu.coverage.expected_nodes.max(1);
             return Some((
@@ -848,7 +853,7 @@ impl WatchTelemetry {
         let coverage = self
             .collector_coverages
             .iter()
-            .find(|cov| cov.collector == "gpu")
+            .find(|cov| cov.collector_kind() == Some(MetricsCollector::Gpu))
             .or_else(|| self.collector_coverages.first());
         if let Some(cov) = coverage {
             let expected = cov.coverage.expected_nodes.max(1) as usize;
@@ -1260,7 +1265,7 @@ pub(super) fn watch_terminal_summary_from_stats(
     });
     let gpu_covers_allocation = coverages
         .iter()
-        .filter(|cov| cov.collector == "gpu")
+        .filter(|cov| cov.collector_kind() == Some(MetricsCollector::Gpu))
         .all(|cov| cov.coverage.supports_allocation_conclusions(expected_nodes));
     let (energy_evidence, idle_evidence) =
         allocation_totals_evidence(Some(summary), gpu_covers_allocation);

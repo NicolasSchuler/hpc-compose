@@ -176,7 +176,9 @@ pub mod measurements {
         build_phase_telemetry_report_bounded_in_window,
     };
     pub use super::sampler_protocol::load_collector_coverage_summaries;
-    pub(crate) use super::sampler_protocol::{CpuSampleRow, GpuDeviceSampleRow, RecordedTelemetry};
+    pub(crate) use super::sampler_protocol::{
+        CURRENT_SAMPLER_PROTOCOL, CpuSampleRow, GpuDeviceSampleRow, RecordedTelemetry,
+    };
     pub use super::stats::{
         CpuNodeSample, CpuSnapshot, CpuSummary, GpuDeviceSample, GpuNodeSummary, GpuProcessSample,
         GpuSnapshot, SamplerSnapshot, ServiceGpuAttribution, SlurmSamplerSnapshot, StatsOptions,

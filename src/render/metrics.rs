@@ -5,6 +5,7 @@
 //! while metrics file names come from [`crate::tracked_paths::MetricsFile`]
 //! (`ARCH-16`).
 
+use crate::job::measurements::CURRENT_SAMPLER_PROTOCOL;
 use crate::tracked_paths::MetricsFile;
 
 const JSON_HELPERS: &str = include_str!("shell/json.bash");
@@ -33,7 +34,8 @@ pub(super) fn render_metrics_helpers(out: &mut String) {
             "@METRICS_GPU_PROCESSES_FILE@",
             MetricsFile::GpuProcesses.file_name(),
         )
-        .replace("@METRICS_CPU_FILE@", MetricsFile::Cpu.file_name());
+        .replace("@METRICS_CPU_FILE@", MetricsFile::Cpu.file_name())
+        .replace("@SAMPLER_PROTOCOL@", &CURRENT_SAMPLER_PROTOCOL.to_string());
 
     out.push_str(METRICS_TIMEOUT_HELPERS);
     out.push('\n');
@@ -48,6 +50,7 @@ pub(super) fn render_metrics_helpers(out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::{JSON_HELPERS, render_metrics_helpers};
+    use crate::job::measurements::CURRENT_SAMPLER_PROTOCOL;
     use crate::tracked_paths::MetricsFile;
     use std::process::Command;
 
@@ -56,8 +59,14 @@ mod tests {
         let mut script = String::new();
         render_metrics_helpers(&mut script);
         assert!(
-            script.contains("\"sampler_protocol\": 1,"),
-            "write_metrics_meta must emit sampler_protocol: 1"
+            script.contains(&format!(
+                "\"sampler_protocol\": {CURRENT_SAMPLER_PROTOCOL},"
+            )),
+            "write_metrics_meta must emit current sampler_protocol"
+        );
+        assert!(
+            !script.contains("@SAMPLER_PROTOCOL@"),
+            "rendered metrics helpers must substitute @SAMPLER_PROTOCOL@"
         );
         assert!(
             script.contains("disable_gpu_collector_no_gpus"),

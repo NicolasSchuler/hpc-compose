@@ -34,7 +34,7 @@ use crate::job::{
     is_mig_slice_row, load_declared_phases_for_record, load_job_events_bounded,
     parse_scheduler_timestamp, primary_collector_sample_count, stats_from_measurement,
 };
-use crate::spec::PhaseIdleResource;
+use crate::spec::{MetricsCollector, PhaseIdleResource};
 use crate::time_util::{format_duration_human, parse_rfc3339_utc_unix};
 
 pub(crate) use crate::job::{
@@ -802,7 +802,7 @@ pub(crate) fn compute_telemetry_uptime(
             by_collector.retain(|_, evts| evts.iter().any(|e| e.observed_nodes > 0));
         }
         let chosen = by_collector
-            .get("gpu")
+            .get(MetricsCollector::Gpu.as_str())
             .or_else(|| by_collector.values().next())
             .cloned()
             .unwrap_or_default();
@@ -1455,7 +1455,7 @@ impl LoadedRunTelemetry {
             self.snapshot.sampler.as_ref().is_none_or(|sampler| {
                 collector_coverage_summaries(&sampler.collectors, self.expected_nodes)
                     .iter()
-                    .filter(|summary| summary.collector == "gpu")
+                    .filter(|summary| summary.collector_kind() == Some(MetricsCollector::Gpu))
                     .all(|summary| {
                         summary
                             .coverage
@@ -2224,7 +2224,7 @@ fn build_coverage_windows(
     }
     // Prefer `gpu` collector when present, else first collector alphabetically.
     let chosen = by_collector
-        .get("gpu")
+        .get(MetricsCollector::Gpu.as_str())
         .or_else(|| by_collector.values().next())
         .cloned()
         .unwrap_or_default();
@@ -2243,7 +2243,7 @@ fn build_cpu_coverage_windows(
 ) -> Vec<CoverageWindow> {
     let events: Vec<&CoverageEvent> = coverage_events
         .iter()
-        .filter(|event| event.collector == "cpu")
+        .filter(|event| event.collector_kind() == Some(MetricsCollector::Cpu))
         .collect();
     collector_coverage_windows(events, t0_unix, t_end_unix, sampler_interval_seconds)
 }
@@ -2517,7 +2517,9 @@ fn prebucket_aligned_ticks(
     let gpu_outage = |tick: &AlignedTick| {
         tick.gpu_util_mean_pct.is_none()
             && coverage_at(coverage_windows, tick.ts_unix).is_some_and(|w| {
-                w.collector == "gpu" && w.observed_fraction <= 0.0 && tick.ts_unix < w.end_unix
+                MetricsCollector::from_wire_name(&w.collector) == Some(MetricsCollector::Gpu)
+                    && w.observed_fraction <= 0.0
+                    && tick.ts_unix < w.end_unix
             })
     };
 

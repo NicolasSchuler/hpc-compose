@@ -9,6 +9,7 @@ use super::validation::{
     validate_sbatch_safe_string,
 };
 use crate::spec_error::SpecError;
+use crate::tracked_paths::MetricsFile;
 
 /// Top-level `slurm.notify` email notification configuration.
 #[allow(missing_docs)]
@@ -54,7 +55,19 @@ pub enum NotifyEvent {
 }
 
 /// Runtime metrics collector supported by the job sampler.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum MetricsCollector {
     /// Collect GPU telemetry through NVIDIA (`nvidia-smi`) or AMD (`amd-smi` / `rocm-smi`) tooling.
@@ -63,6 +76,66 @@ pub enum MetricsCollector {
     Slurm,
     /// Collect sampled host CPU utilization through `/proc/stat`.
     Cpu,
+}
+
+impl MetricsCollector {
+    /// All supported runtime metrics collectors in canonical order.
+    pub const ALL: &'static [Self] = &[Self::Gpu, Self::Slurm, Self::Cpu];
+
+    /// Returns the canonical lowercase wire name written to `meta.json`,
+    /// `coverage.jsonl`, and rendered sampler scripts.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Gpu => "gpu",
+            Self::Slurm => "slurm",
+            Self::Cpu => "cpu",
+        }
+    }
+
+    /// Parses a collector wire name (`"gpu"`, `"slurm"`, `"cpu"`), ignoring
+    /// surrounding ASCII whitespace.
+    #[must_use]
+    pub fn from_wire_name(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "gpu" => Some(Self::Gpu),
+            "slurm" => Some(Self::Slurm),
+            "cpu" => Some(Self::Cpu),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` for node-scoped collectors that emit per-node coverage
+    /// telemetry (`gpu`, `cpu`), and `false` for allocation-scoped collectors
+    /// queried centrally (`slurm`).
+    #[must_use]
+    pub const fn is_node_scoped(self) -> bool {
+        match self {
+            Self::Gpu | Self::Cpu => true,
+            Self::Slurm => false,
+        }
+    }
+
+    /// Returns the primary JSONL telemetry file produced by this collector.
+    #[must_use]
+    pub(crate) const fn metrics_file(self) -> MetricsFile {
+        match self {
+            Self::Gpu => MetricsFile::Gpu,
+            Self::Slurm => MetricsFile::Slurm,
+            Self::Cpu => MetricsFile::Cpu,
+        }
+    }
+
+    /// Returns all JSONL telemetry files produced by this collector (primary
+    /// stream plus any auxiliary per-collector stream such as GPU processes).
+    #[must_use]
+    pub(crate) const fn all_metrics_files(self) -> &'static [MetricsFile] {
+        match self {
+            Self::Gpu => &[MetricsFile::Gpu, MetricsFile::GpuProcesses],
+            Self::Slurm => &[MetricsFile::Slurm],
+            Self::Cpu => &[MetricsFile::Cpu],
+        }
+    }
 }
 
 /// Top-level `slurm.metrics` configuration.
@@ -834,5 +907,35 @@ mod phase_tests {
         let mut bad_re = valid;
         bad_re.pattern = r"loss=([0-9+".to_string();
         assert!(validate_extract_rules(&[bad_re]).is_err());
+    }
+
+    #[test]
+    fn metrics_collector_wire_names_scopes_and_files_roundtrip_exhaustively() {
+        for &collector in MetricsCollector::ALL {
+            let wire = collector.as_str();
+            assert_eq!(MetricsCollector::from_wire_name(wire), Some(collector));
+            assert_eq!(
+                MetricsCollector::from_wire_name(&format!("  {wire}  ")),
+                Some(collector)
+            );
+            assert!(
+                collector
+                    .all_metrics_files()
+                    .contains(&collector.metrics_file()),
+                "all_metrics_files must include primary metrics_file for {wire}"
+            );
+        }
+        assert!(MetricsCollector::Gpu.is_node_scoped());
+        assert!(MetricsCollector::Cpu.is_node_scoped());
+        assert!(!MetricsCollector::Slurm.is_node_scoped());
+        assert_eq!(MetricsCollector::Gpu.metrics_file(), MetricsFile::Gpu);
+        assert_eq!(
+            MetricsCollector::Gpu.all_metrics_files(),
+            &[MetricsFile::Gpu, MetricsFile::GpuProcesses]
+        );
+        assert_eq!(MetricsCollector::Slurm.metrics_file(), MetricsFile::Slurm);
+        assert_eq!(MetricsCollector::Cpu.metrics_file(), MetricsFile::Cpu);
+        assert_eq!(MetricsCollector::from_wire_name("unknown"), None);
+        assert_eq!(MetricsCollector::from_wire_name(""), None);
     }
 }

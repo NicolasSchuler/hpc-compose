@@ -26,7 +26,7 @@ append_event() {
   json_escape_into escaped_kind "$kind"
   local line
   if (( EVENT_SEQ == 1 )); then
-    printf -v line '{"sampler_protocol":1,"seq":%s,"ts_unix":%s,"attempt":%s,"kind":"%s"' \
+    printf -v line '{"sampler_protocol":@SAMPLER_PROTOCOL@,"seq":%s,"ts_unix":%s,"attempt":%s,"kind":"%s"' \
       "$EVENT_SEQ" "$ts_unix" "$attempt_num" "$escaped_kind"
   else
     printf -v line '{"seq":%s,"ts_unix":%s,"attempt":%s,"kind":"%s"' \

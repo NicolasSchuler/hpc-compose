@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::spec::{
-    DEFAULT_PHASE_TRACK, EffectiveComposeConfig, PhaseIdleResource, PhaseSpec,
+    DEFAULT_PHASE_TRACK, EffectiveComposeConfig, MetricsCollector, PhaseIdleResource, PhaseSpec,
     PhaseWatchdogOverride,
 };
 use crate::time_util::parse_rfc3339_utc_unix;
@@ -2045,8 +2045,12 @@ fn integrate_phase_coverage(
     let cov = meta.and_then(|m| {
         m.collectors
             .iter()
-            .find(|c| c.name == "gpu")
-            .or_else(|| m.collectors.iter().find(|c| c.name == "cpu"))
+            .find(|c| c.collector_kind() == Some(MetricsCollector::Gpu))
+            .or_else(|| {
+                m.collectors
+                    .iter()
+                    .find(|c| c.collector_kind() == Some(MetricsCollector::Cpu))
+            })
             .and_then(|c| c.coverage.as_ref())
     })?;
     let expected = cov.expected_nodes.max(1) as f64;

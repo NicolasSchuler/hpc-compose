@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use crate::spec::MetricsCollector;
 use crate::time_util::{parse_rfc3339_utc_unix, unix_timestamp_now};
 use crate::tracked_paths::MetricsFile;
 
@@ -219,14 +220,11 @@ fn measurement_timestamp(metrics: &Path, boundary: Option<&Path>) -> Option<u64>
     } else {
         None
     };
-    let samples = [
-        MetricsFile::Gpu,
-        MetricsFile::Cpu,
-        MetricsFile::Coverage,
-        MetricsFile::Slurm,
-    ]
-    .into_iter()
-    .filter_map(|file| last_sample(&file.path_in(metrics), boundary));
+    let samples = MetricsCollector::ALL
+        .iter()
+        .map(|collector| collector.metrics_file())
+        .chain(std::iter::once(MetricsFile::Coverage))
+        .filter_map(|file| last_sample(&file.path_in(metrics), boundary));
     samples.chain(last_collector).max()
 }
 

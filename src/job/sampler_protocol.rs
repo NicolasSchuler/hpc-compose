@@ -4,6 +4,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::spec::MetricsCollector;
 use crate::time_util::parse_rfc3339_utc_unix;
 use crate::tracked_paths::MetricsFile;
 
@@ -1025,18 +1026,24 @@ impl RecordedTelemetry {
                 }
             }
         }
-        (data.gpu_rows, data.skipped_gpu) =
-            read_telemetry_jsonl(&MetricsFile::Gpu.path_in(metrics_dir), boundary);
+        (data.gpu_rows, data.skipped_gpu) = read_telemetry_jsonl(
+            &MetricsCollector::Gpu.metrics_file().path_in(metrics_dir),
+            boundary,
+        );
         compact_historical_gpu_rows(&mut data.gpu_rows);
         data.gpu_rows.shrink_to_fit();
-        (data.cpu_rows, data.skipped_cpu) =
-            read_telemetry_jsonl(&MetricsFile::Cpu.path_in(metrics_dir), boundary);
+        (data.cpu_rows, data.skipped_cpu) = read_telemetry_jsonl(
+            &MetricsCollector::Cpu.metrics_file().path_in(metrics_dir),
+            boundary,
+        );
         data.cpu_rows.shrink_to_fit();
         (data.coverage_events, data.skipped_coverage) =
             read_telemetry_jsonl(&MetricsFile::Coverage.path_in(metrics_dir), boundary);
         data.coverage_events.shrink_to_fit();
-        let (mut rows, skipped) =
-            read_telemetry_jsonl(&MetricsFile::Slurm.path_in(metrics_dir), boundary);
+        let (mut rows, skipped) = read_telemetry_jsonl(
+            &MetricsCollector::Slurm.metrics_file().path_in(metrics_dir),
+            boundary,
+        );
         rows.shrink_to_fit();
         data.slurm = Some(RecordedSlurm { rows, skipped });
         data.with_coverage()
@@ -1277,13 +1284,17 @@ impl RecordedTelemetry {
     /// Only actual collector metadata can determine this fraction. A status
     /// view may add a placeholder for a legacy collector with unknown scope.
     pub(crate) fn legacy_coverage_fraction(&self, has_gpu_util: bool) -> Option<f64> {
-        let preferred = if has_gpu_util { "gpu" } else { "cpu" };
+        let preferred = if has_gpu_util {
+            MetricsCollector::Gpu
+        } else {
+            MetricsCollector::Cpu
+        };
         let coverage = self
             .meta
             .as_ref()?
             .collectors
             .iter()
-            .find(|collector| collector.name == preferred)?
+            .find(|collector| collector.collector_kind() == Some(preferred))?
             .coverage
             .as_ref()?;
         Some((coverage.observed_nodes as f64 / coverage.expected_nodes.max(1) as f64).min(1.0))

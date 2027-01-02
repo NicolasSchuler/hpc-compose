@@ -14,6 +14,7 @@ use anyhow::{Result, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::spec::MetricsCollector;
 use crate::time_util::{SECONDS_PER_DAY, SECONDS_PER_HOUR, parse_rfc3339_utc_unix};
 
 use super::app_metrics::load_app_metrics_for_record;
@@ -470,7 +471,11 @@ pub fn build_job_trends_report_with_period(
             .samples
             .meta
             .as_ref()
-            .and_then(|meta| meta.collectors.iter().find(|c| c.name == "gpu"))
+            .and_then(|meta| {
+                meta.collectors
+                    .iter()
+                    .find(|c| c.collector_kind() == Some(MetricsCollector::Gpu))
+            })
             .and_then(|c| c.coverage.as_ref())
             .is_none_or(|cov| {
                 cov.scope == super::telemetry::CollectorCoverageScope::Allocation

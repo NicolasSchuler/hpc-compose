@@ -18,6 +18,7 @@ use crate::job::{
     artifact_payload_dir_for_record, metrics_dir_for_record_bounded, sha256_file,
 };
 use crate::shell_quote::quote_if_needed_for_display;
+use crate::tracked_paths::MetricsFile;
 
 /// Files larger than this are listed without a digest.
 const MAX_DIGEST_BYTES: u64 = 64 * 1024 * 1024;
@@ -31,8 +32,25 @@ const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_ARTIFACT_FILES: usize = 64;
 /// Directory walks for bundle sizes stop after this many entries.
 const MAX_WALK_ENTRIES: usize = 10_000;
-/// Sampler outputs listed as telemetry, in display order.
-const TELEMETRY_FILES: [&str; 4] = ["gpu.jsonl", "cpu.jsonl", "coverage.jsonl", "meta.json"];
+/// Display order rank for each standard sampler file in the job inventory.
+/// Matching exhaustively on [`MetricsFile`] guarantees any newly added metrics
+/// output file is explicitly ordered rather than silently omitted.
+const fn telemetry_file_display_rank(file: MetricsFile) -> usize {
+    match file {
+        MetricsFile::Gpu => 0,
+        MetricsFile::GpuProcesses => 1,
+        MetricsFile::Cpu => 2,
+        MetricsFile::Slurm => 3,
+        MetricsFile::Coverage => 4,
+        MetricsFile::Meta => 5,
+    }
+}
+
+fn ordered_telemetry_files() -> Vec<MetricsFile> {
+    let mut files = MetricsFile::ALL.to_vec();
+    files.sort_by_key(|file| telemetry_file_display_rank(*file));
+    files
+}
 
 /// One file (or artifact bundle) produced by a job.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -610,8 +628,9 @@ fn push_telemetry_entries(
 ) {
     let metrics_dir =
         metrics_dir_for_record_bounded(record, scope.boundary.as_deref().or(archive_boundary));
-    for name in TELEMETRY_FILES {
-        if let Some(mut entry) = file_entry(scope, &metrics_dir.join(name), "telemetry", name) {
+    for file in ordered_telemetry_files() {
+        let name = file.file_name();
+        if let Some(mut entry) = file_entry(scope, &file.path_in(&metrics_dir), "telemetry", name) {
             entry.cli_command = Some(format_command("stats", &[]));
             entries.push(entry);
         }
@@ -1206,5 +1225,34 @@ mod tests {
         let normal = build_job_files_inventory(&record, None, None);
         assert!(!normal.truncated);
         assert_eq!(normal.entries[0].label, "results · 5 files");
+    }
+
+    #[test]
+    fn telemetry_inventory_includes_all_standard_metrics_files_including_slurm_and_gpu_processes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let record = record_in(tmp.path());
+        let metrics_dir = tmp.path().join(".hpc-compose/7/metrics");
+        fs::create_dir_all(&metrics_dir).unwrap();
+        for file in MetricsFile::ALL {
+            fs::write(file.path_in(&metrics_dir), "{}\n").unwrap();
+        }
+        let inventory = build_job_files_inventory(&record, None, None);
+        let labels: Vec<&str> = inventory
+            .entries
+            .iter()
+            .filter(|e| e.kind == "telemetry")
+            .map(|e| e.label.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "gpu.jsonl",
+                "gpu_processes.jsonl",
+                "cpu.jsonl",
+                "slurm.jsonl",
+                "coverage.jsonl",
+                "meta.json",
+            ]
+        );
     }
 }

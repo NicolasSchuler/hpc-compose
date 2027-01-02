@@ -4,6 +4,7 @@
 use super::features::ScriptFeatures;
 use super::text::{flag, shell_quote};
 use crate::domain::service_step_name;
+use crate::job::measurements::CURRENT_SAMPLER_PROTOCOL;
 use crate::runtime_plan::RuntimeService;
 
 struct Registration<'a> {
@@ -129,7 +130,10 @@ pub(super) fn render_supervisor(out: &mut String, features: &ScriptFeatures) {
     ));
 
     out.push_str(include_str!("shell/state.bash"));
-    out.push_str(include_str!("shell/events.bash"));
+    out.push_str(
+        &include_str!("shell/events.bash")
+            .replace("@SAMPLER_PROTOCOL@", &CURRENT_SAMPLER_PROTOCOL.to_string()),
+    );
     out.push_str(include_str!("shell/teardown.bash"));
     if features.signal_forward_target.is_some() {
         out.push_str(include_str!("shell/forward_signal.bash"));
@@ -147,4 +151,49 @@ pub(super) fn render_supervisor(out: &mut String, features: &ScriptFeatures) {
     }
     out.push_str(include_str!("shell/bootstrap.bash"));
     out.push('\n');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_supervisor;
+    use crate::job::measurements::CURRENT_SAMPLER_PROTOCOL;
+    use crate::render::features::ScriptFeatures;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn rendered_supervisor_substitutes_current_sampler_protocol_into_events_helper() {
+        let features = ScriptFeatures {
+            metrics_enabled: false,
+            artifacts_enabled: false,
+            resume_enabled: false,
+            scratch_enabled: false,
+            stage_enabled: false,
+            hf_stage_enabled: false,
+            transfer_helpers_enabled: false,
+            mpi_enabled: false,
+            distributed_env_enabled: false,
+            hooks_enabled: false,
+            assertions_enabled: false,
+            software_env_enabled: false,
+            phases_enabled: false,
+            signal_forward_target: None,
+            allocation_gpu_requested: false,
+            artifact_bundle_names: Vec::new(),
+            artifact_pattern_bundles: Vec::new(),
+            artifact_source_patterns: Vec::new(),
+            dependents_by_service: BTreeMap::new(),
+        };
+        let mut script = String::new();
+        render_supervisor(&mut script, &features);
+        assert!(
+            script.contains(&format!(
+                "\"sampler_protocol\":{CURRENT_SAMPLER_PROTOCOL},\"seq\":"
+            )),
+            "append_event must embed CURRENT_SAMPLER_PROTOCOL"
+        );
+        assert!(
+            !script.contains("@SAMPLER_PROTOCOL@"),
+            "rendered supervisor must not leave @SAMPLER_PROTOCOL@ unsubstituted"
+        );
+    }
 }

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::spec::EffectiveComposeConfig;
+use crate::spec::{EffectiveComposeConfig, MetricsCollector};
 use crate::tracked_paths;
 
 use super::model::SubmissionRecord;
@@ -50,6 +50,14 @@ pub struct CollectorStatus {
     pub last_sampled_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<CollectorCoverage>,
+}
+
+impl CollectorStatus {
+    /// Parses `self.name` into a known [`MetricsCollector`].
+    #[must_use]
+    pub(crate) fn collector_kind(&self) -> Option<MetricsCollector> {
+        MetricsCollector::from_wire_name(&self.name)
+    }
 }
 
 /// Node scope covered by one job-local metrics collector.
@@ -208,6 +216,14 @@ pub struct CollectorCoverageSummary {
     pub coverage: CollectorCoverage,
 }
 
+impl CollectorCoverageSummary {
+    /// Parses `self.collector` into a known [`MetricsCollector`].
+    #[must_use]
+    pub(crate) fn collector_kind(&self) -> Option<MetricsCollector> {
+        MetricsCollector::from_wire_name(&self.collector)
+    }
+}
+
 /// One per-interval coverage record appended to `<metrics-dir>/coverage.jsonl`.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
@@ -224,6 +240,14 @@ pub struct CoverageEvent {
     pub degraded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+impl CoverageEvent {
+    /// Parses `self.collector` into a known [`MetricsCollector`].
+    #[must_use]
+    pub(crate) fn collector_kind(&self) -> Option<MetricsCollector> {
+        MetricsCollector::from_wire_name(&self.collector)
+    }
 }
 
 /// Allowlisted hardware/driver summary for one GPU recorded in `host.json`.
@@ -660,7 +684,11 @@ pub fn collector_coverage_summaries(
     let mut summaries = collectors
         .iter()
         .filter(|collector| collector.enabled)
-        .filter(|collector| matches!(collector.name.as_str(), "gpu" | "cpu"))
+        .filter(|collector| {
+            collector
+                .collector_kind()
+                .is_some_and(MetricsCollector::is_node_scoped)
+        })
         .map(|collector| CollectorCoverageSummary {
             collector: collector.name.clone(),
             coverage: effective_collector_coverage(collectors, &collector.name, expected_nodes),

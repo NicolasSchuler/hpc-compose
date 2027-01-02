@@ -310,7 +310,7 @@ write_metrics_meta() {
   fi
   {
     printf '{\n'
-    printf '  "sampler_protocol": 1,\n'
+    printf '  "sampler_protocol": @SAMPLER_PROTOCOL@,\n'
     printf '  "sampler_pid": %s,\n' "$j_pid"
     printf '  "interval_seconds": %s,\n' "$METRICS_INTERVAL_SECONDS"
     printf '  "coverage_summary_complete": %s,\n' "$cov_complete"
