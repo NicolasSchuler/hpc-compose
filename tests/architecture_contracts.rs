@@ -87,11 +87,76 @@ fn read_ident(bytes: &[u8], start: usize) -> (&[u8], usize) {
     (&bytes[start..i], i)
 }
 
-fn match_cfg_test_attr(bytes: &[u8], start: usize) -> Option<usize> {
-    if bytes.get(start) != Some(&b'#') || bytes.get(start + 1) != Some(&b'[') {
+fn trim_ascii_ws(bytes: &[u8]) -> &[u8] {
+    let mut start = 0;
+    let mut end = bytes.len();
+    while start < end && bytes[start].is_ascii_whitespace() {
+        start += 1;
+    }
+    while end > start && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    &bytes[start..end]
+}
+
+fn is_cfg_test_predicate(raw: &[u8]) -> bool {
+    let trimmed = trim_ascii_ws(raw);
+    if trimmed == b"test" {
+        return true;
+    }
+    let (kw, after_kw) = read_ident(trimmed, 0);
+    if kw != b"all" {
+        return false;
+    }
+    let open = skip_ascii_ws(trimmed, after_kw);
+    if trimmed.get(open) != Some(&b'(') {
+        return false;
+    }
+    let close = skip_balanced(trimmed, open, b'(', b')');
+    if close == 0 || trimmed.get(close - 1) != Some(&b')') {
+        return false;
+    }
+    if skip_ascii_ws(trimmed, close) != trimmed.len() {
+        return false;
+    }
+    let inner = &trimmed[open + 1..close - 1];
+    let mut depth = 0_usize;
+    let mut part_start = 0_usize;
+    for (idx, &b) in inner.iter().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                if is_cfg_test_predicate(&inner[part_start..idx]) {
+                    return true;
+                }
+                part_start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    is_cfg_test_predicate(&inner[part_start..])
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CfgTestAttr {
+    Outer(usize),
+    Inner(usize),
+}
+
+fn match_cfg_test_attr(bytes: &[u8], start: usize) -> Option<CfgTestAttr> {
+    if bytes.get(start) != Some(&b'#') {
         return None;
     }
-    let mut i = skip_ascii_ws(bytes, start + 2);
+    let (is_inner, body_start) =
+        if bytes.get(start + 1) == Some(&b'!') && bytes.get(start + 2) == Some(&b'[') {
+            (true, start + 3)
+        } else if bytes.get(start + 1) == Some(&b'[') {
+            (false, start + 2)
+        } else {
+            return None;
+        };
+    let mut i = skip_ascii_ws(bytes, body_start);
     let (cfg_kw, next) = read_ident(bytes, i);
     if cfg_kw != b"cfg" {
         return None;
@@ -100,20 +165,23 @@ fn match_cfg_test_attr(bytes: &[u8], start: usize) -> Option<usize> {
     if bytes.get(i) != Some(&b'(') {
         return None;
     }
-    i = skip_ascii_ws(bytes, i + 1);
-    let (test_kw, next) = read_ident(bytes, i);
-    if test_kw != b"test" {
+    let close_paren = skip_balanced(bytes, i, b'(', b')');
+    if close_paren == 0 || bytes.get(close_paren - 1) != Some(&b')') {
         return None;
     }
-    i = skip_ascii_ws(bytes, next);
-    if bytes.get(i) != Some(&b')') {
+    if !is_cfg_test_predicate(&bytes[i + 1..close_paren - 1]) {
         return None;
     }
-    i = skip_ascii_ws(bytes, i + 1);
+    i = skip_ascii_ws(bytes, close_paren);
     if bytes.get(i) != Some(&b']') {
         return None;
     }
-    Some(i + 1)
+    let after = i + 1;
+    Some(if is_inner {
+        CfgTestAttr::Inner(after)
+    } else {
+        CfgTestAttr::Outer(after)
+    })
 }
 
 fn skip_balanced(bytes: &[u8], start: usize, open: u8, close: u8) -> usize {
@@ -138,10 +206,38 @@ fn strip_cfg_test_items(sanitized: &str) -> String {
     let mut i = 0;
 
     while i < len {
-        let Some(after_attr) = match_cfg_test_attr(bytes, i) else {
+        let Some(matched) = match_cfg_test_attr(bytes, i) else {
             out.push(bytes[i]);
             i += 1;
             continue;
+        };
+
+        let after_attr = match matched {
+            CfgTestAttr::Inner(after) => {
+                // Inner `#![cfg(test)]` / `#![cfg(all(..., test, ...))]` applies
+                // to the enclosing file or module block until its closing `}`.
+                i = after;
+                let mut brace_depth = 0_usize;
+                while i < len {
+                    match bytes[i] {
+                        b'{' => {
+                            brace_depth += 1;
+                            i += 1;
+                        }
+                        b'}' => {
+                            if brace_depth == 0 {
+                                break;
+                            }
+                            brace_depth -= 1;
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    }
+                }
+                out.push(b' ');
+                continue;
+            }
+            CfgTestAttr::Outer(after) => after,
         };
 
         // Skip any stacked outer attributes attached to the same item.
@@ -818,6 +914,14 @@ fn core_pipeline_layering_is_enforced() {
             "spec",
             "planner",
             "runtime_plan",
+            "term",
+            "output",
+            "cli",
+            "commands",
+            "exit",
+            "spec_error",
+            "interrupt",
+            "platform",
         ],
     );
     assert_no_edges(
@@ -1668,6 +1772,103 @@ fn signing_submodules_form_strict_acyclic_dag() {
 }
 
 #[test]
+fn runtime_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("commands/runtime");
+    assert!(
+        facade_super_refs.is_empty(),
+        "commands::runtime submodules must import directly from sibling submodules rather than through the mod.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "commands::runtime submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    for leaf in [
+        "common",
+        "lock",
+        "notebook_promote",
+        "prompt",
+        "resources",
+        "secrets",
+        "ssh_hint",
+        "tmux",
+    ] {
+        let deps = &graph[leaf];
+        assert!(
+            deps.is_empty(),
+            "layer-0 commands::runtime leaf `{leaf}` must have zero sibling dependencies, found {deps:?}"
+        );
+    }
+
+    let submission_deps = &graph["submission"];
+    assert!(
+        submission_deps.iter().all(|dep| dep == "common"),
+        "`commands::runtime::submission` may depend only on `common`, found {submission_deps:?}"
+    );
+
+    assert_no_edges(&graph, "remote", &["lifecycle", "inspect"]);
+}
+
+#[test]
+fn insight_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("insight");
+    assert!(
+        facade_super_refs.is_empty(),
+        "insight submodules must import directly from sibling submodules rather than through the mod.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "insight submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    for leaf in ["files", "patterns", "service_graph"] {
+        let deps = &graph[leaf];
+        assert!(
+            deps.is_empty(),
+            "layer-0 insight leaf `{leaf}` must have zero sibling dependencies, found {deps:?}"
+        );
+    }
+
+    let run_telemetry_deps = &graph["run_telemetry"];
+    assert!(
+        run_telemetry_deps.iter().all(|dep| dep == "patterns"),
+        "`insight::run_telemetry` may depend only on `patterns`, found {run_telemetry_deps:?}"
+    );
+}
+
+#[test]
+fn cli_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph { graph, .. } = build_submodule_graph("cli");
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "cli submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    let help_deps = &graph["help"];
+    assert!(
+        help_deps.is_empty(),
+        "layer-0 cli leaf `help` must have zero sibling dependencies, found {help_deps:?}"
+    );
+
+    let commands_deps = &graph["commands"];
+    assert!(
+        commands_deps.iter().all(|dep| dep == "help"),
+        "`cli::commands` may depend only on `help`, found {commands_deps:?}"
+    );
+}
+
+#[test]
 fn scanner_excludes_suffix_test_files_and_cfg_test_items() {
     let report_dir = repo_src_dir().join("report");
     let report_submodules = discover_submodules(&report_dir);
@@ -1708,6 +1909,24 @@ fn after_inline() {
     let _ = super::direct_facade_item();
 }
 
+#[cfg(all(test, unix))]
+fn unix_test_only_helper() {
+    let _ = super::unix_test_only_leak();
+}
+
+#[cfg(all(unix, test))]
+use super::compound_test_use_leak;
+
+#[cfg(all(not(test), unix))]
+fn prod_unix_helper() {
+    let _ = super::prod_unix_item();
+}
+
+mod inner_cfg_test_block {
+    #![cfg(test)]
+    use super::super::inner_test_block_leak;
+}
+
 #[cfg(test)]
 mod restoration_tests {
     use super::restore_terminal;
@@ -1722,7 +1941,18 @@ mod restoration_tests {
             "sibling".to_string(),
             "inline_parent_ref".to_string(),
             "direct_facade_item".to_string(),
+            "prod_unix_item".to_string(),
         ],
         "sanitized:\n{sanitized}"
+    );
+
+    let whole_file_test = r#"
+#![cfg(all(unix, test))]
+use crate::output::should_be_stripped;
+"#;
+    let sanitized_file = sanitize_rust_tokens(whole_file_test);
+    assert!(
+        sanitized_file.trim().is_empty(),
+        "top-level `#![cfg(all(unix, test))]` must strip the file, got: {sanitized_file:?}"
     );
 }

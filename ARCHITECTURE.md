@@ -4,14 +4,14 @@ Concise architectural contract for `hpc-compose` (for the full contributor modul
 
 ## System Shape & Allowed Dependency Directions
 
-[`tests/architecture_contracts.rs`](tests/architecture_contracts.rs) mechanically enforces a strict acyclic DAG and layer table (`LAYERS` + `ALLOWED_EXCEPTIONS`) across all 50 top-level modules and inside 13 subsystems (`spec`, `planner`, `cluster`, `preflight`, `render`, `prepare`, `cache`, `job`, `job/bundle`, `signing`, `commands/doctor`, `commands/runtime/remote`, `watch_ui`), plus sibling-direct submodule imports (no back-edges through parent facades).
+[`tests/architecture_contracts.rs`](tests/architecture_contracts.rs) mechanically enforces a strict acyclic DAG and layer table (`LAYERS`, zero `ALLOWED_EXCEPTIONS`) across all 50 top-level modules and inside 16 subsystems (`spec`, `planner`, `cluster`, `preflight`, `render`, `prepare`, `cache`, `job`, `job/bundle`, `signing`, `insight`, `cli`, `commands/doctor`, `commands/runtime`, `commands/runtime/remote`, `watch_ui`), plus sibling-direct submodule imports (no back-edges through parent facades).
 
 ```text
 Layer 0  (pure leaves, zero crate deps): domain, findings
 Layer 0b (shared primitives & helpers):  design_tokens, dotenv, exit, interrupt, memory,
-                                         path_util, platform, process_probe, redaction*,
+                                         path_util, platform, process_probe, redaction,
                                          secure_io, shell_quote, spec_error, suggest,
-                                         term, terminal_state, time_util, tracked_paths, trust
+                                         terminal_state, time_util, tracked_paths, trust
 Layer 1  (authoring core & carriers):    spec -> planner; readiness_analysis,
                                          submission_environment, diagnostics
 Layer 2  (runtime, cluster & checks):    context, cluster, runtime_plan, mpi_util,
@@ -20,13 +20,10 @@ Layer 2  (runtime, cluster & checks):    context, cluster, runtime_plan, mpi_uti
                                          readiness_util, runtime_control
 Layer 3  (run derivations & reads):      insight (bounded reads over job records; NEVER
                                          imports watch_ui/report/commands/output)
-Layer 4  (presentation, UI & CLI):       output, progress, report, watch_ui, schema,
+Layer 4  (presentation, UI & CLI):       term, output, progress, report, watch_ui, schema,
                                          manpages, cli, commands (6 isolated families)
                                          -> src/main.rs
 External processes (CLI JSON only):      companions/hpc-compose-bar, companions/hpc-compose-mcp
-
-* `redaction` carries three tracked upward exceptions (`context`, `planner`, `runtime_plan`)
-  in `tests/architecture_contracts.rs` (`ALLOWED_EXCEPTIONS`).
 ```
 
 ## Axes of Change (Intended Extension Points)
@@ -37,7 +34,7 @@ Add new variants along these seams without rewriting core orchestration:
 - **Render targets:** [`RenderTarget`](src/render/options.rs) (`Sbatch`, `ActiveAllocation`) over structured `RenderedScript` sections, plus [`src/render/local.rs`](src/render/local.rs) embedding `RenderedScript::to_embedded_body()`.
 - **Telemetry collectors & run insights:** [`MetricsCollector`](src/spec/observability.rs) (`Gpu`, `Slurm`, `Cpu`) -> `job::{telemetry,sampler_protocol,measurement,trends}` -> single-source derivations in [`src/insight/run_telemetry.rs`](src/insight/run_telemetry.rs) shared by `watch_ui` (including offline `replay` and `cast` export), `report`, and `jobs list`.
 - **Reporting & versioned CLI output:** [`output::contract`](src/output/contract.rs) flatten envelopes (`schema_version = 1`, schemas pinned in `schema/outputs/`) and [`src/report/`](src/report/mod.rs) (`html`, `svg`, `comparison`, `receipt`, `badge`).
-- **I/O & probe injection seams:** `PrepareReporter`, `FsProbeReporter`, `QueueWaitReporter`, `WatchEventSource`, and `runtime_plan::build_runtime_plan_with_fingerprinter`.
+- **I/O & probe injection seams:** `PrepareReporter`, `FsProbeReporter`, `QueueWaitReporter`, `LogStreamSink`, `WatchStreamSink`, `WatchEventSource`, and `runtime_plan::build_runtime_plan_with_fingerprinter`.
 - **Companion tools:** Separate binaries under [`companions/`](companions/README.md) that talk to `hpc-compose` exclusively via CLI `--format json` contracts, never by importing library internals.
 
 ## Non-Extension Points (Keep Concrete)
