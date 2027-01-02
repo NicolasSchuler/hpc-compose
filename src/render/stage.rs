@@ -8,6 +8,11 @@ use crate::cache::dataset::{
 use crate::runtime_plan::RuntimePlan;
 use crate::spec::{ScratchScope, StageInConfig, StageMode, StageOutWhen};
 
+const STAGE_COMMON_HELPERS: &str = include_str!("shell/stage_common.bash");
+const STAGE_IN_CURRENT_HELPER: &str = include_str!("shell/stage_in_current.bash");
+const STAGE_OUT_CURRENT_HELPER: &str = include_str!("shell/stage_out_current.bash");
+const STAGE_RUNTIME_TEMPLATE: &str = include_str!("shell/stage_runtime.bash");
+
 fn job_path_array(paths: impl Iterator<Item = impl AsRef<str>>) -> String {
     format!(
         "({})",
@@ -36,84 +41,6 @@ fn staged_path<'a>(plan: &RuntimePlan, path: &'a str) -> Cow<'a, str> {
         result.push('/');
     }
     Cow::Owned(result)
-}
-
-fn render_scratch_host_path_for_function(out: &mut String) {
-    // Assign directly to the caller's variable. Command substitution strips
-    // trailing newlines, which are valid in paths.
-    out.push_str(
-        r#"scratch_host_path_for() {
-  local path=$1
-  if [[ -n "${SCRATCH_CONTAINER_PATH:-}" && -n "${SCRATCH_HOST_PATH:-}" ]]; then
-    if [[ "$path" == "$SCRATCH_CONTAINER_PATH" ]]; then
-      path=$SCRATCH_HOST_PATH
-    elif [[ "$path" == "${SCRATCH_CONTAINER_PATH%/}"/* ]]; then
-      path="$SCRATCH_HOST_PATH/${path#"${SCRATCH_CONTAINER_PATH%/}"/}"
-    fi
-  fi
-  printf -v "$2" '%s' "$path"
-}
-
-"#,
-    );
-}
-
-fn render_stage_copy_path_function(out: &mut String) {
-    out.push_str(
-        r#"stage_copy_path() {
-  local from=$1 to=$2 mode=$3
-  local parent=${to%/*}
-  if [[ "$parent" != "$to" ]]; then
-    mkdir -p -- "${parent:-/}" || return $?
-  fi
-  if [[ "$mode" == "rsync" ]] && command -v rsync >/dev/null 2>&1; then
-    rsync -a -- "$from" "$to"
-  else
-    cp -R -- "$from" "$to"
-  fi
-}
-
-"#,
-    );
-}
-
-fn render_stage_in_paths_on_current_node_function(out: &mut String) {
-    out.push_str("stage_in_paths_on_current_node() {\n");
-    out.push_str("  local i\n");
-    out.push_str("  for i in \"${!STAGE_IN_FROM[@]}\"; do\n");
-    out.push_str("    local from=${STAGE_IN_FROM[i]}\n");
-    out.push_str("    local to\n");
-    out.push_str("    scratch_host_path_for \"${STAGE_IN_TO[i]}\" to\n");
-    out.push_str("    echo \"Staging in $from -> $to\"\n");
-    out.push_str("    stage_copy_path \"$from\" \"$to\" \"${STAGE_IN_MODES[i]}\"\n");
-    out.push_str("  done\n");
-    out.push_str("}\n\n");
-}
-
-fn render_stage_out_paths_on_current_node_function(out: &mut String) {
-    // The supervisor calls stage_out_paths in an || list, which disables
-    // errexit throughout its callees. Track failures across all eligible paths.
-    out.push_str(
-        r#"stage_out_paths_on_current_node() {
-  local exit_code=${1:-0}
-  local first_failure=0 status i when from to
-  for i in "${!STAGE_OUT_FROM[@]}"; do
-    when=${STAGE_OUT_WHEN[i]}
-    if [[ "$when" == on_success ]] && (( exit_code != 0 )); then continue; fi
-    if [[ "$when" == on_failure ]] && (( exit_code == 0 )); then continue; fi
-    scratch_host_path_for "${STAGE_OUT_FROM[i]}" from
-    to=${STAGE_OUT_TO[i]}
-    echo "Staging out $from -> $to"
-    stage_copy_path "$from" "$to" "${STAGE_OUT_MODES[i]}" || {
-      status=$?
-      if (( first_failure == 0 )); then first_failure=$status; fi
-    }
-  done
-  return "$first_failure"
-}
-
-"#,
-    );
 }
 
 pub(super) fn render_stage_helpers(out: &mut String, plan: &RuntimePlan) {
@@ -176,108 +103,21 @@ pub(super) fn render_stage_helpers(out: &mut String, plan: &RuntimePlan) {
         bash_array_literal(&stage_out_when)
     ));
 
-    render_scratch_host_path_for_function(out);
-    render_stage_copy_path_function(out);
-
-    out.push_str("scratch_requires_node_fanout() {\n");
-    out.push_str("  [[ \"${SCRATCH_SCOPE:-}\" == \"node_local\" ]] || return 1\n");
-    out.push_str("  [[ \"${BACKEND:-slurm}\" == \"slurm\" ]] || return 1\n");
-    out.push_str("  (( ${HPC_COMPOSE_NODE_COUNT:-1} > 1 ))\n");
-    out.push_str("}\n\n");
-
-    out.push_str("run_scratch_command_on_each_node() {\n");
-    out.push_str("  local command=$1\n");
-    out.push_str("  srun --nodes=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks-per-node=1 bash -lc \"$command\" bash \"$owned_scratch_path\"\n");
-    out.push_str("}\n\n");
-
-    out.push_str("init_scratch() {\n");
-    out.push_str("  [[ -n \"${owned_scratch_path:-}\" ]] || return 0\n");
-    out.push_str("  if scratch_requires_node_fanout; then\n");
-    out.push_str("    run_scratch_command_on_each_node 'mkdir -p -- \"$1\"'\n");
-    out.push_str("  else\n");
-    out.push_str("    mkdir -p -- \"$owned_scratch_path\"\n");
-    out.push_str("  fi\n");
-    out.push_str("}\n\n");
-
-    render_stage_in_paths_on_current_node_function(out);
-
-    // Send Bash's quoted representation of the already expanded arrays.
-    // Node scripts need neither the submission environment nor a second pass
-    // over user-supplied path text inside their here-documents.
-    out.push_str("write_stage_in_node_script() {\n");
-    out.push_str("  local script_name=${1:-stage-in-node.sh}\n");
-    out.push_str("  local script_path=\"$JOB_TMP/$script_name\"\n");
-    out.push_str("  printf '#!/bin/bash\\nset -euo pipefail\\n' > \"$script_path\" || return $?\n");
-    out.push_str(
-        "  declare -p STAGE_IN_FROM STAGE_IN_TO STAGE_IN_MODES >> \"$script_path\" || return $?\n",
-    );
-    out.push_str("  cat >> \"$script_path\" <<'HPC_COMPOSE_STAGE_IN_NODE' || return $?\n");
-    out.push_str("SCRATCH_CONTAINER_PATH=$1\n");
-    out.push_str("SCRATCH_HOST_PATH=$2\n");
-    render_scratch_host_path_for_function(out);
-    render_stage_copy_path_function(out);
-    render_stage_in_paths_on_current_node_function(out);
-    out.push_str("stage_in_paths_on_current_node\n");
-    out.push_str("HPC_COMPOSE_STAGE_IN_NODE\n");
-    out.push_str("  printf '%s' \"$script_path\"\n");
-    out.push_str("}\n\n");
-
-    out.push_str("stage_in_paths() {\n");
-    out.push_str("  (( ${#STAGE_IN_FROM[@]} > 0 )) || return 0\n");
-    out.push_str("  local script_name=${1:-stage-in-node.sh}\n");
-    out.push_str("  if scratch_requires_node_fanout; then\n");
-    out.push_str("    local stage_in_node_script\n");
-    out.push_str(
-        "    stage_in_node_script=$(write_stage_in_node_script \"$script_name\") || return $?\n",
-    );
-    out.push_str("    srun --nodes=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks-per-node=1 bash \"$stage_in_node_script\" \"$SCRATCH_CONTAINER_PATH\" \"$SCRATCH_HOST_PATH\"\n");
-    out.push_str("  else\n");
-    out.push_str("    stage_in_paths_on_current_node\n");
-    out.push_str("  fi\n");
-    out.push_str("}\n\n");
-
-    render_stage_out_paths_on_current_node_function(out);
-
-    out.push_str("write_stage_out_node_script() {\n");
-    out.push_str("  local script_path=\"$JOB_TMP/stage-out-node.sh\"\n");
-    out.push_str("  printf '#!/bin/bash\\nset -euo pipefail\\n' > \"$script_path\" || return $?\n");
-    out.push_str("  declare -p STAGE_OUT_FROM STAGE_OUT_TO STAGE_OUT_MODES STAGE_OUT_WHEN >> \"$script_path\" || return $?\n");
-    out.push_str("  cat >> \"$script_path\" <<'HPC_COMPOSE_STAGE_OUT_NODE' || return $?\n");
-    out.push_str("exit_code=${1:-0}\n");
-    out.push_str("SCRATCH_CONTAINER_PATH=$2\n");
-    out.push_str("SCRATCH_HOST_PATH=$3\n");
-    render_scratch_host_path_for_function(out);
-    render_stage_copy_path_function(out);
-    render_stage_out_paths_on_current_node_function(out);
-    out.push_str("stage_out_paths_on_current_node \"$exit_code\"\n");
-    out.push_str("HPC_COMPOSE_STAGE_OUT_NODE\n");
-    out.push_str("  printf '%s' \"$script_path\"\n");
-    out.push_str("}\n\n");
-
-    out.push_str("stage_out_paths() {\n");
-    out.push_str("  (( ${#STAGE_OUT_FROM[@]} > 0 )) || return 0\n");
-    out.push_str("  local exit_code=${1:-0}\n");
-    out.push_str("  if scratch_requires_node_fanout; then\n");
-    out.push_str("    local stage_out_node_script\n");
-    out.push_str("    stage_out_node_script=$(write_stage_out_node_script) || return $?\n");
-    out.push_str("    srun --nodes=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks=\"$HPC_COMPOSE_NODE_COUNT\" --ntasks-per-node=1 bash \"$stage_out_node_script\" \"$exit_code\" \"$SCRATCH_CONTAINER_PATH\" \"$SCRATCH_HOST_PATH\"\n");
-    out.push_str("  else\n");
-    out.push_str("    stage_out_paths_on_current_node \"$exit_code\"\n");
-    out.push_str("  fi\n");
-    out.push_str("}\n\n");
-
-    out.push_str("cleanup_scratch() {\n");
-    out.push_str("  local exit_code=${1:-0}\n");
-    out.push_str("  case \"$SCRATCH_CLEANUP_POLICY\" in\n");
-    out.push_str("    never) return 0 ;;\n");
-    out.push_str("    on_success) (( exit_code == 0 )) || return 0 ;;\n");
-    out.push_str("  esac\n");
-    out.push_str("  if scratch_requires_node_fanout; then\n");
-    out.push_str("    run_scratch_command_on_each_node 'rm -rf -- \"$1\"'\n");
-    out.push_str("  else\n");
-    out.push_str("    rm -rf -- \"$owned_scratch_path\"\n");
-    out.push_str("  fi\n");
-    out.push_str("}\n\n");
+    let runtime = STAGE_RUNTIME_TEMPLATE
+        .replace(
+            "# @stage_common_helpers@",
+            STAGE_COMMON_HELPERS.trim_end_matches('\n'),
+        )
+        .replace(
+            "# @stage_in_current_helper@",
+            STAGE_IN_CURRENT_HELPER.trim_end_matches('\n'),
+        )
+        .replace(
+            "# @stage_out_current_helper@",
+            STAGE_OUT_CURRENT_HELPER.trim_end_matches('\n'),
+        );
+    out.push_str(&runtime);
+    out.push('\n');
 }
 
 /// Emits the cluster-side HuggingFace download steps for every `hf://`

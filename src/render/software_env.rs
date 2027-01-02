@@ -1,35 +1,11 @@
 use super::text::shell_quote;
 use crate::spec::SoftwareEnvConfig;
 
+const SOFTWARE_ENV_HELPERS: &str = include_str!("shell/software_env.bash");
+
 pub(super) fn render_software_env_helpers(out: &mut String) {
-    out.push_str("hpc_compose_module() {\n");
-    out.push_str("  if command -v module >/dev/null 2>&1; then\n");
-    out.push_str("    module \"$@\"\n");
-    out.push_str("    return $?\n");
-    out.push_str("  fi\n");
-    out.push_str("  local init_script\n");
-    out.push_str("  for init_script in \\\n");
-    out.push_str("    \"${MODULESHOME:+${MODULESHOME}/init/bash}\" \\\n");
-    out.push_str("    /etc/profile.d/modules.sh \\\n");
-    out.push_str("    /etc/profile.d/lmod.sh \\\n");
-    out.push_str("    /etc/profile.d/z00_lmod.sh \\\n");
-    out.push_str("    /usr/share/lmod/lmod/init/bash \\\n");
-    out.push_str("    /usr/share/modules/init/bash \\\n");
-    out.push_str("    /usr/share/Modules/init/bash; do\n");
-    out.push_str("    if [[ -n \"$init_script\" && -f \"$init_script\" ]]; then\n");
-    out.push_str("      # shellcheck disable=SC1090\n");
-    out.push_str("      source \"$init_script\"\n");
-    out.push_str("      if command -v module >/dev/null 2>&1; then\n");
-    out.push_str("        module \"$@\"\n");
-    out.push_str("        return $?\n");
-    out.push_str("      fi\n");
-    out.push_str("    fi\n");
-    out.push_str("  done\n");
-    out.push_str(
-        "  echo \"environment modules are requested but the module command is unavailable\" >&2\n",
-    );
-    out.push_str("  return 127\n");
-    out.push_str("}\n\n");
+    out.push_str(SOFTWARE_ENV_HELPERS);
+    out.push('\n');
 }
 
 pub(super) fn render_apply_software_env(out: &mut String, env: &SoftwareEnvConfig, indent: &str) {

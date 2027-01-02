@@ -1,3 +1,5 @@
+# shellcheck disable=SC2154
+# Positional local bindings are injected at render time via @registration_arguments@.
 register_service() {
   # @registration_arguments@
   local index=${SERVICE_INDEX_BY_NAME["$name"]:-}

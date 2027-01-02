@@ -1,9 +1,8 @@
 //! Layer-0 render leaf emitting the in-job telemetry sampler helpers.
 //!
-//! Static Bash and Python helpers live in `src/render/shell/` so they are
-//! checked directly by `shellcheck` and `python3 -m py_compile` (`ARCH-11`),
-//! while metrics file names come from [`crate::tracked_paths::MetricsFile`]
-//! (`ARCH-16`).
+//! Static Bash and Python helpers live in `src/render/shell/` so they can be
+//! checked directly with `shellcheck` and `python3 -m py_compile`, while
+//! metrics file names come from [`crate::tracked_paths::MetricsFile`].
 
 use crate::job::measurements::CURRENT_SAMPLER_PROTOCOL;
 use crate::tracked_paths::MetricsFile;

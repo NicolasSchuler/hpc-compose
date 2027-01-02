@@ -11,6 +11,8 @@ use crate::spec::{
 use crate::tracked_paths::{self, MetricsFile};
 
 const JSON_HELPERS: &str = include_str!("shell/json.bash");
+const JSON_LINES_HELPER: &str = include_str!("shell/json_lines.bash");
+const RUNTIME_CACHE_CLEANUP_HELPER: &str = include_str!("shell/runtime_cache_cleanup.bash");
 const RUNTIME_STATIC_HELPERS: &str = include_str!("shell/runtime_helpers.bash");
 const POLL_SLEEP_HELPER: &str = include_str!("shell/poll_sleep.bash");
 const RESUME_METADATA_HELPER: &str = include_str!("shell/resume_metadata.bash");
@@ -274,14 +276,7 @@ pub(super) fn render_runtime_variables(
     // Always defined (the enroot exports above are unconditional); the cleanup
     // trap calls it on every exit path. Default policy `never` makes it a no-op,
     // deferring to host-side `clean`/`down` reaping.
-    out.push_str("cleanup_runtime_cache() {\n");
-    out.push_str("  local exit_code=${1:-0}\n");
-    out.push_str("  case \"$RUNTIME_CACHE_CLEANUP_POLICY\" in\n");
-    out.push_str("    never) return 0 ;;\n");
-    out.push_str("    on_success) (( exit_code == 0 )) || return 0 ;;\n");
-    out.push_str("  esac\n");
-    out.push_str("  rm -rf -- \"${owned_enroot_dirs[@]}\"\n");
-    out.push_str("}\n");
+    out.push_str(RUNTIME_CACHE_CLEANUP_HELPER);
     out.push_str(
         "mkdir -p \"$LOG_DIR\" \"$ALLOCATION_DIR\" \"$SERVICE_NODELIST_DIR\" \"$SERVICE_EXIT_MARKER_DIR\" \"$CONTROL_DIR\" \"$PHASES_DIR\"",
     );
@@ -506,22 +501,8 @@ pub(super) fn render_json_and_link_helpers(out: &mut String, features: &ScriptFe
     out.push('\n');
 
     if features.assertions_enabled {
-        out.push_str("json_lines_array() {\n");
-        out.push_str("  local raw=${1-}\n");
-        out.push_str("  local first=1\n");
-        out.push_str("  local line esc=\"\"\n");
-        out.push_str("  printf '['\n");
-        out.push_str("  while IFS= read -r line; do\n");
-        out.push_str("    [[ -z \"$line\" ]] && continue\n");
-        out.push_str("    if (( first == 0 )); then\n");
-        out.push_str("      printf ','\n");
-        out.push_str("    fi\n");
-        out.push_str("    json_escape_into esc \"$line\"\n");
-        out.push_str("    printf '\"%s\"' \"$esc\"\n");
-        out.push_str("    first=0\n");
-        out.push_str("  done <<< \"$raw\"\n");
-        out.push_str("  printf ']'\n");
-        out.push_str("}\n\n");
+        out.push_str(JSON_LINES_HELPER);
+        out.push('\n');
     }
 
     out.push_str(RUNTIME_STATIC_HELPERS);

@@ -1,63 +1,11 @@
 use super::text::shell_quote;
 use crate::spec::ServiceHookEvent;
 
-pub(super) fn render_hook_helpers(out: &mut String) {
-    out.push_str("run_host_hook() {\n");
-    out.push_str("  local script_path=$1\n");
-    out.push_str("  local service_name=$2\n");
-    out.push_str("  local phase=$3\n");
-    out.push_str("  local logfile=$4\n");
-    out.push_str("  local service_exit_code=${5:-}\n");
-    out.push_str("  (\n");
-    out.push_str("    export HPC_COMPOSE_SERVICE_NAME=\"$service_name\"\n");
-    out.push_str("    export HPC_COMPOSE_HOOK_PHASE=\"$phase\"\n");
-    out.push_str("    export HPC_COMPOSE_SERVICE_LOG=\"$logfile\"\n");
-    out.push_str("    export HPC_COMPOSE_SERVICE_EXIT_CODE=\"$service_exit_code\"\n");
-    out.push_str("    bash \"$script_path\"\n");
-    out.push_str("  ) >>\"$logfile\" 2>&1\n");
-    out.push_str("}\n\n");
+const HOOK_HELPERS: &str = include_str!("shell/hooks.bash");
 
-    out.push_str("run_service_event_hooks() {\n");
-    out.push_str("  local index=$1\n");
-    out.push_str("  local event=$2\n");
-    out.push_str("  local service_exit_code=$3\n");
-    out.push_str("  local manifest=${SERVICE_EVENT_HOOK_MANIFESTS[index]:-}\n");
-    out.push_str("  [[ -n \"$manifest\" && -f \"$manifest\" ]] || return 0\n");
-    out.push_str("  local service_name=${SERVICE_NAMES[index]:-unknown}\n");
-    out.push_str("  local logfile=${SERVICE_LOG_PATHS[index]:-}\n");
-    out.push_str("  [[ -n \"$logfile\" ]] || return 0\n");
-    out.push_str("  local restart_count=${SERVICE_RESTART_COUNT[index]:-0}\n");
-    out.push_str("  local max_restarts=${SERVICE_MAX_RESTARTS[index]:-0}\n");
-    out.push_str("  local window_seconds=${SERVICE_WINDOW_SECONDS[index]:-0}\n");
-    out.push_str("  local max_restarts_in_window=${SERVICE_MAX_RESTARTS_IN_WINDOW[index]:-0}\n");
-    out.push_str(
-        "  local restart_failures_in_window=${SERVICE_RESTART_FAILURES_IN_WINDOW[index]:-0}\n",
-    );
-    out.push_str("  local hook_event script_path\n");
-    out.push_str("  while IFS=$'\\t' read -r hook_event script_path; do\n");
-    out.push_str("    [[ \"$hook_event\" == \"$event\" && -n \"$script_path\" ]] || continue\n");
-    out.push_str("    local hook_status=0\n");
-    out.push_str("    (\n");
-    out.push_str("      export HPC_COMPOSE_SERVICE_NAME=\"$service_name\"\n");
-    out.push_str("      export HPC_COMPOSE_HOOK_PHASE=\"$event\"\n");
-    out.push_str("      export HPC_COMPOSE_SERVICE_LOG=\"$logfile\"\n");
-    out.push_str("      export HPC_COMPOSE_SERVICE_EXIT_CODE=\"$service_exit_code\"\n");
-    out.push_str("      export HPC_COMPOSE_ATTEMPT=\"$ATTEMPT\"\n");
-    out.push_str("      export HPC_COMPOSE_RESTART_COUNT=\"$restart_count\"\n");
-    out.push_str("      export HPC_COMPOSE_MAX_RESTARTS=\"$max_restarts\"\n");
-    out.push_str("      export HPC_COMPOSE_WINDOW_SECONDS=\"$window_seconds\"\n");
-    out.push_str("      export HPC_COMPOSE_MAX_RESTARTS_IN_WINDOW=\"$max_restarts_in_window\"\n");
-    out.push_str(
-        "      export HPC_COMPOSE_RESTART_FAILURES_IN_WINDOW=\"$restart_failures_in_window\"\n",
-    );
-    out.push_str("      bash \"$script_path\"\n");
-    out.push_str("    ) >>\"$logfile\" 2>&1 || hook_status=$?\n");
-    out.push_str("    if (( hook_status != 0 )); then\n");
-    out.push_str("      echo \"Event hook '$event' for service '$service_name' exited with status $hook_status\" >>\"$logfile\" 2>&1\n");
-    out.push_str("    fi\n");
-    out.push_str("  done < \"$manifest\"\n");
-    out.push_str("  return 0\n");
-    out.push_str("}\n\n");
+pub(super) fn render_hook_helpers(out: &mut String) {
+    out.push_str(HOOK_HELPERS);
+    out.push('\n');
 }
 
 pub(super) fn hook_file_name(service_id: &str, suffix: &str) -> String {

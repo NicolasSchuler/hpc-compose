@@ -130,52 +130,27 @@ fn gpus_evenly_per_node(gpus: Option<u32>, nodes: u32) -> Option<u32> {
     (nodes > 0 && gpus > 0 && gpus % nodes == 0).then_some(gpus / nodes)
 }
 
+const DISTRIBUTED_PORT_HELPER_TEMPLATE: &str = include_str!("shell/distributed_port.bash");
+const MPI_HOSTFILE_HELPER: &str = include_str!("shell/mpi_hostfile.bash");
+
 pub(super) fn render_distributed_port_helper(out: &mut String) {
     let defaults = DistributedProfile::default();
-    out.push_str("hpc_compose_dist_port() {\n");
-    out.push_str("  local fixed=${1:-}\n");
-    out.push_str(&format!(
-        "  local base=${{2:-{}}}\n",
-        defaults.effective_rdzv_port_base()
-    ));
-    out.push_str(&format!(
-        "  local span=${{3:-{}}}\n",
-        defaults.effective_rdzv_port_span()
-    ));
-    out.push_str("  local offset=${4:-0}\n");
-    out.push_str("  if [[ -n \"$fixed\" ]]; then\n");
-    out.push_str("    printf '%s' \"$fixed\"\n");
-    out.push_str("    return 0\n");
-    out.push_str("  fi\n");
-    out.push_str("  local job_digits=${SLURM_JOB_ID//[^0-9]/}\n");
-    out.push_str("  if [[ -z \"$job_digits\" ]]; then\n");
-    out.push_str("    job_digits=0\n");
-    out.push_str("  fi\n");
-    out.push_str("  printf '%s' $(( base + ((job_digits + offset) % span) ))\n");
-    out.push_str("}\n\n");
+    let helper = DISTRIBUTED_PORT_HELPER_TEMPLATE
+        .replace(
+            "@DEFAULT_RDZV_PORT_BASE@",
+            &defaults.effective_rdzv_port_base().to_string(),
+        )
+        .replace(
+            "@DEFAULT_RDZV_PORT_SPAN@",
+            &defaults.effective_rdzv_port_span().to_string(),
+        );
+    out.push_str(&helper);
+    out.push('\n');
 }
 
 pub(super) fn render_mpi_hostfile_helper(out: &mut String) {
-    out.push_str("write_mpi_hostfile() {\n");
-    out.push_str("  local hostfile=$1\n");
-    out.push_str("  local nodelist=$2\n");
-    out.push_str("  local slots=${3:-}\n");
-    out.push_str("  local -a nodes=()\n");
-    out.push_str("  local node\n");
-    out.push_str("  mkdir -p \"$(dirname \"$hostfile\")\" || return $?\n");
-    out.push_str("  : > \"$hostfile\" || return $?\n");
-    out.push_str("  read -r -a nodes <<< \"$nodelist\"\n");
-    out.push_str("  for node in \"${nodes[@]+\"${nodes[@]}\"}\"; do\n");
-    out.push_str("    [[ -z \"$node\" ]] && continue\n");
-    out.push_str("    if [[ -n \"$slots\" ]]; then\n");
-    out.push_str(
-        "      printf '%s slots=%s\\n' \"$node\" \"$slots\" >> \"$hostfile\" || return $?\n",
-    );
-    out.push_str("    else\n");
-    out.push_str("      printf '%s\\n' \"$node\" >> \"$hostfile\" || return $?\n");
-    out.push_str("    fi\n");
-    out.push_str("  done\n");
-    out.push_str("}\n\n");
+    out.push_str(MPI_HOSTFILE_HELPER);
+    out.push('\n');
 }
 
 const DIST_NODE_RANK_SHELL_HELPERS: &str = r#"hpc_compose_current_node() {

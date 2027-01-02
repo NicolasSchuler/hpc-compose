@@ -115,77 +115,265 @@ pub fn render_local_script_with_options(
     Ok(out)
 }
 
+const LOCAL_SRUN_SHIM: &str = include_str!("shell/local_srun_shim.bash");
+
 fn render_local_srun_shim() -> &'static str {
-    r#"#!/bin/bash
-set -euo pipefail
-if [[ "${1:-}" == "--help" ]]; then
-  echo "usage: srun [--container-image=IMAGE] COMMAND..."
-  exit 0
-fi
-enroot_bin="${HPC_COMPOSE_LOCAL_ENROOT_BIN:?missing HPC_COMPOSE_LOCAL_ENROOT_BIN}"
-container_image=""
-container_mounts=""
-container_env_names=""
-use_entrypoint=0
-while (($#)); do
-  case "$1" in
-    --container-image=*)
-      container_image="${1#--container-image=}"
-      shift
-      ;;
-    --container-mounts=*)
-      container_mounts="${1#--container-mounts=}"
-      shift
-      ;;
-    --container-env=*)
-      container_env_names="${1#--container-env=}"
-      shift
-      ;;
-    --container-entrypoint)
-      use_entrypoint=1
-      shift
-      ;;
-    --nodes=*|--ntasks=*|--ntasks-per-node=*|--cpus-per-task=*|--gpus=*|--gres=*|--gpus-per-node=*|--gpus-per-task=*|--cpus-per-gpu=*|--mem-per-gpu=*|--gpu-bind=*|--cpu-bind=*|--mem-bind=*|--distribution=*|--hint=*|--exact|--overlap|--job-name=*|--nodelist=*|--output=*|--error=*|--chdir=*|--task-prolog=*)
-      shift
-      ;;
-    --)
-      shift
-      break
-      ;;
-    *)
-      break
-      ;;
-  esac
-done
-if [[ -z "$container_image" ]]; then
-  if (($# == 0)); then
-    echo "local srun shim requires --container-image or a command" >&2
-    exit 1
-  fi
-  exec "$@"
-fi
-declare -a enroot_args=()
-declare -a mount_items=()
-declare -a env_items=()
-if [[ -n "$container_mounts" ]]; then
-  IFS=',' read -r -a mount_items <<< "$container_mounts"
-  for mount in "${mount_items[@]}"; do
-    [[ -z "$mount" ]] && continue
-    enroot_args+=(--mount "$mount")
-  done
-fi
-if [[ -n "$container_env_names" ]]; then
-  IFS=',' read -r -a env_items <<< "$container_env_names"
-  for env_name in "${env_items[@]}"; do
-    [[ -z "$env_name" ]] && continue
-    if [[ "${!env_name+x}" == "x" ]]; then
-      enroot_args+=(--env "$env_name=${!env_name}")
-    fi
-  done
-fi
-if (( use_entrypoint )) && (($# == 0)); then
-  exec "$enroot_bin" start "${enroot_args[@]}" "$container_image"
-fi
-exec "$enroot_bin" start "${enroot_args[@]}" "$container_image" "$@"
-"#
+    LOCAL_SRUN_SHIM
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    use super::super::command::build_srun_command_for_backend;
+    use super::*;
+    use crate::planner::{ExecutionSpec, ImageSource, ServicePlacement, ServicePlacementMode};
+    use crate::runtime_plan::RuntimeService;
+    use crate::spec::{
+        MpiConfig, MpiType, RuntimeBackend, RuntimeConfig, RuntimeGpuPolicy,
+        RuntimeIsolationConfig, ServiceFailurePolicy, ServiceSlurmConfig, SlurmConfig,
+    };
+
+    fn extract_emitted_srun_flags(plan: &RuntimePlan) -> BTreeSet<String> {
+        let mut flags = BTreeSet::new();
+        for service in &plan.ordered_services {
+            for arg in build_srun_command_for_backend(service, plan.runtime.backend)
+                .into_iter()
+                .skip(1)
+            {
+                if arg.starts_with("--") {
+                    flags.insert(arg);
+                }
+            }
+        }
+        let rendered = render_structured_script(plan, &RenderOptions::default())
+            .expect("render maximal runtime plan");
+        let script = rendered.to_embedded_body();
+        for line in script.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("srun_cmd+=(")
+                && let Some(inner) = rest.strip_suffix(')')
+            {
+                let unquoted = inner.trim_matches('"').trim_matches('\'');
+                if unquoted.starts_with("--") {
+                    flags.insert(unquoted.to_string());
+                }
+            }
+        }
+        flags
+    }
+
+    fn concretize_flag_for_shim(flag: &str) -> String {
+        if let Some((prefix, _)) = flag.split_once('=') {
+            match prefix {
+                "--container-image" => "--container-image=/shared/cache/worker.sqsh".into(),
+                "--container-mounts" => "--container-mounts=/tmp/host:/container".into(),
+                "--container-env" => "--container-env=SAMPLE_VAR".into(),
+                "--nodelist" => "--nodelist=node01,node02".into(),
+                "--exclude" => "--exclude=node03".into(),
+                "--task-prolog" => "--task-prolog=/tmp/dist-prolog.sh".into(),
+                _ => flag.to_string(),
+            }
+        } else {
+            flag.to_string()
+        }
+    }
+
+    #[test]
+    fn local_srun_shim_consumes_every_flag_emitted_by_command_and_service() {
+        let primary = RuntimeService {
+            read_only: true,
+            name: "trainer".into(),
+            runtime_image: PathBuf::from("/shared/cache/trainer.sqsh"),
+            execution: ExecutionSpec::ImageDefault,
+            environment: vec![("SAMPLE_VAR".into(), "1".into())],
+            volumes: vec!["/shared/data:/data".into()],
+            working_dir: None,
+            wrap: None,
+            depends_on: Vec::new(),
+            readiness: None,
+            assertions: None,
+            failure_policy: ServiceFailurePolicy::default(),
+            placement: ServicePlacement {
+                mode: ServicePlacementMode::Partitioned,
+                nodes: 2,
+                ntasks: Some(4),
+                ntasks_per_node: Some(2),
+                node_indices: Some(vec![0, 1]),
+                exclude_indices: vec![2],
+                pin_to_primary_node: false,
+                ..ServicePlacement::default()
+            },
+            slurm: ServiceSlurmConfig {
+                cpus_per_task: Some(4),
+                gres: Some("gpu:a100:2".into()),
+                gpus_per_node: Some(2),
+                gpus_per_task: Some(1),
+                cpus_per_gpu: Some(2),
+                mem_per_gpu: Some("8G".into()),
+                gpu_bind: Some("closest".into()),
+                cpu_bind: Some("cores".into()),
+                mem_bind: Some("local".into()),
+                distribution: Some("block:cyclic".into()),
+                hint: Some("nomultithread".into()),
+                mpi: Some(MpiConfig {
+                    mpi_type: MpiType::new("pmix").expect("pmix"),
+                    implementation: None,
+                    profile: None,
+                    expected_ranks: None,
+                    host_mpi: None,
+                }),
+                ..ServiceSlurmConfig::default()
+            },
+            prepare: None,
+            source: ImageSource::LocalSqsh(PathBuf::from("/shared/cache/trainer.sqsh")),
+        };
+        let secondary = RuntimeService {
+            read_only: false,
+            name: "helper".into(),
+            runtime_image: PathBuf::from("/shared/cache/helper.sqsh"),
+            execution: ExecutionSpec::Exec(vec!["/bin/true".into()]),
+            environment: Vec::new(),
+            volumes: Vec::new(),
+            working_dir: None,
+            wrap: None,
+            depends_on: Vec::new(),
+            readiness: None,
+            assertions: None,
+            failure_policy: ServiceFailurePolicy::default(),
+            placement: ServicePlacement {
+                pin_to_primary_node: true,
+                ..ServicePlacement::default()
+            },
+            slurm: ServiceSlurmConfig {
+                gpus: Some(1),
+                ..ServiceSlurmConfig::default()
+            },
+            prepare: None,
+            source: ImageSource::LocalSqsh(PathBuf::from("/shared/cache/helper.sqsh")),
+        };
+        let plan = RuntimePlan {
+            name: "flag-sync-contract".into(),
+            cache_dir: PathBuf::from("/shared/cache"),
+            runtime: RuntimeConfig {
+                backend: RuntimeBackend::Pyxis,
+                gpu: RuntimeGpuPolicy::Auto,
+                verify: None,
+                isolation: Some(RuntimeIsolationConfig {
+                    mount_home: Some(false),
+                    remap_root: Some(false),
+                }),
+            },
+            slurm: SlurmConfig {
+                nodes: Some(3),
+                ..SlurmConfig::default()
+            },
+            ordered_services: vec![primary, secondary],
+        };
+
+        let emitted_flags = extract_emitted_srun_flags(&plan);
+        for required_prefix in [
+            "--mpi=",
+            "--exclude=",
+            "--container-readonly",
+            "--no-container-mount-home",
+            "--no-container-remap-root",
+            "--container-entrypoint",
+            "--container-image=",
+            "--container-mounts=",
+            "--container-env=",
+            "--nodelist=",
+            "--task-prolog=",
+            "--gpus=",
+            "--gres=",
+            "--gpus-per-node=",
+            "--gpus-per-task=",
+            "--cpus-per-gpu=",
+            "--mem-per-gpu=",
+            "--gpu-bind=",
+            "--cpu-bind=",
+            "--mem-bind=",
+            "--distribution=",
+            "--hint=",
+        ] {
+            assert!(
+                emitted_flags
+                    .iter()
+                    .any(|flag| flag.starts_with(required_prefix)),
+                "contract fixture failed to emit expected srun flag prefix {required_prefix}: {emitted_flags:?}"
+            );
+        }
+
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let shim_path = tmpdir.path().join("srun");
+        crate::platform::write_test_script(&shim_path, render_local_srun_shim());
+
+        let fake_enroot = tmpdir.path().join("enroot");
+        let recorded_argv = tmpdir.path().join("enroot-argv.txt");
+        crate::platform::write_test_script(
+            &fake_enroot,
+            &format!(
+                "#!/bin/bash\nset -euo pipefail\nprintf '%s\\n' \"$@\" > {}\n",
+                shell_quote(&recorded_argv.display().to_string())
+            ),
+        );
+
+        let concrete_flags: Vec<String> = emitted_flags
+            .iter()
+            .map(|flag| concretize_flag_for_shim(flag))
+            .collect();
+
+        let status = Command::new(&shim_path)
+            .env("HPC_COMPOSE_LOCAL_ENROOT_BIN", &fake_enroot)
+            .env("SAMPLE_VAR", "expected-value")
+            .args(&concrete_flags)
+            .args(["/bin/echo", "sentinel-ok"])
+            .status()
+            .expect("run local srun shim with emitted flags");
+        assert!(status.success(), "local srun shim exited with {status}");
+
+        let recorded = fs::read_to_string(&recorded_argv).expect("read recorded enroot argv");
+        let lines: Vec<&str> = recorded.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                "start",
+                "--mount",
+                "/tmp/host:/container",
+                "--env",
+                "SAMPLE_VAR=expected-value",
+                "/shared/cache/worker.sqsh",
+                "/bin/echo",
+                "sentinel-ok",
+            ],
+            "unrecognized srun flag leaked past local_srun_shim into enroot argv"
+        );
+
+        // Verify host / non-container execution consumes the same non-container flags cleanly.
+        let non_container_flags: Vec<String> = concrete_flags
+            .iter()
+            .filter(|flag| {
+                !flag.starts_with("--container-") && !flag.starts_with("--no-container-")
+            })
+            .cloned()
+            .collect();
+        let host_output = Command::new(&shim_path)
+            .env("HPC_COMPOSE_LOCAL_ENROOT_BIN", &fake_enroot)
+            .args(&non_container_flags)
+            .args(["/bin/echo", "host-ok"])
+            .output()
+            .expect("run local srun shim without container image");
+        assert!(
+            host_output.status.success(),
+            "non-container shim invocation failed: {}",
+            String::from_utf8_lossy(&host_output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&host_output.stdout).trim(),
+            "host-ok"
+        );
+    }
 }
