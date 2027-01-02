@@ -2,17 +2,23 @@
 //!
 //! Mechanically enforces:
 //! - Only the 8 bounded read-only MCP tools exist (zero actuator/mutator surface).
-//! - Sensitive/write/verbose flags (`--show-values`, `--show-script`, `--verbose`,
-//!   `--debug`, `--html`, `--svg`, `--include-annotations`, `--yes`, `--submit`,
-//!   `--out`) and short-flag clusters containing `v` or `y` are compiled out.
+//! - `MAPPED_CLI_PATHS` and `COMPILED_OUT_FLAGS` are compiled at build time from
+//!   `agent-command-policy.toml` / `docs/src/agent-command-policy.json`, rejecting
+//!   every flag that escalates above `automatic-read-only` or adds mutation,
+//!   polling, sensitive-output, or non-`--remote` network effects (including
+//!   `--open`, `--receipt-svg`, `--badge`, `--html`, `--svg`, `--verbose`,
+//!   `--debug`, `--all-profiles`), plus defense-in-depth flags and short-flag
+//!   clusters containing `v` or `y`.
 //! - Any `--remote=<host>` call injects fail-closed `--mux-only` + `ProxyCommand=false`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use anyhow::{Result, bail};
 use regex::Regex;
 use serde_json::Value as JsonValue;
+
+include!(concat!(env!("OUT_DIR"), "/compiled_policy.rs"));
 
 pub const AGENT_POLICY_JSON: &str = include_str!("../../../docs/src/agent-command-policy.json");
 
@@ -28,27 +34,6 @@ pub const ALLOWED_TOOLS: &[&str] = &[
     "events",
     "log_window",
     "extract",
-];
-
-pub const COMPILED_OUT_FLAGS: &[&str] = &[
-    "--show-values",
-    "--show-script",
-    "--verbose",
-    "-v",
-    "--debug",
-    "--html",
-    "--svg",
-    "--include-annotations",
-    "--yes",
-    "-y",
-    "--submit",
-    "--out",
-    "--output",
-    "--script-out",
-    "--run",
-    "--fix",
-    "--all-profiles",
-    "--for-spec-diff",
 ];
 
 pub const MAX_FLEET_JOBS: usize = 50;
@@ -224,24 +209,28 @@ pub fn verify_compiled_argv(argv: &[String]) -> Result<()> {
 
     let first = argv[0].as_str();
     let second = argv.get(1).map(String::as_str);
-    let allowed_subcommand = matches!(
-        (first, second),
-        ("status" | "stats" | "diff" | "events", _)
-            | ("jobs", Some("list"))
-            | ("doctor", Some("phases"))
-    );
+    let allowed_subcommand = MAPPED_CLI_PATHS.iter().any(|path| {
+        let mut parts = path.split_whitespace();
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(p1), None, None) => first == p1,
+            (Some(p1), Some(p2), None) => first == p1 && second == Some(p2),
+            _ => false,
+        }
+    });
     if !allowed_subcommand {
+        let is_group_prefix = MAPPED_CLI_PATHS
+            .iter()
+            .any(|path| path.split_once(' ').is_some_and(|(head, _)| head == first));
         let label = match second {
-            Some(s) if matches!(first, "jobs" | "doctor") => format!("{first} {s}"),
+            Some(s) if is_group_prefix => format!("{first} {s}"),
             _ => first.to_string(),
         };
         bail!("policy violation: subcommand '{label}' is not in automatic-read-only allowlist");
     }
 
-    let forbidden_flags: BTreeSet<&str> = COMPILED_OUT_FLAGS.iter().copied().collect();
     for arg in argv {
         let base = arg.split('=').next().unwrap_or(arg.as_str());
-        if forbidden_flags.contains(base) {
+        if COMPILED_OUT_FLAGS.contains(&base) {
             bail!("policy violation: compiled-out flag '{base}' is forbidden in hpc-compose-mcp");
         }
         if arg.starts_with('-')
@@ -262,14 +251,9 @@ pub fn verify_compiled_argv(argv: &[String]) -> Result<()> {
 /// `None` for local bounded file-read tools `log_window` and `extract`).
 #[must_use]
 pub fn mapped_cli_path_for_tool(tool: &str) -> Option<&'static str> {
-    match tool {
-        "fleet" => Some("jobs list"),
-        "status" => Some("status"),
-        "stats" => Some("stats"),
-        "compare" | "drift" => Some("diff"),
-        "events" => Some("events"),
-        _ => None,
-    }
+    TOOL_CLI_MAPPINGS
+        .iter()
+        .find_map(|&(name, cli_path)| (name == tool).then_some(cli_path))
 }
 
 /// Dynamically counts how many tools in `tools` expose a non-`automatic-read-only`
@@ -311,20 +295,72 @@ pub fn count_actuator_tools(tools: &[&str], policy_json: &str) -> Result<usize> 
     Ok(exposed)
 }
 
+fn is_read_only_base_effect(effect: &str) -> bool {
+    matches!(effect, "local-read" | "scheduler-read")
+}
+
+fn verify_override_compiled_out(
+    context: &str,
+    flags: &[&str],
+    tier: Option<&str>,
+    add_effects: &[&str],
+) -> Result<()> {
+    let tier_escalates = tier.is_some_and(|t| t != "automatic-read-only");
+    let adds_non_network_disallowed = add_effects
+        .iter()
+        .any(|effect| !is_read_only_base_effect(effect) && *effect != "network-or-ssh");
+    let adds_network = add_effects.contains(&"network-or-ssh");
+
+    if !tier_escalates && !adds_non_network_disallowed && !adds_network {
+        return Ok(());
+    }
+
+    if flags == ["--remote"] {
+        if tier_escalates || adds_non_network_disallowed {
+            bail!(
+                "policy violation: '{context} --remote' escalated tier ({tier:?}) or added forbidden effects ({add_effects:?})"
+            );
+        }
+        return Ok(());
+    }
+
+    for &flag in flags {
+        if flags.len() > 1 && flag == "--remote" {
+            continue;
+        }
+        if !COMPILED_OUT_FLAGS.contains(&flag) {
+            bail!(
+                "policy violation: non-read-only override flag '{flag}' on '{context}' is missing from COMPILED_OUT_FLAGS"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Runtime double-check of `docs/src/agent-command-policy.json` matching `build.rs`.
 pub fn verify_embedded_policy_tiers() -> Result<()> {
     let doc: JsonValue = serde_json::from_str(AGENT_POLICY_JSON)?;
     let commands = doc["commands"]
         .as_array()
         .ok_or_else(|| anyhow::anyhow!("missing commands array in policy JSON"))?;
-    for path in [
-        "jobs list",
-        "status",
-        "stats",
-        "diff",
-        "events",
-        "doctor phases",
-    ] {
+
+    if let Some(global_overrides) = doc["global_overrides"].as_array() {
+        for override_entry in global_overrides {
+            let flag = override_entry["flag"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("global_overrides entry missing 'flag'"))?;
+            let tier = override_entry
+                .get("authorization_tier")
+                .and_then(JsonValue::as_str);
+            let add_effects: Vec<&str> = override_entry["add_effects"]
+                .as_array()
+                .map(|items| items.iter().filter_map(JsonValue::as_str).collect())
+                .unwrap_or_default();
+            verify_override_compiled_out("global", &[flag], tier, &add_effects)?;
+        }
+    }
+
+    for &path in MAPPED_CLI_PATHS {
         let entry = commands
             .iter()
             .find(|c| c["path"].as_str() == Some(path))
@@ -332,6 +368,31 @@ pub fn verify_embedded_policy_tiers() -> Result<()> {
         let tier = entry["authorization_tier"].as_str().unwrap_or("");
         if tier != "automatic-read-only" {
             bail!("command '{path}' tier is '{tier}', not 'automatic-read-only'");
+        }
+        let effects = entry["effects"]
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("command '{path}' missing effects array"))?;
+        for effect in effects {
+            let eff = effect.as_str().unwrap_or("");
+            if !is_read_only_base_effect(eff) {
+                bail!("command '{path}' has non-read-only base effect '{eff}'");
+            }
+        }
+        if let Some(overrides) = entry.get("overrides").and_then(JsonValue::as_array) {
+            for override_entry in overrides {
+                let flags: Vec<&str> = override_entry["flags"]
+                    .as_array()
+                    .map(|items| items.iter().filter_map(JsonValue::as_str).collect())
+                    .unwrap_or_default();
+                let override_tier = override_entry
+                    .get("authorization_tier")
+                    .and_then(JsonValue::as_str);
+                let add_effects: Vec<&str> = override_entry["add_effects"]
+                    .as_array()
+                    .map(|items| items.iter().filter_map(JsonValue::as_str).collect())
+                    .unwrap_or_default();
+                verify_override_compiled_out(path, &flags, override_tier, &add_effects)?;
+            }
         }
     }
     Ok(())
@@ -367,6 +428,16 @@ mod tests {
         // Compiled-out long flags and short-flag clusters.
         assert!(verify_compiled_argv(&["status".into(), "--show-values".into()]).is_err());
         assert!(verify_compiled_argv(&["stats".into(), "--html".into(), "x.html".into()]).is_err());
+        assert!(verify_compiled_argv(&["stats".into(), "--open".into()]).is_err());
+        assert!(verify_compiled_argv(&["diff".into(), "--open".into()]).is_err());
+        assert!(
+            verify_compiled_argv(&["stats".into(), "--receipt-svg".into(), "card.svg".into()])
+                .is_err()
+        );
+        assert!(verify_compiled_argv(&["stats".into(), "--badge=badge.svg".into()]).is_err());
+        assert!(
+            verify_compiled_argv(&["jobs".into(), "list".into(), "--all-profiles".into()]).is_err()
+        );
         assert!(verify_compiled_argv(&["status".into(), "--submit".into()]).is_err());
         assert!(verify_compiled_argv(&["status".into(), "--out=foo".into()]).is_err());
         assert!(verify_compiled_argv(&["status".into(), "--for-spec-diff".into()]).is_err());
@@ -374,6 +445,140 @@ mod tests {
         assert!(verify_compiled_argv(&["status".into(), "-vv".into()]).is_err());
         assert!(verify_compiled_argv(&["status".into(), "-qv".into()]).is_err());
         assert!(verify_compiled_argv(&["status".into(), "-fy".into()]).is_err());
+    }
+
+    #[test]
+    fn every_non_read_only_policy_override_on_wrapped_commands_is_rejected() {
+        let doc: JsonValue = serde_json::from_str(AGENT_POLICY_JSON).expect("parse policy JSON");
+        let commands = doc["commands"].as_array().expect("commands array");
+
+        // Every tool CLI mapping is backed by the single build-compiled allowlist.
+        for &tool in ALLOWED_TOOLS {
+            if let Some(path) = mapped_cli_path_for_tool(tool) {
+                assert!(
+                    MAPPED_CLI_PATHS.contains(&path),
+                    "tool '{tool}' mapped to '{path}' absent from MAPPED_CLI_PATHS"
+                );
+            }
+        }
+
+        // Global overrides that escalate tier or add non-read-only effects are rejected
+        // on every wrapped command, while pure effect-removing overrides (like --offline) stay valid.
+        for override_entry in doc["global_overrides"]
+            .as_array()
+            .expect("global_overrides")
+        {
+            let flag = override_entry["flag"].as_str().expect("global flag");
+            let tier = override_entry
+                .get("authorization_tier")
+                .and_then(JsonValue::as_str);
+            let add_effects: Vec<&str> = override_entry["add_effects"]
+                .as_array()
+                .map(|items| items.iter().filter_map(JsonValue::as_str).collect())
+                .unwrap_or_default();
+            let restricted = tier.is_some_and(|t| t != "automatic-read-only")
+                || add_effects.iter().any(|e| !is_read_only_base_effect(e));
+
+            for &path in MAPPED_CLI_PATHS {
+                let mut argv: Vec<String> = path.split_whitespace().map(str::to_string).collect();
+                argv.push(flag.to_string());
+                if restricted {
+                    assert!(
+                        verify_compiled_argv(&argv).is_err(),
+                        "expected global override '{flag}' to be rejected on '{path}'"
+                    );
+                } else {
+                    assert!(
+                        verify_compiled_argv(&argv).is_ok(),
+                        "expected safe global override '{flag}' to be accepted on '{path}'"
+                    );
+                }
+            }
+        }
+
+        // Command overrides on wrapped commands: every override escalating above
+        // automatic-read-only or adding mutation, polling, sensitive, or non-`--remote`
+        // network effects must be rejected by `verify_compiled_argv`.
+        let mut rejected_override_flags = Vec::new();
+        for &path in MAPPED_CLI_PATHS {
+            let entry = commands
+                .iter()
+                .find(|c| c["path"].as_str() == Some(path))
+                .unwrap_or_else(|| panic!("missing wrapped command '{path}' in policy JSON"));
+            let Some(overrides) = entry.get("overrides").and_then(JsonValue::as_array) else {
+                continue;
+            };
+            for override_entry in overrides {
+                let flags: Vec<&str> = override_entry["flags"]
+                    .as_array()
+                    .expect("override flags")
+                    .iter()
+                    .map(|f| f.as_str().expect("flag string"))
+                    .collect();
+                let tier = override_entry
+                    .get("authorization_tier")
+                    .and_then(JsonValue::as_str);
+                let add_effects: Vec<&str> = override_entry["add_effects"]
+                    .as_array()
+                    .map(|items| items.iter().filter_map(JsonValue::as_str).collect())
+                    .unwrap_or_default();
+
+                let safe_single_remote = flags == ["--remote"]
+                    && tier.is_none_or(|t| t == "automatic-read-only")
+                    && add_effects
+                        .iter()
+                        .all(|e| is_read_only_base_effect(e) || *e == "network-or-ssh");
+                let pure_read_only = tier.is_none_or(|t| t == "automatic-read-only")
+                    && add_effects.iter().all(|e| is_read_only_base_effect(e));
+
+                let mut argv: Vec<String> = path.split_whitespace().map(str::to_string).collect();
+                if safe_single_remote {
+                    argv.push("--remote=login01".to_string());
+                    assert!(
+                        verify_compiled_argv(&argv).is_ok(),
+                        "expected fail-closed --remote override to be allowed on '{path}'"
+                    );
+                } else if pure_read_only {
+                    argv.extend(flags.iter().map(|f| (*f).to_string()));
+                    assert!(
+                        verify_compiled_argv(&argv).is_ok(),
+                        "expected read-only override {flags:?} to be allowed on '{path}'"
+                    );
+                } else {
+                    argv.extend(flags.iter().map(|f| (*f).to_string()));
+                    assert!(
+                        verify_compiled_argv(&argv).is_err(),
+                        "expected non-read-only override {flags:?} on '{path}' to be rejected"
+                    );
+                    let mut eq_argv: Vec<String> =
+                        path.split_whitespace().map(str::to_string).collect();
+                    eq_argv.extend(flags.iter().map(|f| format!("{f}=out")));
+                    assert!(
+                        verify_compiled_argv(&eq_argv).is_err(),
+                        "expected equals-form override {flags:?} on '{path}' to be rejected"
+                    );
+                    rejected_override_flags.extend(flags);
+                }
+            }
+        }
+
+        for expected in [
+            "--html",
+            "--svg",
+            "--open",
+            "--receipt-svg",
+            "--badge",
+            "--all-profiles",
+        ] {
+            assert!(
+                rejected_override_flags.contains(&expected),
+                "expected policy override '{expected}' to be exercised and rejected"
+            );
+            assert!(
+                COMPILED_OUT_FLAGS.contains(&expected),
+                "expected '{expected}' in COMPILED_OUT_FLAGS"
+            );
+        }
     }
 
     #[test]
