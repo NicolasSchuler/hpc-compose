@@ -18,6 +18,7 @@ use crate::job::measurements::{
 };
 use crate::job::observations::{PsSnapshot, parse_scheduler_timestamp};
 use crate::job::repository::SubmissionRecord;
+use crate::memory::parse_memory_bytes;
 use crate::spec::MetricsCollector;
 use crate::time_util::parse_rfc3339_utc_unix;
 use std::collections::{BTreeMap, VecDeque};
@@ -1323,7 +1324,7 @@ pub(super) fn watch_telemetry_from_stats(
     telemetry.max_rss_bytes = snapshot
         .steps
         .iter()
-        .filter_map(|step| parse_slurm_memory(&step.max_rss))
+        .filter_map(|step| parse_memory_bytes(&step.max_rss))
         .max();
     telemetry.terminal_summary = watch_terminal_summary_from_stats(
         snapshot,
@@ -1337,23 +1338,6 @@ fn push_unique(values: &mut Vec<String>, value: String) {
     if !values.contains(&value) {
         values.push(value);
     }
-}
-
-/// Parses a Slurm memory figure such as `1452K`, `2.5G`, or `512M` into bytes.
-pub(super) fn parse_slurm_memory(value: &str) -> Option<u64> {
-    let value = value.trim();
-    if value.is_empty() {
-        return None;
-    }
-    let (number, multiplier) = match value.chars().last()? {
-        'K' | 'k' => (&value[..value.len() - 1], 1024f64),
-        'M' | 'm' => (&value[..value.len() - 1], 1024f64.powi(2)),
-        'G' | 'g' => (&value[..value.len() - 1], 1024f64.powi(3)),
-        'T' | 't' => (&value[..value.len() - 1], 1024f64.powi(4)),
-        _ => (value, 1f64),
-    };
-    let parsed = number.trim().parse::<f64>().ok()?;
-    (parsed.is_finite() && parsed >= 0.0).then_some((parsed * multiplier) as u64)
 }
 
 /// Formats bytes compactly with binary units (`41G`, `1.5G`, `512M`).

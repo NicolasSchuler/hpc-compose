@@ -743,18 +743,22 @@ fn middle_ellipsis(style: &StyleContext, text: &str, width: usize) -> String {
 }
 
 /// The longest suffix of `text` at most `width` display columns wide, measured
-/// the same way as the whole-string width checks above and never starting on a
-/// zero-width combining mark or variation selector.
+/// in a single reverse pass over extended grapheme clusters without starting
+/// on a standalone zero-width combining mark or variation selector.
 fn take_last_columns(text: &str, width: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
     use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+    let mut taken = 0usize;
     let mut start = text.len();
-    for (index, ch) in text.char_indices().rev() {
-        if text[index..].width() > width {
+    for (offset, grapheme) in text.grapheme_indices(true).rev() {
+        let grapheme_width = grapheme.width();
+        if taken + grapheme_width > width {
             break;
         }
-        if ch.width() != Some(0) {
-            start = index;
+        taken += grapheme_width;
+        if grapheme.chars().next().and_then(UnicodeWidthChar::width) != Some(0) {
+            start = offset;
         }
     }
     text[start..].to_string()
@@ -855,19 +859,23 @@ fn step_message_budget(width: usize, prefix: &str) -> usize {
 }
 
 /// The longest prefix of `text` at most `width` display columns wide, measured
-/// the same way as the whole-string width checks above.
+/// in a single pass over extended grapheme clusters without splitting
+/// combining sequences or variation-selector emoji.
 fn take_columns(text: &str, width: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
     use unicode_width::UnicodeWidthStr;
 
-    let mut out = String::new();
-    for ch in text.chars() {
-        out.push(ch);
-        if out.width() > width {
-            out.pop();
+    let mut taken = 0usize;
+    let mut end = 0usize;
+    for (offset, grapheme) in text.grapheme_indices(true) {
+        let grapheme_width = grapheme.width();
+        if taken + grapheme_width > width {
             break;
         }
+        taken += grapheme_width;
+        end = offset + grapheme.len();
     }
-    out
+    text[..end].to_string()
 }
 
 fn truncate_line(line: &str) -> String {
@@ -2500,6 +2508,17 @@ mod tests {
         assert_eq!(take_last_columns(combining, 2), "bc");
         assert_eq!(take_last_columns(combining, 3), combining);
         assert_eq!(middle_ellipsis(&unicode, "xxa\u{0301}bc", 4), "x\u{2026}bc");
+
+        // Single-pass `take_columns` preserves whole grapheme clusters and wide glyphs.
+        assert_eq!(take_columns("\u{26A0}\u{FE0F}x", 0), "");
+        assert_eq!(take_columns("\u{26A0}\u{FE0F}x", 1), "");
+        assert_eq!(take_columns("\u{26A0}\u{FE0F}x", 2), "\u{26A0}\u{FE0F}");
+        assert_eq!(take_columns("\u{26A0}\u{FE0F}x", 3), "\u{26A0}\u{FE0F}x");
+        assert_eq!(take_columns(combining, 1), "a\u{0301}");
+        assert_eq!(take_columns("漢字abc", 3), "漢");
+        assert_eq!(take_columns("漢字abc", 4), "漢字");
+        let large = "a".repeat(20_000);
+        assert_eq!(take_columns(&large, 128).len(), 128);
 
         for text in [emoji, combining, "xxa\u{0301}bc"] {
             for width in 0..=10 {

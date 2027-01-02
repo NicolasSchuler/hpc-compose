@@ -11,12 +11,11 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use hpc_compose::cli::{ColorPolicy, HoldOnExit, WatchGlyphMode};
+use hpc_compose::cli::{ColorPolicy, WatchGlyphMode};
 use hpc_compose::job::observations::{SchedulerOptions, ServiceRuntimeStateFile};
 use hpc_compose::job::repository::SubmissionRecord;
 
 use super::frame::render_watch_frame_model;
-use super::jobs::{WatchObservation, discover_job_list, watch_service_graph};
 use super::liveness::{LivenessBadge, LivenessState};
 use super::preferences::WatchPrefs;
 use super::session::{WatchLoopConfig, WatchSession};
@@ -129,30 +128,12 @@ pub(crate) fn render_watch_archive_cast(
 
     let options = SchedulerOptions::default();
     let muted = ServiceRuntimeStateFile::mute_read_warnings_on_this_thread();
-    let initial = WatchObservation::load(&record, &prefs, &options)?;
-    let service_graph = Some(watch_service_graph(&record, &initial.snapshot));
-    let (jobs, jobs_total) = prefs
-        .archive_root
-        .as_deref()
-        .map(|root| discover_job_list(&record, Some(root)))
-        .unwrap_or_default();
+    let config =
+        WatchLoopConfig::for_archive(&record, initial_service, lines, prefs, style, &options)?;
     let _ = muted.take_read_failure();
     drop(muted);
 
-    let mut session = WatchSession::new(
-        &record,
-        WatchLoopConfig {
-            initial,
-            initial_service,
-            lines,
-            hold_on_exit: HoldOnExit::Always,
-            prefs,
-            style,
-            service_graph,
-            jobs,
-            jobs_total,
-        },
-    )?;
+    let mut session = WatchSession::new(&record, config)?;
 
     let cols = cast.cols as usize;
     let rows = cast.rows as usize;
@@ -198,15 +179,7 @@ pub(crate) fn render_watch_archive_cast(
         for (idx, &ts) in keyframes.iter().enumerate() {
             session.seek_replay_to_unix(ts, cast.speed);
             let now = session.archive_time().unwrap_or(ts);
-            let walltime = walltime_progress(
-                &session.snapshot.record,
-                &session.snapshot.scheduler,
-                session.snapshot.queue_diagnostics.as_ref(),
-                session.snapshot.job_started_at_unix,
-                now,
-            );
-            let model = session.frame_model(now, walltime.as_ref(), &static_badge);
-            let rendered = render_watch_frame_model(&model, cols, rows);
+            let frame_text = render_replay_frame(&session, now, &static_badge, cols, rows);
 
             let raw_t = (ts.saturating_sub(t0_unix) as f64) / cast.speed;
             let cast_t = if idx == 0 {
@@ -216,7 +189,7 @@ pub(crate) fn render_watch_archive_cast(
             };
             last_cast_t = cast_t;
             let (payload, next_rows) =
-                format_terminal_frame_diff(&rendered.text, prev_rows.as_deref());
+                format_terminal_frame_diff(&frame_text, prev_rows.as_deref());
             prev_rows = Some(next_rows);
             append_cast_event(&mut ndjson, cast_t, &payload)?;
             frames_emitted += 1;
@@ -227,21 +200,13 @@ pub(crate) fn render_watch_archive_cast(
     // see the complete outcome and telemetry rollups cleanly.
     session.finish_replay_to_final_summary();
     let final_now = t_end_unix.max(session.archive_time().unwrap_or(t_end_unix));
-    let final_walltime = walltime_progress(
-        &session.snapshot.record,
-        &session.snapshot.scheduler,
-        session.snapshot.queue_diagnostics.as_ref(),
-        session.snapshot.job_started_at_unix,
-        final_now,
-    );
-    let final_model = session.frame_model(final_now, final_walltime.as_ref(), &static_badge);
-    let final_rendered = render_watch_frame_model(&final_model, cols, rows);
+    let final_text = render_replay_frame(&session, final_now, &static_badge, cols, rows);
     let final_t = if frames_emitted == 0 {
         0.0
     } else {
         (last_cast_t + 0.35).max((t_end_unix.saturating_sub(t0_unix) as f64) / cast.speed + 0.25)
     };
-    let (final_payload, _) = format_terminal_frame_diff(&final_rendered.text, prev_rows.as_deref());
+    let (final_payload, _) = format_terminal_frame_diff(&final_text, prev_rows.as_deref());
     append_cast_event(&mut ndjson, final_t, &final_payload)?;
     frames_emitted += 1;
 
@@ -278,6 +243,24 @@ pub(crate) fn export_watch_archive_cast(
     crate::secure_io::write_atomic(out_path, &bytes, false)
         .with_context(|| format!("failed to write asciinema cast to {}", out_path.display()))?;
     Ok(summary)
+}
+
+fn render_replay_frame(
+    session: &WatchSession<'_>,
+    now: u64,
+    badge: &LivenessBadge,
+    cols: usize,
+    rows: usize,
+) -> String {
+    let walltime = walltime_progress(
+        &session.snapshot.record,
+        &session.snapshot.scheduler,
+        session.snapshot.queue_diagnostics.as_ref(),
+        session.snapshot.job_started_at_unix,
+        now,
+    );
+    let model = session.frame_model(now, walltime.as_ref(), badge);
+    render_watch_frame_model(&model, cols, rows).text
 }
 
 fn format_speed_label(speed: f64) -> String {

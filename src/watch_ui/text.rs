@@ -84,6 +84,112 @@ fn is_bidi_control(ch: char) -> bool {
     )
 }
 
+/// Classified ANSI/ECMA-48 escape sequence starting at a byte offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnsiEscape {
+    /// Strict SGR color/style sequence (`ESC [ <digits;:>* m`).
+    Sgr(usize),
+    /// Any other recognized CSI, OSC, DCS/SOS/PM/APC, nF, or 2-byte escape.
+    Other(usize),
+}
+
+impl AnsiEscape {
+    const fn len(self) -> usize {
+        match self {
+            Self::Sgr(len) | Self::Other(len) => len,
+        }
+    }
+}
+
+/// Single byte-based ANSI/ECMA-48 escape parser shared across log/metadata
+/// sanitization, stripping, measurement, and cell truncation.
+///
+/// Every returned byte length lands on a valid UTF-8 character boundary in any
+/// valid UTF-8 slice (all consumed prefix/terminator bytes are ASCII or the
+/// two-byte UTF-8 C1 ST `0xC2 0x9C`).
+fn parse_ansi_escape(bytes: &[u8], start: usize) -> Option<AnsiEscape> {
+    if bytes.get(start) != Some(&b'\x1b') {
+        return None;
+    }
+    match bytes.get(start + 1).copied() {
+        Some(b'[') => {
+            let mut index = start + 2;
+            let mut intermediates = false;
+            let mut sgr_params_only = true;
+            while let Some(&byte) = bytes.get(index) {
+                match byte {
+                    0x30..=0x3f if !intermediates => {
+                        if !(byte.is_ascii_digit() || byte == b';' || byte == b':') {
+                            sgr_params_only = false;
+                        }
+                        index += 1;
+                    }
+                    0x20..=0x2f => {
+                        intermediates = true;
+                        sgr_params_only = false;
+                        index += 1;
+                    }
+                    0x40..=0x7e => {
+                        let len = index - start + 1;
+                        return Some(if byte == b'm' && !intermediates && sgr_params_only {
+                            AnsiEscape::Sgr(len)
+                        } else {
+                            AnsiEscape::Other(len)
+                        });
+                    }
+                    // Malformed CSI byte: stop before it so subsequent UTF-8
+                    // text or control characters are neither split nor swallowed.
+                    _ => return Some(AnsiEscape::Other(index - start)),
+                }
+            }
+            Some(AnsiEscape::Other(bytes.len() - start))
+        }
+        // OSC, DCS, SOS, PM, APC: terminated by BEL, 7-bit ST (`ESC \`), or
+        // UTF-8 C1 ST (`U+009C` = `0xC2 0x9C`). An embedded `ESC` not followed
+        // by `\` ends the malformed string before the next escape starts.
+        Some(b']' | b'P' | b'X' | b'^' | b'_') => {
+            let mut index = start + 2;
+            while let Some(&byte) = bytes.get(index) {
+                if byte == 0x07 {
+                    return Some(AnsiEscape::Other(index - start + 1));
+                }
+                if byte == b'\x1b' {
+                    if bytes.get(index + 1) == Some(&b'\\') {
+                        return Some(AnsiEscape::Other(index - start + 2));
+                    }
+                    return Some(AnsiEscape::Other(index - start));
+                }
+                if byte == 0xC2 && bytes.get(index + 1) == Some(&0x9C) {
+                    return Some(AnsiEscape::Other(index - start + 2));
+                }
+                index += 1;
+            }
+            Some(AnsiEscape::Other(bytes.len() - start))
+        }
+        // nF escapes (charset designation such as `ESC ( B`): intermediates
+        // followed by one final byte.
+        Some(0x20..=0x2f) => {
+            let mut index = start + 2;
+            while bytes
+                .get(index)
+                .is_some_and(|byte| (0x20..=0x2f).contains(byte))
+            {
+                index += 1;
+            }
+            if bytes
+                .get(index)
+                .is_some_and(|byte| (0x30..=0x7e).contains(byte))
+            {
+                index += 1;
+            }
+            Some(AnsiEscape::Other(index - start))
+        }
+        // Two-byte escapes such as `ESC 7`, `ESC c`, `ESC =`.
+        Some(0x30..=0x7e) => Some(AnsiEscape::Other(2)),
+        _ => None,
+    }
+}
+
 /// Sanitizes untrusted plain-text metadata (job/service names, Slurm states
 /// and reasons, file paths, findings, coverage reasons, banners) before
 /// interpolating it into a TUI row.
@@ -98,13 +204,16 @@ pub(super) fn sanitize_plain_text(s: &str) -> Cow<'_, str> {
     {
         return Cow::Borrowed(s);
     }
+    let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            consume_escape(&mut chars, None);
+    let mut index = 0;
+    while index < s.len() {
+        if bytes[index] == b'\x1b' {
+            index += parse_ansi_escape(bytes, index).map_or(1, AnsiEscape::len);
             continue;
         }
+        let ch = s[index..].chars().next().expect("valid utf-8 boundary");
+        index += ch.len_utf8();
         match ch {
             '\r' | '\n' | '\t' => out.push(' '),
             ch if ch.is_control() || is_bidi_control(ch) => {}
@@ -116,14 +225,27 @@ pub(super) fn sanitize_plain_text(s: &str) -> Cow<'_, str> {
 
 /// Sanitizes one carriage-return segment (see [`sanitize_log_line`]).
 pub(super) fn sanitize_log_segment(segment: &str) -> String {
+    let bytes = segment.as_bytes();
     let mut out = String::with_capacity(segment.len().min(MAX_LOG_LINE_CHARS + 16));
     let mut visible = 0usize;
-    let mut chars = segment.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' {
-            consume_escape(&mut chars, Some(&mut out));
+    let mut index = 0;
+    while index < segment.len() {
+        if bytes[index] == b'\x1b' {
+            match parse_ansi_escape(bytes, index) {
+                Some(AnsiEscape::Sgr(len)) => {
+                    out.push_str(&segment[index..index + len]);
+                    index += len;
+                }
+                Some(AnsiEscape::Other(len)) => index += len,
+                None => index += 1,
+            }
             continue;
         }
+        let ch = segment[index..]
+            .chars()
+            .next()
+            .expect("valid utf-8 boundary");
+        index += ch.len_utf8();
         if (ch != '\t' && ch.is_control()) || is_bidi_control(ch) {
             continue;
         }
@@ -142,95 +264,6 @@ pub(super) fn sanitize_log_segment(segment: &str) -> String {
         }
     }
     out
-}
-
-/// Consumes one escape sequence after `ESC`, appending it to `sgr_out` only
-/// when `sgr_out` is `Some` and the sequence is a plain SGR color sequence.
-fn consume_escape(
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
-    sgr_out: Option<&mut String>,
-) {
-    match chars.peek().copied() {
-        Some('[') => {
-            chars.next();
-            let mut params = String::new();
-            let mut intermediates = false;
-            let mut final_byte = None;
-            for ch in chars.by_ref() {
-                match ch {
-                    '\u{30}'..='\u{3f}' if !intermediates => params.push(ch),
-                    '\u{20}'..='\u{2f}' => intermediates = true,
-                    '\u{40}'..='\u{7e}' => {
-                        final_byte = Some(ch);
-                        break;
-                    }
-                    // Malformed: abandon the sequence without consuming more.
-                    _ => break,
-                }
-            }
-            let is_sgr = final_byte == Some('m')
-                && !intermediates
-                && params
-                    .chars()
-                    .all(|ch| ch.is_ascii_digit() || ch == ';' || ch == ':');
-            if is_sgr && let Some(out) = sgr_out {
-                out.push_str("\x1b[");
-                out.push_str(&params);
-                out.push('m');
-            }
-        }
-        // OSC: terminated by BEL, C1 ST, or 7-bit ST (ESC \).
-        Some(']') => {
-            chars.next();
-            while let Some(ch) = chars.next() {
-                if ch == '\u{7}' || ch == '\u{9c}' {
-                    break;
-                }
-                if ch == '\u{1b}' {
-                    if chars.peek() == Some(&'\\') {
-                        chars.next();
-                    }
-                    break;
-                }
-            }
-        }
-        // DCS, SOS, PM, APC: string controls terminated by ST (or BEL).
-        Some('P' | 'X' | '^' | '_') => {
-            chars.next();
-            while let Some(ch) = chars.next() {
-                if ch == '\u{7}' || ch == '\u{9c}' {
-                    break;
-                }
-                if ch == '\u{1b}' {
-                    if chars.peek() == Some(&'\\') {
-                        chars.next();
-                    }
-                    break;
-                }
-            }
-        }
-        // nF escapes (charset designation such as `ESC ( B`): intermediates
-        // followed by one final byte.
-        Some('\u{20}'..='\u{2f}') => {
-            while chars
-                .peek()
-                .is_some_and(|ch| ('\u{20}'..='\u{2f}').contains(ch))
-            {
-                chars.next();
-            }
-            if chars
-                .peek()
-                .is_some_and(|ch| ('\u{30}'..='\u{7e}').contains(ch))
-            {
-                chars.next();
-            }
-        }
-        // Two-byte escapes such as `ESC 7`, `ESC c`, `ESC =`.
-        Some('\u{30}'..='\u{7e}') => {
-            chars.next();
-        }
-        _ => {}
-    }
 }
 
 /// Removes every CSI/OSC escape from an already-sanitized line.
@@ -317,55 +350,32 @@ pub(super) fn yes_no_short(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
-/// Returns the byte length of a strict SGR color sequence
-/// (`ESC [ <digits;:>* m`) starting at `start`, or `None` for any other escape.
-fn sgr_escape_len(bytes: &[u8], start: usize) -> Option<usize> {
-    if bytes.get(start) != Some(&b'\x1b') || bytes.get(start + 1) != Some(&b'[') {
-        return None;
-    }
-    let mut index = start + 2;
-    while let Some(&byte) = bytes.get(index) {
-        if byte == b'm' {
-            return Some(index - start + 1);
-        }
-        if !(byte.is_ascii_digit() || byte == b';' || byte == b':') {
-            return None;
-        }
-        index += 1;
-    }
-    None
-}
-
 /// Defense-in-depth sanitizer for one rendered terminal row: keeps only strict
 /// SGR color escapes, strips all other escape forms (OSC, DCS, APC, cursor
 /// moves, bare `ESC`), replaces `\r`/`\n`/`\t` with spaces, and drops remaining
 /// control and Unicode `Bidi_Control` characters.
 pub(super) fn sanitize_rendered_row(line: &str) -> Cow<'_, str> {
     let bytes = line.as_bytes();
-    let needs_scrub = bytes
-        .iter()
-        .enumerate()
-        .any(|(idx, &byte)| byte == b'\x1b' && sgr_escape_len(bytes, idx).is_none())
-        || line
-            .chars()
-            .any(|ch| (ch != '\x1b' && ch.is_control()) || is_bidi_control(ch));
+    let needs_scrub = bytes.iter().enumerate().any(|(idx, &byte)| {
+        byte == b'\x1b' && !matches!(parse_ansi_escape(bytes, idx), Some(AnsiEscape::Sgr(_)))
+    }) || line
+        .chars()
+        .any(|ch| (ch != '\x1b' && ch.is_control()) || is_bidi_control(ch));
     if !needs_scrub {
         return Cow::Borrowed(line);
     }
     let mut out = String::with_capacity(line.len());
     let mut index = 0;
     while index < line.len() {
-        if let Some(len) = sgr_escape_len(bytes, index) {
-            out.push_str(&line[index..index + len]);
-            index += len;
-            continue;
-        }
-        if let Some(len) = ansi_escape_len(bytes, index) {
-            index += len;
-            continue;
-        }
         if bytes[index] == b'\x1b' {
-            index += 1;
+            match parse_ansi_escape(bytes, index) {
+                Some(AnsiEscape::Sgr(len)) => {
+                    out.push_str(&line[index..index + len]);
+                    index += len;
+                }
+                Some(AnsiEscape::Other(len)) => index += len,
+                None => index += 1,
+            }
             continue;
         }
         let ch = line[index..].chars().next().expect("valid utf-8 boundary");
@@ -380,56 +390,7 @@ pub(super) fn sanitize_rendered_row(line: &str) -> Cow<'_, str> {
 }
 
 pub(super) fn ansi_escape_len(bytes: &[u8], start: usize) -> Option<usize> {
-    if bytes.get(start) != Some(&b'\x1b') {
-        return None;
-    }
-    match bytes.get(start + 1).copied() {
-        Some(b'[') => {
-            let mut index = start + 2;
-            while let Some(&byte) = bytes.get(index) {
-                if (0x40..=0x7e).contains(&byte) {
-                    return Some(index - start + 1);
-                }
-                index += 1;
-            }
-            Some(bytes.len() - start)
-        }
-        Some(b']' | b'P' | b'X' | b'^' | b'_') => {
-            let mut index = start + 2;
-            while let Some(&byte) = bytes.get(index) {
-                if byte == 0x07 {
-                    return Some(index - start + 1);
-                }
-                if byte == b'\x1b' && bytes.get(index + 1) == Some(&b'\\') {
-                    return Some(index - start + 2);
-                }
-                // UTF-8 C1 ST (U+009C = 0xC2 0x9C).
-                if byte == 0xC2 && bytes.get(index + 1) == Some(&0x9C) {
-                    return Some(index - start + 2);
-                }
-                index += 1;
-            }
-            Some(bytes.len() - start)
-        }
-        Some(0x20..=0x2f) => {
-            let mut index = start + 2;
-            while bytes
-                .get(index)
-                .is_some_and(|byte| (0x20..=0x2f).contains(byte))
-            {
-                index += 1;
-            }
-            if bytes
-                .get(index)
-                .is_some_and(|byte| (0x30..=0x7e).contains(byte))
-            {
-                index += 1;
-            }
-            Some(index - start)
-        }
-        Some(0x30..=0x7e) => Some(2),
-        _ => None,
-    }
+    parse_ansi_escape(bytes, start).map(AnsiEscape::len)
 }
 
 pub(super) fn visible_width(value: &str) -> usize {
@@ -468,21 +429,18 @@ pub(super) fn truncate_cell(value: &str, width: usize) -> String {
     let mut copied_ansi = false;
     let mut truncated = false;
     while index < value.len() {
-        if let Some(len) = sgr_escape_len(bytes, index) {
-            out.push_str(&value[index..index + len]);
-            copied_ansi = true;
-            index += len;
-            continue;
-        }
-        if let Some(len) = ansi_escape_len(bytes, index) {
-            // Drop non-SGR escapes (OSC, DCS, cursor moves, etc.) rather than
-            // copying them through to the terminal.
-            index += len;
-            continue;
-        }
         if bytes[index] == b'\x1b' {
-            // Drop bare ESC rather than emitting it raw.
-            index += 1;
+            match parse_ansi_escape(bytes, index) {
+                Some(AnsiEscape::Sgr(len)) => {
+                    out.push_str(&value[index..index + len]);
+                    copied_ansi = true;
+                    index += len;
+                }
+                // Drop non-SGR escapes (OSC, DCS, cursor moves, etc.) and bare
+                // ESC rather than copying them through to the terminal.
+                Some(AnsiEscape::Other(len)) => index += len,
+                None => index += 1,
+            }
             continue;
         }
         let run_end = value[index..]

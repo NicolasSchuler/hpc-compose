@@ -588,19 +588,12 @@ fn services_table_lines(
         Some(service) => selected_detail_lines(m, service, columns, g, width),
         None => Vec::new(),
     };
-    let gpu_probe = if opts.with_details {
-        gpu_node_lines(
-            m,
-            selected,
-            g,
-            width,
-            MAX_GPU_NODE_LINES + 3,
-            !details.is_empty(),
-        )
+    let gpu_nodes = if opts.with_details {
+        prepare_gpu_node_lines(m, selected, g, width, !details.is_empty())
     } else {
-        Vec::new()
+        None
     };
-    let extras = details.len() + gpu_probe.len();
+    let extras = details.len() + gpu_nodes.as_ref().map_or(0, PreparedGpuNodes::natural_len);
     let remaining = height.saturating_sub(out.len());
     let table_needed = effective.len().max(1);
     let table_rows = if table_needed + extras < remaining || extras == 0 {
@@ -636,18 +629,17 @@ fn services_table_lines(
         }
     }
 
-    if (!details.is_empty() || !gpu_probe.is_empty()) && out.len() + 2 <= height {
+    if (!details.is_empty() || gpu_nodes.is_some()) && out.len() + 2 <= height {
         out.push(pad_line("", width));
-        let has_details = !details.is_empty();
         for line in details {
             if out.len() >= height {
                 break;
             }
             out.push(fit_line(&line, width));
         }
-        if opts.with_details {
+        if let Some(gpu_nodes) = gpu_nodes {
             let gpu_budget = height.saturating_sub(out.len());
-            for line in gpu_node_lines(m, selected, g, width, gpu_budget, has_details) {
+            for line in gpu_nodes.render(gpu_budget, style) {
                 if out.len() >= height {
                     break;
                 }
@@ -740,11 +732,62 @@ fn selected_detail_lines(
     lines
 }
 
+/// Precomputed per-node GPU rows ready to measure for layout budgeting and
+/// truncate once to the remaining pane height without re-expanding hostlists.
+struct PreparedGpuNodes {
+    needs_separator: bool,
+    title: String,
+    entries: Vec<(String, usize)>,
+}
+
+impl PreparedGpuNodes {
+    /// Row count when given the default uncapped budget (`MAX_GPU_NODE_LINES`
+    /// plus title, optional separator, and overflow summary).
+    fn natural_len(&self) -> usize {
+        let overhead = usize::from(self.needs_separator) + 1;
+        let body = if self.entries.len() <= MAX_GPU_NODE_LINES {
+            self.entries.len()
+        } else {
+            MAX_GPU_NODE_LINES + 1
+        };
+        overhead + body
+    }
+
+    fn render(self, max_lines: usize, style: &StyleContext) -> Vec<String> {
+        let overhead = usize::from(self.needs_separator) + 1;
+        if self.entries.is_empty() || max_lines <= overhead {
+            return Vec::new();
+        }
+        let available = max_lines - overhead;
+        let max_visible = MAX_GPU_NODE_LINES.min(available);
+        let mut lines = Vec::with_capacity(max_lines.min(overhead + self.entries.len() + 1));
+        if self.needs_separator {
+            lines.push(String::new());
+        }
+        lines.push(self.title);
+        if self.entries.len() <= max_visible {
+            lines.extend(self.entries.into_iter().map(|(line, _)| line));
+        } else {
+            let shown = if available > MAX_GPU_NODE_LINES {
+                MAX_GPU_NODE_LINES
+            } else {
+                available.saturating_sub(1)
+            };
+            let hidden_nodes: usize = self.entries[shown..].iter().map(|(_, count)| *count).sum();
+            let noun = if hidden_nodes == 1 { "node" } else { "nodes" };
+            lines.extend(self.entries.into_iter().take(shown).map(|(line, _)| line));
+            lines.push(style.muted(&format!("  (+{hidden_nodes} more {noun})")));
+        }
+        lines
+    }
+}
+
 /// Renders per-node GPU bars scoped to `selected`'s expanded `nodelist` when
 /// known (titled `"GPU per node"`), or falls back to allocation-wide GPUs
 /// preceded by a blank separator and titled `"Allocation GPUs"`. Reads
 /// `telemetry.node_coverage()` for expected nodes and unifies silent +
 /// reporting truncation under one `MAX_GPU_NODE_LINES` / `max_lines` budget.
+#[cfg(test)]
 pub(super) fn gpu_node_lines(
     m: &WatchFrameModel<'_>,
     selected: Option<&PsServiceRow>,
@@ -753,13 +796,22 @@ pub(super) fn gpu_node_lines(
     max_lines: usize,
     has_preceding_details: bool,
 ) -> Vec<String> {
-    let Some(telemetry) = m.telemetry else {
-        return Vec::new();
-    };
+    prepare_gpu_node_lines(m, selected, g, width, has_preceding_details)
+        .map_or_else(Vec::new, |prepared| prepared.render(max_lines, &m.style))
+}
+
+fn prepare_gpu_node_lines(
+    m: &WatchFrameModel<'_>,
+    selected: Option<&PsServiceRow>,
+    g: &Glyphs,
+    width: usize,
+    has_preceding_details: bool,
+) -> Option<PreparedGpuNodes> {
+    let telemetry = m.telemetry?;
     if (telemetry.gpu_nodes.is_empty() && !telemetry.has_partial_gpu_coverage_now())
         || job_is_cpu_only(m)
     {
-        return Vec::new();
+        return None;
     }
     let style = &m.style;
     // These are the newest readings; a finished run's means are in the
@@ -893,31 +945,11 @@ pub(super) fn gpu_node_lines(
         ));
     }
 
-    let overhead = usize::from(needs_separator) + 1;
-    if entries.is_empty() || max_lines <= overhead {
-        return Vec::new();
-    }
-    let available = max_lines - overhead;
-    let max_visible = MAX_GPU_NODE_LINES.min(available);
-    let mut lines = Vec::with_capacity(max_lines.min(overhead + entries.len() + 1));
-    if needs_separator {
-        lines.push(String::new());
-    }
-    lines.push(title);
-    if entries.len() <= max_visible {
-        lines.extend(entries.into_iter().map(|(line, _)| line));
-    } else {
-        let shown = if available > MAX_GPU_NODE_LINES {
-            MAX_GPU_NODE_LINES
-        } else {
-            available.saturating_sub(1)
-        };
-        let hidden_nodes: usize = entries[shown..].iter().map(|(_, count)| *count).sum();
-        let noun = if hidden_nodes == 1 { "node" } else { "nodes" };
-        lines.extend(entries.into_iter().take(shown).map(|(line, _)| line));
-        lines.push(style.muted(&format!("  (+{hidden_nodes} more {noun})")));
-    }
-    lines
+    (!entries.is_empty()).then_some(PreparedGpuNodes {
+        needs_separator,
+        title,
+        entries,
+    })
 }
 
 /// Allocation nodes, from the services' Slurm node lists, that have no GPU

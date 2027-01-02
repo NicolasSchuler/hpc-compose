@@ -8,7 +8,9 @@ use super::input::{
     BandMode, COPY_MOVED, ConfirmAction, ConfirmKey, CopyKey, InputMode, LogViewMode, PaneFocus,
     PickerKey, SearchKey, TelemetryWindow, WatchHoldState, WatchInput, WatchKey, apply_watch_key,
 };
-use super::jobs::{ListedJob, ListedJobState, WatchObservation, same_job};
+use super::jobs::{
+    ListedJob, ListedJobState, WatchObservation, discover_job_list, same_job, watch_service_graph,
+};
 use super::liveness::{LivenessBadge, SourceLiveness};
 use super::logs::{
     AllLogs, ServiceLog, TailUpdate, line_matches_query, log_line_at, read_log_suffix,
@@ -40,7 +42,7 @@ use crate::insight::service_graph::ServiceGraph;
 use crate::job::lifecycle::WithdrawOutcome;
 use crate::job::measurements::load_declared_phases_for_record;
 use crate::job::observations::{
-    PsServiceRow, PsSnapshot, SchedulerStatus, WalltimeProgress, WatchOutcome,
+    PsServiceRow, PsSnapshot, SchedulerOptions, SchedulerStatus, WalltimeProgress, WatchOutcome,
     try_load_runtime_state,
 };
 use crate::job::repository::{
@@ -155,6 +157,40 @@ pub(super) struct WatchLoopConfig<'a> {
     pub(super) jobs: Vec<ListedJob>,
     /// Tracked jobs found before `jobs` was cut to the most recent ones.
     pub(super) jobs_total: usize,
+}
+
+impl<'a> WatchLoopConfig<'a> {
+    /// Builds the offline read-only watch loop configuration shared by archive
+    /// inspection (`watch --archive-root`) and asciinema `.cast` export.
+    pub(super) fn for_archive(
+        record: &SubmissionRecord,
+        initial_service: Option<&'a str>,
+        lines: usize,
+        mut prefs: WatchPrefs,
+        style: StyleContext,
+        options: &SchedulerOptions,
+    ) -> Result<Self> {
+        prefs.archive_mode = true;
+        prefs.readonly = true;
+        let initial = WatchObservation::load(record, &prefs, options)?;
+        let service_graph = Some(watch_service_graph(record, &initial.snapshot));
+        let (jobs, jobs_total) = prefs
+            .archive_root
+            .as_deref()
+            .map(|root| discover_job_list(record, Some(root)))
+            .unwrap_or_default();
+        Ok(Self {
+            initial,
+            initial_service,
+            lines,
+            hold_on_exit: HoldOnExit::Always,
+            prefs,
+            style,
+            service_graph,
+            jobs,
+            jobs_total,
+        })
+    }
 }
 
 /// Side effects a key press asks the loop to perform with terminal access.

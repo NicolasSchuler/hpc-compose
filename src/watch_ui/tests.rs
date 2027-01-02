@@ -53,8 +53,8 @@ use super::telemetry::{
     TickDevice, WatchTelemetry, WatchTerminalSummary, aggregate_gpu_nodes, collector_warnings,
     finished_run_from_loaded, finished_run_history, fleet_gpu_util_from_devices,
     format_bytes_compact, live_chart_origin, live_pattern_findings, live_uptime, live_uptime_for,
-    load_finished_run, merge_tick_samples, parse_slurm_memory, push_telemetry_sample,
-    telemetry_history_interval, watch_telemetry_from_stats,
+    load_finished_run, merge_tick_samples, push_telemetry_sample, telemetry_history_interval,
+    watch_telemetry_from_stats,
 };
 #[cfg(unix)]
 use super::terminal::clear_interrupt_bit;
@@ -749,6 +749,17 @@ fn sanitize_log_line_keeps_color_and_strips_terminal_control() {
     assert_eq!(sanitize_log_line("a\tb"), "a    b");
     // Unicode text passes through.
     assert_eq!(sanitize_log_line("e\u{301} 漢字"), "e\u{301} 漢字");
+    // Malformed CSI and C1 ST / embedded-ESC OSC never split UTF-8 or swallow text.
+    assert_eq!(sanitize_log_line("a\x1b[31漢字"), "a漢字");
+    assert_eq!(sanitize_plain_text("a\x1b[31\nfoo"), "a foo");
+    assert_eq!(sanitize_log_line("\x1b[1 mplain"), "plain");
+    assert_eq!(sanitize_log_line("\x1b[?1mplain"), "plain");
+    assert_eq!(sanitize_log_line("x\x1b]0;title\u{9c}y"), "xy");
+    assert_eq!(
+        sanitize_log_line("\x1b]0;unterminated\x1b[32mok\x1b[0m"),
+        "\x1b[32mok\x1b[0m"
+    );
+    assert_eq!(strip_ansi("a\x1b[31漢字"), "a漢字");
 }
 
 #[test]
@@ -2665,14 +2676,30 @@ fn watch_telemetry_leads_with_plain_coverage_warnings() {
 
 #[test]
 fn slurm_memory_and_byte_formatting() {
-    assert_eq!(parse_slurm_memory("1452K"), Some(1452 * 1024));
-    assert_eq!(parse_slurm_memory("2.5G"), Some(2_684_354_560));
-    assert_eq!(parse_slurm_memory("512"), Some(512));
-    assert_eq!(parse_slurm_memory(""), None);
-    assert_eq!(parse_slurm_memory("n/a"), None);
+    use crate::memory::parse_memory_bytes;
+
+    assert_eq!(parse_memory_bytes("1452K"), Some(1452 * 1024));
+    assert_eq!(parse_memory_bytes("2.5G"), Some(2_684_354_560));
+    assert_eq!(parse_memory_bytes("512"), Some(512));
+    assert_eq!(parse_memory_bytes("4KiB"), Some(4 * 1024));
+    assert_eq!(parse_memory_bytes("2GiB"), Some(2 * 1024 * 1024 * 1024));
+    assert_eq!(parse_memory_bytes("1P"), Some(1024_u64.pow(5)));
+    assert_eq!(parse_memory_bytes(""), None);
+    assert_eq!(parse_memory_bytes("n/a"), None);
     assert_eq!(format_bytes_compact(41 * 1024 * 1024 * 1024), "41G");
     assert_eq!(format_bytes_compact(1_610_612_736), "1.5G");
     assert_eq!(format_bytes_compact(512), "512B");
+
+    // End-to-end check: `watch_telemetry_from_stats` uses shared `parse_memory_bytes`,
+    // handling `KiB`, `GiB`, and `P` suffixes cleanly.
+    let mut snapshot = stats_snapshot_with_cpu(None, false);
+    snapshot.steps = vec![
+        step_with_max_rss("4096KiB"),
+        step_with_max_rss("2GiB"),
+        step_with_max_rss("1P"),
+    ];
+    let telemetry = watch_telemetry_from_stats(&snapshot, 0, false).expect("telemetry");
+    assert_eq!(telemetry.max_rss_bytes, Some(1024_u64.pow(5)));
 }
 
 #[test]

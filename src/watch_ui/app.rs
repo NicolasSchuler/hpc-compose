@@ -4,8 +4,7 @@ use super::display::FrameRenderer;
 use super::frame::render_watch_frame_model;
 use super::input::{TerminalEventSource, WatchEventSource, WatchInput, WatchKey};
 use super::jobs::{
-    ListedJobState, WatchObservation, discover_job_list, same_job, switchable_job_list,
-    watch_service_graph,
+    ListedJobState, WatchObservation, same_job, switchable_job_list, watch_service_graph,
 };
 use super::liveness::LivenessBadge;
 use super::preferences::WatchPrefs;
@@ -96,30 +95,11 @@ pub(super) fn prepare_archive_watch_config<'a>(
     record: &SubmissionRecord,
     initial_service: Option<&'a str>,
     lines: usize,
-    mut prefs: WatchPrefs,
+    prefs: WatchPrefs,
     options: &SchedulerOptions,
 ) -> Result<WatchLoopConfig<'a>> {
-    prefs.archive_mode = true;
-    prefs.readonly = true;
     let style = prefs.resolved_style(StyleContext::stdout());
-    let initial = WatchObservation::load(record, &prefs, options)?;
-    let service_graph = Some(watch_service_graph(record, &initial.snapshot));
-    let (jobs, jobs_total) = prefs
-        .archive_root
-        .as_deref()
-        .map(|root| discover_job_list(record, Some(root)))
-        .unwrap_or_default();
-    Ok(WatchLoopConfig {
-        initial,
-        initial_service,
-        lines,
-        hold_on_exit: HoldOnExit::Always,
-        prefs,
-        style,
-        service_graph,
-        jobs,
-        jobs_total,
-    })
+    WatchLoopConfig::for_archive(record, initial_service, lines, prefs, style, options)
 }
 
 /// Opens the watch TUI in offline read-only archive replay mode (`watch --archive-root`).
