@@ -1,15 +1,17 @@
+//! Local container-engine execution helpers for `--local` runs.
+
 use std::env;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::repository::{
+use crate::cli::OutputFormat;
+use crate::context::ResolvedContext;
+use crate::job::repository::{
     SubmissionBackend, SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
     build_submission_record_with_backend_and_options, write_submission_record_with_script_bytes,
 };
-use hpc_compose::planner::ServicePlacementMode;
-use hpc_compose::runtime_plan::RuntimePlan;
+use crate::planner::ServicePlacementMode;
+use crate::runtime_plan::RuntimePlan;
+use anyhow::{Context, Result, bail};
 
 use super::common::{
     PrepareFlags, ensure_batch_submission_supported, latest_record_path, requested_walltime,
@@ -54,7 +56,7 @@ pub(super) fn ensure_local_host_supported() -> Result<()> {
 pub(super) fn ensure_local_plan_supported(plan: &RuntimePlan) -> Result<()> {
     if !matches!(
         plan.runtime.backend,
-        hpc_compose::spec::RuntimeBackend::Pyxis | hpc_compose::spec::RuntimeBackend::Apptainer
+        crate::spec::RuntimeBackend::Pyxis | crate::spec::RuntimeBackend::Apptainer
     ) {
         bail!(
             "--local currently supports only runtime.backend=pyxis or runtime.backend=apptainer; got runtime.backend={}",
@@ -99,16 +101,16 @@ pub(super) fn warn_local_ignored_scheduler_settings(plan: &RuntimePlan) {
         .iter()
         .any(|arg| arg.contains("reservation"))
     {
-        hpc_compose::diagnostics::warn("--local ignores reservation-related slurm.submit_args");
+        crate::diagnostics::warn("--local ignores reservation-related slurm.submit_args");
     }
     if plan.slurm.reservation.is_some() {
-        hpc_compose::diagnostics::warn("--local ignores slurm.reservation");
+        crate::diagnostics::warn("--local ignores slurm.reservation");
     }
     if plan.slurm.licenses.is_some() {
-        hpc_compose::diagnostics::warn("--local ignores slurm.licenses");
+        crate::diagnostics::warn("--local ignores slurm.licenses");
     }
     if plan.slurm.error.is_some() {
-        hpc_compose::diagnostics::warn(
+        crate::diagnostics::warn(
             "--local ignores slurm.error and writes batch stderr into the local batch log",
         );
     }

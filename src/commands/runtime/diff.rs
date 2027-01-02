@@ -1,9 +1,10 @@
+//! Job-to-job, job-to-spec, and multi-job matrix diff orchestration (`diff`).
+
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
-use hpc_compose::cli::CsvOutputFormat;
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::{
+use crate::cli::CsvOutputFormat;
+use crate::context::ResolvedContext;
+use crate::job::{
     diagnosis::{
         build_job_diff_report_with_archive_mode, build_job_matrix_report_with_options,
         build_spec_diff_report,
@@ -13,6 +14,7 @@ use hpc_compose::job::{
         load_submission_record_from_archive_root, load_submission_records_from_archive_root,
     },
 };
+use anyhow::{Context, Result, bail};
 
 use super::common::{
     DiffOutputFormat, open_html_in_browser, private_open_html_path, quote_job_list_for_display,
@@ -320,8 +322,8 @@ pub(crate) fn diff_matrix(context: ResolvedContext, options: DiffMatrixOptions) 
 mod tests {
     use std::fs;
 
-    use hpc_compose::context::{ResolveRequest, resolve};
-    use hpc_compose::job::repository::{
+    use crate::context::{ResolveRequest, resolve};
+    use crate::job::repository::{
         SubmissionRecordBuildOptions, build_submission_record_with_options,
         effective_config_snapshot_yaml, write_submission_record,
     };

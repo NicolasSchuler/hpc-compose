@@ -1,12 +1,14 @@
+//! Failure diagnosis and log-excerpt orchestration (`debug`).
+
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::{
+use crate::cli::OutputFormat;
+use crate::context::ResolvedContext;
+use crate::job::{
     observations::{SchedulerOptions, build_status_snapshot_from_record, ps_snapshot_from_status},
     repository::load_submission_record_from_archive_root,
 };
+use anyhow::{Context, Result, bail};
 
 use super::common::resolve_tracked_record;
 use crate::commands::load::{self, load_discovered_cluster_profile};
@@ -274,7 +276,7 @@ pub(crate) fn debug(context: ResolvedContext, options: DebugOptions) -> Result<(
 pub(super) use super::secrets::resolve_context_for_tracked_compose;
 
 fn build_debug_summary(
-    status: &hpc_compose::job::observations::StatusSnapshot,
+    status: &crate::job::observations::StatusSnapshot,
     next_command: String,
     diagnosis: Option<crate::terminal_state::RunDiagnosis>,
 ) -> DebugSummary {
@@ -343,9 +345,9 @@ fn emit_debug_report(
             }
             print_debug_summary(&report.summary, &report.recommendation);
             if let Some(status) = report.status.as_ref() {
-                // `status` renders the job header and the service table once
-                // (`ANA-17`, `CLI-20`). The diagnosis is above and the logs
-                // follow below, so both are left out here.
+                // `status` renders the job header and the service table once.
+                // The diagnosis is above and the logs follow below, so both are
+                // left out here.
                 output::print_status_view(
                     status,
                     None,
@@ -360,14 +362,14 @@ fn emit_debug_report(
             } else if let Some(ps) = report.ps.as_ref() {
                 println!(
                     "{}",
-                    hpc_compose::term::styled_label(
+                    crate::term::styled_label(
                         "compose file",
                         &report.compose_file.display().to_string()
                     )
                 );
                 println!(
                     "{}",
-                    hpc_compose::term::styled_section_header("Per-service state:")
+                    crate::term::styled_section_header("Per-service state:")
                 );
                 output::print_ps_snapshot(ps, true, None)
                     .context("failed to write debug ps output")?;
@@ -385,7 +387,7 @@ fn emit_debug_report(
             } else {
                 output::write_no_logs(
                     &mut std::io::stdout(),
-                    &hpc_compose::term::StyleContext::stdout(),
+                    &crate::term::StyleContext::stdout(),
                     archive_mode,
                     report
                         .status
@@ -440,7 +442,7 @@ fn failure_line<'a>(logs: &'a [DebugLogTail], service: &str) -> Option<&'a str> 
 fn build_debug_verdict(report: &DebugReport) -> Option<String> {
     let status = report.status.as_ref()?;
     let job_id = &status.record.job_id;
-    let style = hpc_compose::term::StyleContext::stdout();
+    let style = crate::term::StyleContext::stdout();
     if let Some(failed) = status.failed_service() {
         let exit_detail = failed
             .last_exit_code
@@ -521,7 +523,7 @@ fn print_debug_log_tail(label: &str, log: &DebugLogTail) {
     println!();
     println!(
         "{} {}",
-        hpc_compose::term::styled_section_header(&format!("{label} log:")),
+        crate::term::styled_section_header(&format!("{label} log:")),
         log.path.display(),
     );
     if let Some(note) = &log.note {
@@ -538,7 +540,7 @@ fn tail_file_lines(path: &Path, lines: usize) -> Result<Vec<String>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    Ok(hpc_compose::job::observations::tail_lines(path, lines).unwrap_or_default())
+    Ok(crate::job::observations::tail_lines(path, lines).unwrap_or_default())
 }
 
 /// Chooses the debug summary's next command and closing recommendation. A
@@ -547,7 +549,7 @@ fn tail_file_lines(path: &Path, lines: usize) -> Result<Vec<String>> {
 /// states fall back to the generic failed/terminal/active guidance.
 fn debug_guidance(
     diagnosis_context: output::DiagnosisContext<'_>,
-    snapshot: &hpc_compose::job::observations::StatusSnapshot,
+    snapshot: &crate::job::observations::StatusSnapshot,
     service: Option<&str>,
     preflight_was_run: bool,
     diagnosis: Option<&crate::terminal_state::RunDiagnosis>,
@@ -675,8 +677,8 @@ fn debug_guidance(
             format!("The tracked job is terminal. Use `{next}` to review the run.")
         };
         (next, recommendation)
-    } else if snapshot.scheduler.source == hpc_compose::job::repository::SchedulerSource::LocalOnly
-        && snapshot.record.backend == hpc_compose::job::repository::SubmissionBackend::Slurm
+    } else if snapshot.scheduler.source == crate::job::repository::SchedulerSource::LocalOnly
+        && snapshot.record.backend == crate::job::repository::SubmissionBackend::Slurm
     {
         let next = format!("hpc-compose status{target}");
         (

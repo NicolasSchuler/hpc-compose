@@ -1,12 +1,14 @@
+//! Site readiness verification for `doctor readiness`.
+
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::readiness_util::{
+use crate::cli::OutputFormat;
+use crate::context::ResolvedContext;
+use crate::readiness_util::{
     ReadinessProbeDescription, ReadinessProbeResult, describe_readiness_probe, run_readiness_probe,
 };
-use hpc_compose::runtime_plan::{RuntimePlan, RuntimeService};
+use crate::runtime_plan::{RuntimePlan, RuntimeService};
+use anyhow::{Context, Result, bail};
 
 use super::checks::service_not_found_message;
 use crate::commands::load;
@@ -195,15 +197,15 @@ fn print_readiness_doctor_text(output: &ReadinessDoctorOutput) {
     }
 }
 
-fn readiness_target_label(target: &hpc_compose::readiness_util::ReadinessProbeTarget) -> String {
+fn readiness_target_label(target: &crate::readiness_util::ReadinessProbeTarget) -> String {
     match target {
-        hpc_compose::readiness_util::ReadinessProbeTarget::Sleep { seconds } => {
+        crate::readiness_util::ReadinessProbeTarget::Sleep { seconds } => {
             format!("sleep {seconds}s")
         }
-        hpc_compose::readiness_util::ReadinessProbeTarget::Tcp { host, port } => {
+        crate::readiness_util::ReadinessProbeTarget::Tcp { host, port } => {
             format!("{host}:{port}")
         }
-        hpc_compose::readiness_util::ReadinessProbeTarget::Log { pattern, log_file } => {
+        crate::readiness_util::ReadinessProbeTarget::Log { pattern, log_file } => {
             format!(
                 "pattern {:?} in {}",
                 pattern,
@@ -213,7 +215,7 @@ fn readiness_target_label(target: &hpc_compose::readiness_util::ReadinessProbeTa
                     .unwrap_or_else(|| "<log file required for --run>".to_string())
             )
         }
-        hpc_compose::readiness_util::ReadinessProbeTarget::Http {
+        crate::readiness_util::ReadinessProbeTarget::Http {
             url,
             expected_status,
         } => {
@@ -233,7 +235,7 @@ mod tests {
             false,
             ReadinessProbeDescription {
                 probe_type: "log",
-                target: hpc_compose::readiness_util::ReadinessProbeTarget::Log {
+                target: crate::readiness_util::ReadinessProbeTarget::Log {
                     pattern: "READY".to_string(),
                     log_file: None,
                 },

@@ -1,12 +1,14 @@
+//! Image cache management commands (`cache list`, `inspect`, `prune`, `sign`).
+
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
-use hpc_compose::cache::{
+use crate::cache::{
     CacheEntryKind, CachePrunePlan, execute_prune_plan, plan_prune_all_unused, plan_prune_by_age,
     scan_cache,
 };
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::{ResolvedContext, ValueSource};
+use crate::cli::OutputFormat;
+use crate::context::{ResolvedContext, ValueSource};
+use anyhow::{Context, Result};
 
 use crate::commands::load;
 use crate::output::{cache as output_cache, common as output_common};
@@ -250,7 +252,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
 
-    use hpc_compose::context::{ResolvedBinaries, ResolvedValue, ValueSource};
+    use crate::context::{ResolvedBinaries, ResolvedValue, ValueSource};
 
     fn write_compose(root: &std::path::Path) -> PathBuf {
         let local_image = root.join("local.sqsh");

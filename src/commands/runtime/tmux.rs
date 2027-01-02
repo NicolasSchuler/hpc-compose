@@ -1,8 +1,10 @@
+//! Detached tmux session creation and log-pane dashboard helpers.
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::job::{observations::selected_service_logs, repository::SubmissionRecord};
 use anyhow::{Context, Result, bail};
-use hpc_compose::job::{observations::selected_service_logs, repository::SubmissionRecord};
 use serde::{Deserialize, Serialize};
 
 use crate::term::StyleContext;

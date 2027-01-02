@@ -2,10 +2,10 @@
 
 use std::path::Path;
 
+use crate::cache::{load_manifest_if_exists, manifest_path_for};
+use crate::planner::ImageSource;
+use crate::runtime_plan::{RuntimePlan, base_image_path_for_backend};
 use anyhow::Result;
-use hpc_compose::cache::{load_manifest_if_exists, manifest_path_for};
-use hpc_compose::planner::ImageSource;
-use hpc_compose::runtime_plan::{RuntimePlan, base_image_path_for_backend};
 
 use crate::cache::observation::{artifact_presence, reuse_expectation};
 use crate::domain::registry_host_for_remote;

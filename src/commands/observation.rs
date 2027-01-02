@@ -1,3 +1,6 @@
+//! Dispatch handlers for live observation commands (`status`, `ps`, `logs`,
+//! `events`, `watch`, `debug`, and `stats`).
+
 use super::{
     BinaryOverrides, GlobalCommandOptions, ObservationCommand, OutputFormat, PathBuf,
     ResolvedContext, Result, WatchMode, detail_enabled, has_long_flag, resolve_command_context,
@@ -153,7 +156,7 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
                 args.query_bins.into_binary_overrides(),
                 None,
             )?;
-            let resolved_notify = hpc_compose::cli::TerminalNotificationMode::resolve(args.notify);
+            let resolved_notify = crate::cli::TerminalNotificationMode::resolve(args.notify);
             let notify_mode = resolved_notify.is_enabled().then_some(resolved_notify);
             let cwd = std::env::current_dir().ok();
             let local_files = context
@@ -213,7 +216,7 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
                         cols: args.cast_cols,
                         rows: args.cast_rows,
                     },
-                    notify: hpc_compose::cli::TerminalNotificationMode::resolve(args.notify),
+                    notify: crate::cli::TerminalNotificationMode::resolve(args.notify),
                     receipt: runtime::EndOfRunReceipt::from_flags(options.quiet, args.no_receipt),
                     hint_remote: args.hint_remote,
                     hint_files: args.hint_file,

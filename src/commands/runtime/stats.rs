@@ -1,10 +1,11 @@
+//! Resource utilization statistics and metrics probe orchestration (`stats`).
+
 use std::io;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
-use hpc_compose::cli::{OutputFormat, StatsOutputFormat};
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::{
+use crate::cli::{OutputFormat, StatsOutputFormat};
+use crate::context::ResolvedContext;
+use crate::job::{
     measurements::{
         MetricsProbeOptions, StatsOptions, build_metrics_probe_report,
         build_stats_snapshot_from_record, build_untracked_stats_snapshot,
@@ -13,6 +14,7 @@ use hpc_compose::job::{
     observations::SchedulerOptions,
     repository::load_submission_record_from_archive_root,
 };
+use anyhow::{Context, Result, bail};
 
 #[cfg(test)]
 use super::common::tracked_job_hint;
@@ -208,8 +210,8 @@ pub(crate) fn stats(context: ResolvedContext, options: StatsCommandOptions) -> R
     let default_no_flags = !summary && !by_phase && !accounting && parsed_window.is_none();
     let offline_mode = archive_root.is_some() || render.offline;
     let local_state_terminal = record.as_ref().is_some_and(|rec| {
-        hpc_compose::job::observations::load_runtime_state_bounded(rec, archive_root.as_deref())
-            .is_some_and(|state| hpc_compose::job::observations::runtime_state_is_terminal(&state))
+        crate::job::observations::load_runtime_state_bounded(rec, archive_root.as_deref())
+            .is_some_and(|state| crate::job::observations::runtime_state_is_terminal(&state))
     });
     let auto_promote_summary =
         default_no_flags && resolved_format != StatsOutputFormat::Csv && local_state_terminal;
@@ -232,7 +234,7 @@ pub(crate) fn stats(context: ResolvedContext, options: StatsCommandOptions) -> R
                 &stats_options,
                 archive_root.is_some(),
             )?;
-            // ANA-09: if the live scheduler revealed a terminal job (even when
+            // If the live scheduler revealed a terminal job (even when
             // `state.json` was absent or stale), promote default `stats` to the
             // run summary so post-run 0% snapshots do not dominate the output.
             if default_no_flags

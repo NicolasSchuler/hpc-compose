@@ -1,19 +1,22 @@
+//! Job preparation, duplicate-submission guards, and Slurm/local launch
+//! orchestration (`up`).
+
 use std::env;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
+use crate::cli::{HoldOnExit, OutputFormat, WatchMode};
+use crate::context::ResolvedContext;
 use anyhow::{Context, Result};
-use hpc_compose::cli::{HoldOnExit, OutputFormat, WatchMode};
-use hpc_compose::context::ResolvedContext;
 
-use hpc_compose::job::{
+use crate::job::{
     observations::{SchedulerOptions, wait_for_job_start},
     repository::{
         SubmissionBackend, SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
     },
 };
-use hpc_compose::render::RenderTarget;
-use hpc_compose::runtime_plan::RuntimePlan;
+use crate::render::RenderTarget;
+use crate::runtime_plan::RuntimePlan;
 
 use super::common::{
     MetricsOverrides, PrepareFlags, ensure_batch_submission_supported, ensure_not_interrupted,
@@ -56,7 +59,7 @@ pub(crate) struct WatchOptions {
     pub mode: WatchMode,
     pub hold_on_exit: HoldOnExit,
     pub queue_warn_after_seconds: Option<u64>,
-    pub notify: hpc_compose::cli::TerminalNotificationMode,
+    pub notify: crate::cli::TerminalNotificationMode,
     /// Do not print the run receipt after a watched run (`--no-receipt`).
     pub no_receipt: bool,
 }
@@ -67,7 +70,7 @@ impl Default for WatchOptions {
             mode: WatchMode::Auto,
             hold_on_exit: HoldOnExit::Failure,
             queue_warn_after_seconds: None,
-            notify: hpc_compose::cli::TerminalNotificationMode::Auto,
+            notify: crate::cli::TerminalNotificationMode::Auto,
             no_receipt: false,
         }
     }
@@ -90,7 +93,7 @@ pub(crate) struct LaunchOptions {
     /// Watch, queue-warning, notification, and end-of-run receipt preferences.
     pub watch_options: WatchOptions,
     pub parent_job: Option<String>,
-    pub relation: hpc_compose::job::repository::LineageRelation,
+    pub relation: crate::job::repository::LineageRelation,
     pub wrap: Vec<String>,
 }
 
@@ -111,7 +114,7 @@ pub(crate) struct UpOptions {
     /// Watch, queue-warning, notification, and end-of-run receipt preferences.
     pub watch: WatchOptions,
     pub parent_job: Option<String>,
-    pub relation: hpc_compose::job::repository::LineageRelation,
+    pub relation: crate::job::repository::LineageRelation,
     pub wrap: Vec<String>,
 }
 
@@ -165,10 +168,10 @@ fn print_slurm_submit_outcome(
                 .and_then(|job| job.persisted.then(|| latest_record_path(&job.record)));
             match outcome.tracked_submission.as_ref() {
                 Some(job) if job.persisted => {}
-                Some(_) => hpc_compose::diagnostics::notice(
+                Some(_) => crate::diagnostics::notice(
                     "tracking metadata could not be written, so later status/logs commands will not auto-discover this submission",
                 ),
-                None => hpc_compose::diagnostics::warn(
+                None => crate::diagnostics::warn(
                     "sbatch output did not include a numeric Slurm job id, so status/logs/watch are not trackable for this submission",
                 ),
             }
@@ -214,7 +217,7 @@ fn watch_slurm_submission(
         .filter(|job| job.persisted)
         .map(|job| &job.record)
     else {
-        hpc_compose::diagnostics::notice("skipping watch because the submission is not trackable");
+        crate::diagnostics::notice("skipping watch because the submission is not trackable");
         return Ok(());
     };
     let scheduler_options = SchedulerOptions {
@@ -376,7 +379,7 @@ fn launch_with_options_and_lock(
             &runtime_plan,
             &effective_config_yaml,
         ) {
-            hpc_compose::diagnostics::warn(&advice);
+            crate::diagnostics::warn(&advice);
         }
     }
 
@@ -698,7 +701,7 @@ fn guard_against_active_duplicate_submission(
             let trimmed = answer.trim();
             Ok(trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes"))
         },
-        hpc_compose::diagnostics::warn,
+        crate::diagnostics::warn,
     )
 }
 
@@ -715,8 +718,7 @@ pub(super) fn guard_against_active_duplicate_submission_with_prompt(
         yes,
         interactive,
     } = options;
-    let Some(latest) =
-        hpc_compose::job::repository::load_submission_record_optional(compose_file, None)
+    let Some(latest) = crate::job::repository::load_submission_record_optional(compose_file, None)
     else {
         return Ok(());
     };
@@ -726,29 +728,29 @@ pub(super) fn guard_against_active_duplicate_submission_with_prompt(
     // Always query Slurm rather than trusting local `state.json`: a requeued
     // job or job array can still be PENDING or RUNNING in Slurm after an
     // earlier attempt wrote a terminal local state file.
-    let status = hpc_compose::job::observations::probe_scheduler_status(
+    let status = crate::job::observations::probe_scheduler_status(
         &latest.job_id,
         &SchedulerOptions {
             squeue_bin: context.binaries.squeue.value.clone(),
             sacct_bin: context.binaries.sacct.value.clone(),
         },
     );
-    let state = hpc_compose::job::observations::JobState::parse(&status.state);
+    let state = crate::job::observations::JobState::parse(&status.state);
     if !matches!(
         state,
-        hpc_compose::job::observations::JobState::Pending
-            | hpc_compose::job::observations::JobState::Running
-            | hpc_compose::job::observations::JobState::Configuring
-            | hpc_compose::job::observations::JobState::Requeued
-            | hpc_compose::job::observations::JobState::RequeueHold
-            | hpc_compose::job::observations::JobState::RequeueFed
+        crate::job::observations::JobState::Pending
+            | crate::job::observations::JobState::Running
+            | crate::job::observations::JobState::Configuring
+            | crate::job::observations::JobState::Requeued
+            | crate::job::observations::JobState::RequeueHold
+            | crate::job::observations::JobState::RequeueFed
     ) {
         return Ok(());
     }
     let now = crate::time_util::unix_timestamp_now();
     let age_secs = now.saturating_sub(latest.submitted_at);
     let age = crate::time_util::format_duration_human(age_secs);
-    let verb = if matches!(state, hpc_compose::job::observations::JobState::Running) {
+    let verb = if matches!(state, crate::job::observations::JobState::Running) {
         "started"
     } else {
         "queued"

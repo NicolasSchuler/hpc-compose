@@ -1,15 +1,18 @@
+//! Ad-hoc Slurm resource option parsing and synthetic plan construction for
+//! `alloc`, `run`, and `notebook`.
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::{Result, bail};
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::domain::is_ascii_identifier;
-use hpc_compose::planner::{PlanOptions, build_plan_with_options};
-use hpc_compose::runtime_plan::{RuntimePlan, build_runtime_plan};
-use hpc_compose::spec::{
+use crate::context::ResolvedContext;
+use crate::domain::is_ascii_identifier;
+use crate::planner::{PlanOptions, build_plan_with_options};
+use crate::runtime_plan::{RuntimePlan, build_runtime_plan};
+use crate::spec::{
     ArtifactCollectPolicy, ArtifactsConfig, CommandSpec, ComposeSpec, DependsOnSpec,
     EnvironmentSpec, ModuleEnvSpec, RuntimeConfig, ServiceSlurmConfig, ServiceSpec, SlurmConfig,
 };
+use anyhow::{Result, bail};
 
 use crate::tracked_paths::{DATASET_CONTAINER_DIR, OUTPUT_CONTAINER_DIR};
 

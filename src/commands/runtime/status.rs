@@ -1,14 +1,17 @@
+//! Live job status, process listing, and interactive watch dashboard handlers
+//! (`status`, `ps`, `watch`).
+
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
-use hpc_compose::cli::{HoldOnExit, OutputFormat, WatchMode};
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::{
+use crate::cli::{HoldOnExit, OutputFormat, WatchMode};
+use crate::context::ResolvedContext;
+use crate::job::{
     diagnosis::build_status_snapshot_with_verification,
     measurements::{StatsOptions, build_stats_snapshot_from_record_bounded},
     observations::{SchedulerOptions, build_array_status_snapshot, build_ps_snapshot_from_record},
     repository::load_submission_record_from_archive_root,
 };
+use anyhow::{Context, Result};
 
 use super::common::{
     observation_record, resolve_tracked_record, tracked_job_hint, watch_with_fallback,
@@ -194,11 +197,11 @@ pub(crate) fn ps(
 pub(crate) struct WatchCommandOptions {
     pub(crate) archive_root: Option<PathBuf>,
     pub(crate) readonly: bool,
-    pub(crate) glyphs: hpc_compose::cli::WatchGlyphMode,
+    pub(crate) glyphs: crate::cli::WatchGlyphMode,
     pub(crate) replay: bool,
     pub(crate) export_cast: Option<PathBuf>,
     pub(crate) cast: watch_ui::CastExportOptions,
-    pub(crate) notify: hpc_compose::cli::TerminalNotificationMode,
+    pub(crate) notify: crate::cli::TerminalNotificationMode,
     /// Whether the watch ends with the run receipt.
     pub(crate) receipt: super::run_receipt::EndOfRunReceipt,
     pub(crate) hint_remote: Option<String>,

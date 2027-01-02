@@ -1,8 +1,10 @@
+//! Multi-phase execution simulation for `doctor phases`.
+
 use std::path::PathBuf;
 
+use crate::cli::OutputFormat;
+use crate::context::ResolvedContext;
 use anyhow::{Result, bail};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::ResolvedContext;
 
 use crate::commands::load;
 use crate::output;
@@ -79,7 +81,7 @@ pub(crate) fn doctor_phases(context: ResolvedContext, options: PhasesDoctorOptio
                 println!("  (no transitions matched)");
             } else {
                 for t in &report.transitions {
-                    let track_tag = if t.track == hpc_compose::spec::DEFAULT_PHASE_TRACK {
+                    let track_tag = if t.track == crate::spec::DEFAULT_PHASE_TRACK {
                         String::new()
                     } else {
                         format!(" [{}]", t.track)
@@ -127,7 +129,7 @@ pub(crate) fn doctor_phases(context: ResolvedContext, options: PhasesDoctorOptio
 }
 
 fn simulate_doctor_phases(
-    phases: &[hpc_compose::spec::PhaseSpec],
+    phases: &[crate::spec::PhaseSpec],
     target_service: String,
     log_file: PathBuf,
 ) -> Result<PhasesDoctorOutput> {
@@ -168,7 +170,7 @@ mod tests {
     #[test]
     fn simulate_doctor_phases_maps_simulation_report_into_output_dto() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
-        let phases: Vec<hpc_compose::spec::PhaseSpec> = serde_json::from_value(serde_json::json!([
+        let phases: Vec<crate::spec::PhaseSpec> = serde_json::from_value(serde_json::json!([
             {
                 "name": "warmup",
                 "enter": { "type": "marker" },

@@ -3,11 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::cluster::{MpiInstallationProfile, mpi_type_compatible_with_profile};
+use crate::planner::ExecutionSpec;
+use crate::runtime_plan::{RuntimePlan, RuntimeService};
+use crate::spec::{MpiProfile, ServiceFailurePolicy, SlurmConfig};
 use anyhow::{Context, Result, bail};
-use hpc_compose::cluster::{MpiInstallationProfile, mpi_type_compatible_with_profile};
-use hpc_compose::planner::ExecutionSpec;
-use hpc_compose::runtime_plan::{RuntimePlan, RuntimeService};
-use hpc_compose::spec::{MpiProfile, ServiceFailurePolicy, SlurmConfig};
 
 use crate::commands::doctor::checks::service_not_found_message;
 use crate::mpi_util::{preferred_mpi_type_description, resolved_rank_count};

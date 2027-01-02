@@ -10,16 +10,16 @@ use std::collections::BTreeMap;
 use std::env;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
-use hpc_compose::cluster::ClusterProfile;
-use hpc_compose::context::{ResolvedContext, ResourceProfile, ValueSource};
-use hpc_compose::diagnostics::{Level, Report};
-use hpc_compose::planner::{Plan, PlanOptions, build_plan_with_options};
-use hpc_compose::prepare::PrepareOptions;
-use hpc_compose::runtime_plan::{RuntimePlan, build_runtime_plan};
-use hpc_compose::spec::{
+use crate::cluster::ClusterProfile;
+use crate::context::{ResolvedContext, ResourceProfile, ValueSource};
+use crate::diagnostics::{Level, Report};
+use crate::planner::{Plan, PlanOptions, build_plan_with_options};
+use crate::prepare::PrepareOptions;
+use crate::runtime_plan::{RuntimePlan, build_runtime_plan};
+use crate::spec::{
     CommandSpec, ComposeInput, ComposeSpec, EffectiveComposeConfig, OverlayProvenance, ResolvedSpec,
 };
+use anyhow::{Context, Result, bail};
 
 /// Parsed CLI `--wrap <[SERVICE=]ARGV>` override.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,10 +194,10 @@ impl<'a> LoadRequest<'a> {
                 Err(err) => {
                     let Some(name) = err.chain().find_map(|cause| {
                         cause
-                            .downcast_ref::<hpc_compose::spec_error::SpecError>()
+                            .downcast_ref::<crate::spec_error::SpecError>()
                             .and_then(|spec_err| match spec_err {
-                                hpc_compose::spec_error::SpecError::MissingVariable { name }
-                                | hpc_compose::spec_error::SpecError::RequiredVariableUnset {
+                                crate::spec_error::SpecError::MissingVariable { name }
+                                | crate::spec_error::SpecError::RequiredVariableUnset {
                                     name,
                                     ..
                                 } => Some(name.clone()),
@@ -286,7 +286,7 @@ pub(crate) fn prepare_options_from(
         keep_failed_prep: request.keep_failed_prep,
         force_rebuild: request.force_rebuild,
         enroot_temp_dir: context.enroot_temp_dir.clone(),
-        verbose: Some(request.verbose || hpc_compose::prepare::prepare_verbose_enabled()),
+        verbose: Some(request.verbose || crate::prepare::prepare_verbose_enabled()),
         ..PrepareOptions::default()
     }
 }
@@ -353,7 +353,7 @@ fn validate_compose_input_paths(paths: &[PathBuf]) -> Result<()> {
             continue;
         }
         if path.is_dir() {
-            return Err(hpc_compose::exit::UsageError::new(format!(
+            return Err(crate::exit::UsageError::new(format!(
                 "compose file path '{}' is a directory, not a YAML file; pass a compose file path with -f <path/to/compose.yaml>",
                 path.display()
             ))
@@ -363,7 +363,7 @@ fn validate_compose_input_paths(paths: &[PathBuf]) -> Result<()> {
             && let Ok(raw) = std::fs::read_to_string(path)
             && is_yaml_effectively_empty(&raw)
         {
-            return Err(hpc_compose::exit::UsageError::new(format!(
+            return Err(crate::exit::UsageError::new(format!(
                 "compose file '{}' is empty; add a `services:` section (for example: services: {{ app: {{ image: alpine:3.20, command: [echo, hello] }} }})",
                 path.display()
             ))
@@ -462,7 +462,7 @@ pub(crate) fn cache_dir_home_advice(
     (message, remediation)
 }
 
-/// Enriches a preflight report with context-aware ergonomics (`CLI-14`, `CLI-27`):
+/// Enriches a preflight report with context-aware ergonomics:
 /// - Names concrete detected shared storage candidates (`$WORK`, `$SCRATCH`,
 ///   `ws_find`) and Linux shared-FS quota wording for `$HOME` cache-dir warnings.
 /// - On macOS, classifies missing default (`Builtin`) Slurm/container runtime
@@ -493,7 +493,7 @@ pub(crate) fn enrich_preflight_report(
         .ordered_services
         .iter()
         .filter(|service| {
-            let base = hpc_compose::runtime_plan::base_image_path_for_backend(
+            let base = crate::runtime_plan::base_image_path_for_backend(
                 &plan.cache_dir,
                 service,
                 plan.runtime.backend,
@@ -510,7 +510,7 @@ pub(crate) fn enrich_preflight_report(
     for mut item in std::mem::take(&mut report.items) {
         match item.kind.as_ref() {
             // Enrich HOME cache_dir warnings with concrete shared storage candidates.
-            Some(hpc_compose::diagnostics::ItemKind::CacheDirUnderHome { defaulted })
+            Some(crate::diagnostics::ItemKind::CacheDirUnderHome { defaulted })
                 if item.level == Level::Warn =>
             {
                 let (message, remediation) =
@@ -522,7 +522,7 @@ pub(crate) fn enrich_preflight_report(
             }
             // Suppress anonymous Docker Hub warning on macOS authoring-only
             // checks or when the service's base image is already cached locally.
-            Some(hpc_compose::diagnostics::ItemKind::MissingDockerHubCredentials { service })
+            Some(crate::diagnostics::ItemKind::MissingDockerHubCredentials { service })
                 if item.level == Level::Warn =>
             {
                 if macos_authoring_only || cached_services.contains(service.as_str()) {
@@ -532,7 +532,7 @@ pub(crate) fn enrich_preflight_report(
             // On macOS, missing default Builtin cluster/runtime binaries are
             // expected on an authoring laptop (consistent with `doctor`).
             // Explicit CLI/settings overrides still stay blockers.
-            Some(hpc_compose::diagnostics::ItemKind::MissingRequiredBinary { binary })
+            Some(crate::diagnostics::ItemKind::MissingRequiredBinary { binary })
                 if crate::platform::is_macos() && item.level == Level::Error =>
             {
                 if is_builtin_cluster_binary(binary, context) {
@@ -545,7 +545,7 @@ pub(crate) fn enrich_preflight_report(
                     ));
                 }
             }
-            Some(hpc_compose::diagnostics::ItemKind::PyxisSupportProbeFailed)
+            Some(crate::diagnostics::ItemKind::PyxisSupportProbeFailed)
                 if crate::platform::is_macos()
                     && item.level == Level::Error
                     && context.binaries.srun.source == ValueSource::Builtin =>
@@ -566,7 +566,7 @@ pub(crate) fn enrich_preflight_report(
 
 fn is_builtin_cluster_binary(binary: &str, context: &ResolvedContext) -> bool {
     let b = &context.binaries;
-    let is_builtin = |resolved: &hpc_compose::context::ResolvedValue<String>| {
+    let is_builtin = |resolved: &crate::context::ResolvedValue<String>| {
         resolved.source == ValueSource::Builtin && resolved.value == binary
     };
     is_builtin(&b.sbatch)
@@ -582,22 +582,20 @@ pub(crate) fn load_discovered_cluster_profile(
     context: &ResolvedContext,
 ) -> Result<Option<ClusterProfile>> {
     if let Some(configured) = context.cluster_profile.as_deref() {
-        return Ok(Some(hpc_compose::cluster::load_cluster_profile(
-            configured,
-        )?));
+        return Ok(Some(crate::cluster::load_cluster_profile(configured)?));
     }
     let start = context
         .compose_file
         .value
         .parent()
         .unwrap_or_else(|| Path::new("."));
-    hpc_compose::cluster::load_discovered_cluster_profile(start)
+    crate::cluster::load_discovered_cluster_profile(start)
 }
 
 #[cfg(test)]
 pub(crate) fn load_plan_from_path(path: &Path) -> Result<Plan> {
     let spec = ComposeSpec::load(path)?;
-    hpc_compose::planner::build_plan(path, spec)
+    crate::planner::build_plan(path, spec)
 }
 
 #[cfg(test)]

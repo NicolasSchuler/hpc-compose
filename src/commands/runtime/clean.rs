@@ -1,12 +1,14 @@
+//! Workspace and metadata cleanup planning and execution (`clean`).
+
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::{ResolvedContext, ValueSource};
-use hpc_compose::job::lifecycle::{
+use crate::cli::OutputFormat;
+use crate::context::{ResolvedContext, ValueSource};
+use crate::job::lifecycle::{
     CleanupMode, CleanupReport, build_cleanup_report, build_deep_cleanup_report,
     run_cleanup_report, run_deep_cleanup_report,
 };
+use anyhow::{Context, Result};
 
 use crate::commands::load;
 use crate::output;
@@ -162,7 +164,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tmpdir");
         let empty_dir = tmp.path().join("empty-no-compose");
         fs::create_dir_all(&empty_dir).expect("empty");
-        let empty_ctx = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+        let empty_ctx = crate::context::resolve(&crate::context::ResolveRequest {
             cwd: empty_dir,
             ..Default::default()
         })

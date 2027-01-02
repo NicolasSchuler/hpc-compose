@@ -3,13 +3,13 @@
 
 use std::path::PathBuf;
 
+use crate::cli::OutputFormat;
+use crate::context::ResolvedContext;
+use crate::planner::ImageSource;
+use crate::render::{RenderOptions, render_script_with_options};
+use crate::runtime_plan::build_runtime_plan;
+use crate::term;
 use anyhow::{Context, Result};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::planner::ImageSource;
-use hpc_compose::render::{RenderOptions, render_script_with_options};
-use hpc_compose::runtime_plan::build_runtime_plan;
-use hpc_compose::term;
 
 use super::check_strict_env;
 use crate::commands::load::{self, load_discovered_cluster_profile};
@@ -161,7 +161,7 @@ pub(crate) fn plan(context: ResolvedContext, options: PlanCommandOptions) -> Res
         OutputFormat::Text => {
             println!("{}", term::styled_success("spec is valid"));
             for warning in &cluster_warnings {
-                hpc_compose::diagnostics::warn(warning);
+                crate::diagnostics::warn(warning);
             }
             if tree {
                 output::print_plan_inspect_tree(&plan, &inspection)
@@ -227,7 +227,7 @@ pub(super) fn build_plan_hints(
             message: format!("cluster profile warning: {warning}"),
         });
     }
-    if let Some(info) = hpc_compose::lint::detect_missing_complete_on(runtime_plan) {
+    if let Some(info) = crate::lint::detect_missing_complete_on(runtime_plan) {
         let servers = info.servers_label();
         let clients = info.clients_label();
         let wait_clause = info.wait_clause();

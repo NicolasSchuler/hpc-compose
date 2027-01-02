@@ -3,12 +3,12 @@
 use std::io::Write;
 use std::path::Path;
 
+use crate::cli::OutputFormat;
+use crate::context::ResolvedContext;
+use crate::render::{ProvenanceSpan, RenderOptions, render_script_annotated};
+use crate::runtime_plan::build_runtime_plan;
+use crate::term;
 use anyhow::{Context, Result, bail};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::render::{ProvenanceSpan, RenderOptions, render_script_annotated};
-use hpc_compose::runtime_plan::build_runtime_plan;
-use hpc_compose::term;
 
 use crate::commands::load::{self, load_discovered_cluster_profile};
 use crate::output::common as output_common;

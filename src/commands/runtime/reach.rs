@@ -6,10 +6,10 @@
 //! connection multiplexing so an OTP login node only prompts once); `--open`
 //! runs that forward in the foreground (Ctrl-C to stop) and never daemonizes.
 
+use crate::cli::OutputFormat;
+use crate::context::ResolvedContext;
+use crate::job::observations::{SchedulerOptions, build_status_snapshot};
 use anyhow::{Context, Result, bail};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::observations::{SchedulerOptions, build_status_snapshot};
 
 use super::common::{resolve_tracked_record, tracked_job_hint};
 use crate::commands::load;
@@ -19,8 +19,8 @@ use crate::remote::{
     CONTROL_MASTER_SSH_OPTS, OTP_MULTIPLEX_NOTE, RemoteFollowupTarget,
     effective_remote_ssh_opts_for_context, ssh_forward_command, ssh_forward_command_with_opts,
 };
+use crate::spec::ReadinessSpec;
 use crate::{output, term};
-use hpc_compose::spec::ReadinessSpec;
 
 /// Port overrides for `reach`: `remote` is the service port on the compute
 /// node (`--port`), `local` the laptop-side tunnel port (`--local-port`).

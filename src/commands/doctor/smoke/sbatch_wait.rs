@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::process_probe;
 use anyhow::{Context, Result};
-use hpc_compose::process_probe;
 
 use crate::domain::{SbatchAckMode, parse_sbatch_ack};
 use crate::interrupt::InterruptedError;

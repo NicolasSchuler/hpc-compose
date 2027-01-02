@@ -1,12 +1,14 @@
+//! Job cancellation and teardown handlers (`cancel`, `down`) with confirmation
+//! details and local/Slurm state reconciliation.
+
 use std::env;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::{
+use crate::cli::OutputFormat;
+use crate::context::ResolvedContext;
+use crate::job::{
     archives::ArtifactExportOptions,
     observations::{
         JobState, SchedulerOptions, load_runtime_state, probe_scheduler_status,
@@ -17,6 +19,7 @@ use hpc_compose::job::{
         runtime_job_root_for_record,
     },
 };
+use anyhow::{Context, Result, bail};
 
 use super::common::{
     cancel_job_with_text_output, export_artifacts_with_progress, latest_record_path, purge_record,
@@ -111,7 +114,7 @@ fn slurm_job_already_terminal(context: &ResolvedContext, record: &SubmissionReco
         sacct_bin: context.binaries.sacct.value.clone(),
     };
     let status = probe_scheduler_status(&record.job_id, &scheduler_options);
-    status.source != hpc_compose::job::SchedulerSource::LocalOnly
+    status.source != crate::job::SchedulerSource::LocalOnly
         && (status.terminal || JobState::parse(&status.state).is_terminal())
 }
 
@@ -258,7 +261,7 @@ pub(crate) fn cancel(
                 .graceful_timeout
                 .unwrap_or_else(graceful_stop_timeout);
             if !json && !quiet {
-                hpc_compose::diagnostics::notice(format!(
+                crate::diagnostics::notice(format!(
                     "requested graceful stop for job {resolved_job_id} via {} (waiting up to {}s for supervisor teardown)",
                     req_path.display(),
                     timeout.as_secs()
@@ -300,7 +303,7 @@ pub(crate) fn cancel(
             && let Some(export_dir) =
                 maybe_auto_export_artifacts(Some(record), teardown.no_export, !json && !quiet)?
         {
-            hpc_compose::diagnostics::notice(format!(
+            crate::diagnostics::notice(format!(
                 "exported tracked artifacts to {} before teardown (pass --no-export to skip)",
                 export_dir.display()
             ));
@@ -316,7 +319,7 @@ pub(crate) fn cancel(
             && let Some(export_dir) =
                 maybe_auto_export_artifacts(record.as_ref(), teardown.no_export, !json && !quiet)?
         {
-            hpc_compose::diagnostics::notice(format!(
+            crate::diagnostics::notice(format!(
                 "exported tracked artifacts to {} before teardown (pass --no-export to skip)",
                 export_dir.display()
             ));
@@ -374,7 +377,7 @@ pub(crate) fn cancel(
                                 crate::job::lifecycle::ScancelFailure::job_already_gone,
                             ) =>
                 {
-                    hpc_compose::diagnostics::notice(format!(
+                    crate::diagnostics::notice(format!(
                         "{err}; Slurm no longer tracks job {resolved_job_id}, so teardown continues and removes its tracked metadata"
                     ));
                     (false, None)

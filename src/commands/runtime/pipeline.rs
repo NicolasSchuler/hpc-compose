@@ -4,15 +4,15 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::repository::{JobProvenance, sha256_bytes};
-use hpc_compose::prepare::{PrepareSummary, prepare_runtime_plan_with_reporter};
-use hpc_compose::render::{
+use crate::context::ResolvedContext;
+use crate::job::repository::{JobProvenance, sha256_bytes};
+use crate::prepare::{PrepareSummary, prepare_runtime_plan_with_reporter};
+use crate::render::{
     LocalRenderOptions, RenderOptions, RenderTarget, render_local_script_with_options,
     render_script_for_target,
 };
-use hpc_compose::runtime_plan::RuntimePlan;
+use crate::runtime_plan::RuntimePlan;
+use anyhow::{Context, Result};
 
 use super::common::{
     PrepareFlags, attach_resolved_artifact_provenance, collect_submit_provenance,
@@ -298,7 +298,7 @@ mod tests {
         )
         .expect("compose");
 
-        let context = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+        let context = crate::context::resolve(&crate::context::ResolveRequest {
             cwd: root.to_path_buf(),
             compose_file_override: Some(compose.clone()),
             ..Default::default()

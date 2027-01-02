@@ -171,7 +171,7 @@ fn dev_watch_inference_uses_directory_mounts_and_explicit_roots() {
 
 #[test]
 fn smoke_evaluation_rejects_missing_readiness_and_completion() {
-    let snapshot = hpc_compose::job::observations::StatusSnapshot {
+    let snapshot = crate::job::observations::StatusSnapshot {
         record: SubmissionRecord {
             schema_version: 2,
             backend: SubmissionBackend::Slurm,
@@ -201,9 +201,9 @@ fn smoke_evaluation_rejects_missing_readiness_and_completion() {
             lineage: None,
             cluster_profile: None,
         },
-        scheduler: hpc_compose::job::observations::SchedulerStatus {
+        scheduler: crate::job::observations::SchedulerStatus {
             state: "COMPLETED".into(),
-            source: hpc_compose::job::repository::SchedulerSource::Sacct,
+            source: crate::job::repository::SchedulerSource::Sacct,
             terminal: true,
             failed: false,
             detail: None,
@@ -212,13 +212,13 @@ fn smoke_evaluation_rejects_missing_readiness_and_completion() {
         array: None,
         verification: None,
         log_dir: PathBuf::from("/tmp/logs"),
-        batch_log: hpc_compose::job::observations::BatchLogStatus {
+        batch_log: crate::job::observations::BatchLogStatus {
             path: PathBuf::from("slurm-123.out"),
             present: true,
             updated_at: None,
             updated_age_seconds: None,
         },
-        services: vec![hpc_compose::job::observations::PsServiceRow {
+        services: vec![crate::job::observations::PsServiceRow {
             service_name: "api".into(),
             path: PathBuf::from("api.log"),
             present: true,
@@ -311,8 +311,8 @@ fn completed_preemption_snapshot(
     is_resume: Option<bool>,
     resume_dir: Option<PathBuf>,
     assertion_failures: Vec<String>,
-) -> hpc_compose::job::observations::StatusSnapshot {
-    hpc_compose::job::observations::StatusSnapshot {
+) -> crate::job::observations::StatusSnapshot {
+    crate::job::observations::StatusSnapshot {
         record: SubmissionRecord {
             schema_version: 2,
             backend: SubmissionBackend::Slurm,
@@ -342,9 +342,9 @@ fn completed_preemption_snapshot(
             lineage: None,
             cluster_profile: None,
         },
-        scheduler: hpc_compose::job::observations::SchedulerStatus {
+        scheduler: crate::job::observations::SchedulerStatus {
             state: "COMPLETED".into(),
-            source: hpc_compose::job::repository::SchedulerSource::Sacct,
+            source: crate::job::repository::SchedulerSource::Sacct,
             terminal: true,
             failed: false,
             detail: None,
@@ -353,13 +353,13 @@ fn completed_preemption_snapshot(
         array: None,
         verification: None,
         log_dir: PathBuf::from("/tmp/logs"),
-        batch_log: hpc_compose::job::observations::BatchLogStatus {
+        batch_log: crate::job::observations::BatchLogStatus {
             path: PathBuf::from("slurm-123.out"),
             present: true,
             updated_at: None,
             updated_age_seconds: None,
         },
-        services: vec![hpc_compose::job::observations::PsServiceRow {
+        services: vec![crate::job::observations::PsServiceRow {
             service_name: "api".into(),
             path: PathBuf::from("api.log"),
             present: true,
@@ -385,7 +385,7 @@ fn completed_preemption_snapshot(
             finished_at: Some(20),
             stop_reason: None,
             duration_seconds: Some(10),
-            assertions: Some(hpc_compose::job::observations::ServiceAssertionStatus {
+            assertions: Some(crate::job::observations::ServiceAssertionStatus {
                 configured: true,
                 status: Some(if assertion_failures.is_empty() {
                     "passed".into()
@@ -561,7 +561,7 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
     clean(
         context,
         CleanOptions {
-            mode: hpc_compose::job::lifecycle::CleanupMode::Age { age_days: 7 },
+            mode: crate::job::lifecycle::CleanupMode::Age { age_days: 7 },
             deep: false,
             disk_usage: true,
             dry_run: true,
@@ -1117,7 +1117,7 @@ fn local_watch_cancel_and_rollback_helpers_cover_terminal_paths() {
     .expect("watch");
     assert!(matches!(
         watch,
-        hpc_compose::job::observations::WatchOutcome::Completed(_)
+        crate::job::observations::WatchOutcome::Completed(_)
     ));
 
     let local_context = context_for(&compose, tmpdir.path());
@@ -1410,7 +1410,7 @@ fn runtime_wrappers_cover_success_paths_with_local_tracking() {
     clean(
         context,
         CleanOptions {
-            mode: hpc_compose::job::lifecycle::CleanupMode::Age { age_days: 0 },
+            mode: crate::job::lifecycle::CleanupMode::Age { age_days: 0 },
             deep: false,
             disk_usage: true,
             dry_run: true,

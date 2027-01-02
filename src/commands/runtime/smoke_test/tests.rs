@@ -486,7 +486,7 @@ fn smoke_test_direct_usage_guards_cover_invalid_flag_combinations() {
 #[test]
 fn smoke_test_wait_loops_phases_interrupts_and_dev_cluster_paths() {
     let (tmpdir, record) = sample_record("99200");
-    hpc_compose::job::repository::write_submission_record(&record).expect("write record");
+    crate::job::repository::write_submission_record(&record).expect("write record");
 
     let squeue_state = tmpdir.path().join("squeue.state");
     let sacct_state = tmpdir.path().join("sacct.state");

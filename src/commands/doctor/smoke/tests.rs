@@ -4,16 +4,16 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::cluster::MpiInstallationProfile;
-use hpc_compose::context::{ResolvedBinaries, ResolvedContext, ResolvedValue, ValueSource};
-use hpc_compose::planner::{ExecutionSpec, ImageSource, ServicePlacement};
-use hpc_compose::runtime_plan::{RuntimePlan, RuntimeService};
-use hpc_compose::spec::{
+use crate::cli::OutputFormat;
+use crate::cluster::MpiInstallationProfile;
+use crate::context::{ResolvedBinaries, ResolvedContext, ResolvedValue, ValueSource};
+use crate::planner::{ExecutionSpec, ImageSource, ServicePlacement};
+use crate::runtime_plan::{RuntimePlan, RuntimeService};
+use crate::spec::{
     MpiConfig, MpiProfile, MpiType, RuntimeConfig, ServiceFailurePolicy, ServiceSlurmConfig,
     SlurmConfig,
 };
+use anyhow::{Result, bail};
 
 use super::sbatch_wait::{
     SmokeScriptFile, cancel_timed_out_probe, parse_submitted_job_id, read_smoke_service_log,
@@ -638,7 +638,7 @@ fn fabric_smoke_text_output_includes_discovered_mpi_installations() {
         advertised_mpi_types: vec!["pmix".to_string()],
         discovered_mpi_installations: vec![MpiInstallationProfile {
             name: "openmpi-5".to_string(),
-            implementation: hpc_compose::spec::MpiImplementation::Openmpi,
+            implementation: crate::spec::MpiImplementation::Openmpi,
             version: Some("5.0.3".to_string()),
             ..Default::default()
         }],
@@ -858,7 +858,7 @@ fn temporary_smoke_script_is_private_and_cleans_up_on_early_error() {
 fn mpi_profile_warnings_reports_incompatible_type_unadvertised_and_missing_install() {
     let installs = vec![MpiInstallationProfile {
         name: "mpich-4".to_string(),
-        implementation: hpc_compose::spec::MpiImplementation::Mpich,
+        implementation: crate::spec::MpiImplementation::Mpich,
         version: Some("4.1".to_string()),
         ..Default::default()
     }];

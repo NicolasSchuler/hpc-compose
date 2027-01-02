@@ -1,3 +1,6 @@
+//! Dispatch handlers for lifecycle and storage commands (`down`, `cancel`,
+//! `restart`, `clean`, `cache`, and `workspace`).
+
 use super::{
     BinaryOverrides, CacheCommands, Context, GlobalCommandOptions, LifecycleCommand, PathBuf,
     ResolvedContext, Result, cache, confirm, explicit_file_flag, resolve_command_context, runtime,
@@ -86,7 +89,7 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
                         .timeout
                         .as_deref()
                         .map(|raw| {
-                            hpc_compose::job::observations::parse_compact_duration_for_flag(
+                            crate::job::observations::parse_compact_duration_for_flag(
                                 raw,
                                 "--timeout",
                             )
@@ -113,7 +116,7 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
                         .timeout
                         .as_deref()
                         .map(|raw| {
-                            hpc_compose::job::observations::parse_compact_duration_for_flag(
+                            crate::job::observations::parse_compact_duration_for_flag(
                                 raw,
                                 "--timeout",
                             )
@@ -249,7 +252,7 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
                 // Execution later deletes only this previewed candidate set.
                 let preview = if all_unused {
                     if file.is_empty() {
-                        return Err(hpc_compose::exit::UsageError::new(
+                        return Err(crate::exit::UsageError::new(
                             "--all-unused requires -f/--file so the current plan can define which artifacts are still referenced",
                         )
                         .into());
@@ -301,8 +304,8 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
         LifecycleCommand::Clean(args) => {
             let args = *args;
             let mode = match (args.age, args.all) {
-                (Some(age_days), _) => hpc_compose::job::lifecycle::CleanupMode::Age { age_days },
-                (None, true) => hpc_compose::job::lifecycle::CleanupMode::AllExceptLatest,
+                (Some(age_days), _) => crate::job::lifecycle::CleanupMode::Age { age_days },
+                (None, true) => crate::job::lifecycle::CleanupMode::AllExceptLatest,
                 (None, false) => {
                     return usage_error(
                         "clean requires either --age DAYS or --all (for example: `hpc-compose clean --age 30 --dry-run` or `hpc-compose clean --all --dry-run`)",
@@ -322,16 +325,16 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
             )?;
             if !args.dry_run {
                 let action = match (args.deep, mode) {
-                    (true, hpc_compose::job::lifecycle::CleanupMode::AllExceptLatest) => {
+                    (true, crate::job::lifecycle::CleanupMode::AllExceptLatest) => {
                         "remove tracked job residue except the latest run and orphaned per-job runtime cache dirs"
                     }
-                    (true, hpc_compose::job::lifecycle::CleanupMode::Age { .. }) => {
+                    (true, crate::job::lifecycle::CleanupMode::Age { .. }) => {
                         "remove tracked job residue by age and orphaned per-job runtime cache dirs"
                     }
-                    (false, hpc_compose::job::lifecycle::CleanupMode::AllExceptLatest) => {
+                    (false, crate::job::lifecycle::CleanupMode::AllExceptLatest) => {
                         "remove tracked job directories except the latest one"
                     }
-                    (false, hpc_compose::job::lifecycle::CleanupMode::Age { .. }) => {
+                    (false, crate::job::lifecycle::CleanupMode::Age { .. }) => {
                         "remove tracked job directories by age"
                     }
                 };
@@ -393,7 +396,7 @@ mod tests {
     use super::*;
     use std::fs;
 
-    use hpc_compose::context::{ResolveRequest, resolve};
+    use crate::context::{ResolveRequest, resolve};
 
     #[test]
     fn resolve_cache_list_dir_uses_spec_cache_dir_and_falls_back_only_when_implicit() {

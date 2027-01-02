@@ -1,9 +1,11 @@
+//! Shell completion script generation for Bash, Zsh, and Fish.
+
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 
+use crate::cli::build_cli_command;
 use anyhow::{Context, Result, bail};
 use clap_complete::Shell;
-use hpc_compose::cli::build_cli_command;
 
 const BASH_DYNAMIC_TEMPLATE: &str = include_str!("completions/bash_dynamic.bash");
 const ZSH_DYNAMIC_TEMPLATE: &str = include_str!("completions/zsh_dynamic.zsh");

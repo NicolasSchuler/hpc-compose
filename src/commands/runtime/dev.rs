@@ -1,3 +1,5 @@
+//! Development file-watching, change detection, and restart signaling (`dev`).
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -7,14 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
-use anyhow::{Result, bail};
-use hpc_compose::cli::{HoldOnExit, OutputFormat};
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::{
+use crate::cli::{HoldOnExit, OutputFormat};
+use crate::context::ResolvedContext;
+use crate::job::{
     observations::{SchedulerOptions, WatchOutcome, build_status_snapshot},
     repository::{SubmissionRecord, runtime_job_root_for_record},
 };
-use hpc_compose::runtime_plan::RuntimePlan;
+use crate::runtime_plan::RuntimePlan;
+use anyhow::{Result, bail};
 
 use super::common::PrepareFlags;
 use super::local::{
@@ -592,7 +594,7 @@ fn spawn_dev_file_watch(
             if !changes.is_empty()
                 && let Err(err) = write_dev_restart_request(&control_dir, &changes.services)
             {
-                hpc_compose::diagnostics::warn(format!(
+                crate::diagnostics::warn(format!(
                     "failed to write dev restart request in {}: {err}",
                     control_dir.display()
                 ));
@@ -654,7 +656,7 @@ fn finish_dev_tui(
         Err(err) => {
             // The UI failure is the primary error; still report a failed stop.
             if let Err(stop_err) = stopped {
-                hpc_compose::diagnostics::warn(format!(
+                crate::diagnostics::warn(format!(
                     "failed to stop local dev job {}: {stop_err:#}",
                     record.job_id
                 ));

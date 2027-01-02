@@ -1,3 +1,6 @@
+//! Top-level CLI command router, shared global option resolution, and
+//! command-family dispatch.
+
 use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -6,19 +9,19 @@ use crate::cli::{
     AccessCommand, AuthoringCommand, Invocation, LifecycleCommand, ObservationCommand,
     ReportsCommand, SubmissionCommand,
 };
-use anyhow::{Context, Result};
-use clap::{CommandFactory as _, FromArgMatches as _, Parser};
-use hpc_compose::cli::{
+use crate::cli::{
     CacheCommands, Cli, Commands, CompletionValueKind, CsvOutputFormat, DoctorCommands,
     JobsCommands, NotebookCommands, OutputFormat, RemoteCommands, StatsOutputFormat, WatchMode,
 };
-use hpc_compose::context::{
+use crate::context::{
     BinaryOverrides, ResolveRequest, ResolvedContext, ValueSource, resolve_binaries_only,
     resolve_cluster_report_context, resolve_with_compose_files,
 };
-use hpc_compose::diagnostics::{self, NoticeFormat};
-use hpc_compose::job::observations::parse_queue_warn_after_duration;
-use hpc_compose::term;
+use crate::diagnostics::{self, NoticeFormat};
+use crate::job::observations::parse_queue_warn_after_duration;
+use crate::term;
+use anyhow::{Context, Result};
+use clap::{CommandFactory as _, FromArgMatches as _, Parser};
 
 mod access;
 mod authoring;
@@ -77,7 +80,7 @@ pub fn run_cli(cli: Cli) -> Result<()> {
 }
 
 fn usage_error<T>(message: impl Into<String>) -> Result<T> {
-    Err(hpc_compose::exit::UsageError::new(message).into())
+    Err(crate::exit::UsageError::new(message).into())
 }
 
 /// Private Clap parser for the hidden `__complete-values` live-completion
@@ -147,7 +150,7 @@ pub fn run_completion_values_from_raw_args(raw_args: &[OsString]) -> Result<bool
     let file_from_env =
         matches.value_source("file") == Some(clap::parser::ValueSource::EnvVariable);
     if file_from_env && parsed.file.len() == 1 {
-        parsed.file = hpc_compose::cli::split_compose_file_env(parsed.file[0].as_os_str());
+        parsed.file = crate::cli::split_compose_file_env(parsed.file[0].as_os_str());
     }
     let kind = parsed
         .kind
@@ -412,8 +415,8 @@ fn explicit_file_flag(options: &GlobalCommandOptions) -> bool {
 /// value is a usage error (exit 2) like any other invalid flag value; the
 /// parser's own message stays in the chain as the cause.
 fn parse_timeout_flag(raw: &str, flag: &str, examples: &str) -> Result<u64> {
-    hpc_compose::spec::parse_short_duration(raw).map_err(|err| {
-        err.context(hpc_compose::exit::UsageError::new(format!(
+    crate::spec::parse_short_duration(raw).map_err(|err| {
+        err.context(crate::exit::UsageError::new(format!(
             "{flag} '{raw}' must be like {examples}"
         )))
     })
@@ -461,8 +464,8 @@ fn maybe_announce_parent_compose_file(options: &GlobalCommandOptions, context: &
     let Some(parent) = context.compose_file.value.parent() else {
         return;
     };
-    let cwd = hpc_compose::path_util::normalize_path(context.cwd.clone());
-    let parent_norm = hpc_compose::path_util::normalize_path(parent.to_path_buf());
+    let cwd = crate::path_util::normalize_path(context.cwd.clone());
+    let parent_norm = crate::path_util::normalize_path(parent.to_path_buf());
     if parent_norm == cwd {
         return;
     }
@@ -470,7 +473,7 @@ fn maybe_announce_parent_compose_file(options: &GlobalCommandOptions, context: &
         return;
     }
     let display = crate::path_util::relative_path_from(&context.compose_file.value, &cwd);
-    let style = hpc_compose::term::StyleContext::stderr();
+    let style = crate::term::StyleContext::stderr();
     eprintln!("{}", style.muted(&format!("using {display}")));
 }
 
@@ -509,7 +512,7 @@ fn compose_file_came_from_env(options: &GlobalCommandOptions, compose_files: &[P
 fn resolve_command_binaries(
     options: &GlobalCommandOptions,
     binary_overrides: BinaryOverrides,
-) -> Result<hpc_compose::context::ResolvedBinaries> {
+) -> Result<crate::context::ResolvedBinaries> {
     let cwd = env::current_dir().context("failed to determine current working directory")?;
     resolve_binaries_only(&ResolveRequest {
         cwd,

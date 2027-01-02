@@ -1,12 +1,14 @@
+//! Log streaming and structured lifecycle event inspection (`logs`, `events`).
+
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::{
+use crate::cli::OutputFormat;
+use crate::context::ResolvedContext;
+use crate::job::{
     observations::{JobEventsQuery, load_job_events_bounded, parse_log_since_duration},
     repository::load_submission_record_from_archive_root,
 };
+use anyhow::{Context, Result};
 
 use super::common::{resolve_tracked_record, tracked_job_hint};
 use crate::output;
@@ -67,7 +69,7 @@ pub(crate) fn logs(context: ResolvedContext, options: LogsOptions) -> Result<()>
     let since_seconds = since.as_deref().map(parse_log_since_duration).transpose()?;
     output::logs::print_logs_with_archive_mode(
         &record,
-        &hpc_compose::job::observations::LogPrintOptions {
+        &crate::job::observations::LogPrintOptions {
             service,
             lines,
             follow,

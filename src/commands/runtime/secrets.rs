@@ -8,12 +8,12 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use anyhow::Result;
-use hpc_compose::context::{
+use crate::context::{
     BinaryOverrides, ResolveRequest, ResolvedContext, ResolvedValue, ValueSource,
     resolve_with_compose_files,
 };
-use hpc_compose::job::repository::SubmissionRecord;
+use crate::job::repository::SubmissionRecord;
+use anyhow::Result;
 
 /// Resolves a [`ResolvedContext`] targeting the compose file stack recorded on
 /// a tracked submission while preserving the active binary overrides, profile,
@@ -204,7 +204,7 @@ mod tests {
         .expect("resolve active");
 
         let plan = crate::commands::load::load_runtime_plan_from_path(&active).expect("plan");
-        let mut record = hpc_compose::job::repository::build_submission_record(
+        let mut record = crate::job::repository::build_submission_record(
             &active,
             tmp.path(),
             &tmp.path().join("job.sbatch"),

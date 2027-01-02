@@ -1,13 +1,15 @@
+//! Tracked job restart and re-submission handler (`restart`).
+
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::{
+use crate::cli::OutputFormat;
+use crate::context::ResolvedContext;
+use crate::job::{
     observations::{JobState, SchedulerOptions, load_runtime_state, probe_scheduler_status},
     repository::{SubmissionBackend, SubmissionRecord, runtime_job_root_for_record},
 };
+use anyhow::{Context, Result, bail};
 
 use super::common::resolve_tracked_record;
 use crate::output;
@@ -259,7 +261,7 @@ mod tests {
         .expect("compose");
         let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
 
-        let local_rec = hpc_compose::job::repository::build_submission_record_with_backend(
+        let local_rec = crate::job::repository::build_submission_record_with_backend(
             &compose,
             root,
             &root.join("local.sh"),
@@ -268,7 +270,7 @@ mod tests {
             SubmissionBackend::Local,
         )
         .expect("local rec");
-        let state_path = hpc_compose::job::repository::state_path_for_record(&local_rec);
+        let state_path = crate::job::repository::state_path_for_record(&local_rec);
         fs::create_dir_all(state_path.parent().expect("state dir")).expect("mkdir");
         let sched = SchedulerOptions {
             squeue_bin: root.join("missing-squeue").display().to_string(),
@@ -303,7 +305,7 @@ mod tests {
         .expect("write live pid");
         assert_eq!(restart_job_terminal_state(&local_rec, &sched), None);
 
-        let slurm_rec = hpc_compose::job::repository::build_submission_record_with_backend(
+        let slurm_rec = crate::job::repository::build_submission_record_with_backend(
             &compose,
             root,
             &root.join("job.sbatch"),

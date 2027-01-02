@@ -1,3 +1,6 @@
+//! Dispatch handlers for remote access commands (`remote`, `reach`, `ssh`,
+//! `exec`, `shell`, `notebook`, and `prompt`).
+
 use super::{
     AccessCommand, BinaryOverrides, GlobalCommandOptions, RemoteCommands, Result,
     resolve_command_context, runtime, usage_error,
@@ -130,7 +133,7 @@ pub(super) fn run(command: AccessCommand, options: &GlobalCommandOptions) -> Res
                 );
             }
             let image = args.image.ok_or_else(|| {
-                hpc_compose::exit::UsageError::new(
+                crate::exit::UsageError::new(
                     "shell requires either --image <IMAGE> or --service <SERVICE>",
                 )
             })?;

@@ -2,11 +2,11 @@
 
 use std::path::PathBuf;
 
+use crate::cli::OutputFormat;
+use crate::context::ResolvedContext;
+use crate::lint_fix::{self, MigratedFileSummary};
+use crate::term;
 use anyhow::{Context, Result};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::lint_fix::{self, MigratedFileSummary};
-use hpc_compose::term;
 
 use crate::output::spec::LintOutput;
 use crate::output::{common as output_common, spec as output_spec};
@@ -95,7 +95,7 @@ pub(super) fn lint_migrate(
                         print!("{diff}");
                     }
                     for note in &summary.notes {
-                        hpc_compose::diagnostics::warn(note);
+                        crate::diagnostics::warn(note);
                     }
                 }
                 println!(
@@ -112,7 +112,7 @@ pub(super) fn lint_migrate(
                         );
                     }
                     for note in &summary.notes {
-                        hpc_compose::diagnostics::warn(note);
+                        crate::diagnostics::warn(note);
                     }
                 }
                 println!(

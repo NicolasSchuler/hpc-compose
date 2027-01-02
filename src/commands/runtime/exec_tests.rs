@@ -1,4 +1,3 @@
-
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
@@ -70,7 +69,7 @@ fn resolve_shell_scratch_mount_anchors_relative_base_to_submit_dir() {
     .expect("compose");
     let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
     let submit_dir = root.join("submitted-from");
-    let record = hpc_compose::job::repository::build_submission_record_with_backend(
+    let record = crate::job::repository::build_submission_record_with_backend(
         &compose,
         &submit_dir,
         &root.join("job.sbatch"),
@@ -80,21 +79,21 @@ fn resolve_shell_scratch_mount_anchors_relative_base_to_submit_dir() {
     )
     .expect("record");
 
-    let relative = hpc_compose::spec::ScratchConfig {
-        scope: hpc_compose::spec::ScratchScope::default(),
+    let relative = crate::spec::ScratchConfig {
+        scope: crate::spec::ScratchScope::default(),
         base: "./scratch/${SLURM_JOB_ID}".to_string(),
         mount: "/scratch".to_string(),
-        cleanup: hpc_compose::spec::ScratchCleanupPolicy::default(),
+        cleanup: crate::spec::ScratchCleanupPolicy::default(),
     };
     let (rel_host, rel_mount) = resolve_shell_scratch_mount(&relative, &record);
     assert_eq!(rel_host, submit_dir.join("scratch/7788/7788"));
     assert_eq!(rel_mount, "/scratch");
 
-    let absolute = hpc_compose::spec::ScratchConfig {
-        scope: hpc_compose::spec::ScratchScope::default(),
+    let absolute = crate::spec::ScratchConfig {
+        scope: crate::spec::ScratchScope::default(),
         base: "/nvme/scratch".to_string(),
         mount: "/work".to_string(),
-        cleanup: hpc_compose::spec::ScratchCleanupPolicy::default(),
+        cleanup: crate::spec::ScratchCleanupPolicy::default(),
     };
     let (abs_host, abs_mount) = resolve_shell_scratch_mount(&absolute, &record);
     assert_eq!(abs_host, PathBuf::from("/nvme/scratch/7788"));
@@ -129,7 +128,7 @@ fn is_structural_shell_drift_path_classifies_runtime_scratch_and_service_fields(
         "services.trainer.x-enroot.writable",
     ] {
         assert!(
-            hpc_compose::job::diagnosis::is_structural_shell_drift_path(path, "trainer"),
+            crate::job::diagnosis::is_structural_shell_drift_path(path, "trainer"),
             "expected structural drift for {path}"
         );
     }
@@ -144,7 +143,7 @@ fn is_structural_shell_drift_path_classifies_runtime_scratch_and_service_fields(
         "services.trainer.ports[0]",
     ] {
         assert!(
-            !hpc_compose::job::diagnosis::is_structural_shell_drift_path(path, "trainer"),
+            !crate::job::diagnosis::is_structural_shell_drift_path(path, "trainer"),
             "did not expect structural drift for {path}"
         );
     }
@@ -174,7 +173,7 @@ fn check_shell_service_config_drift_handles_missing_snapshot_nonstructural_and_s
 
     write_spec(&img1, "a");
     let load_from_compose = || {
-        let ctx = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+        let ctx = crate::context::resolve(&crate::context::ResolveRequest {
             cwd: root.to_path_buf(),
             profile: None,
             settings_file: None,
@@ -189,7 +188,7 @@ fn check_shell_service_config_drift_handles_missing_snapshot_nonstructural_and_s
         .expect("load submission inputs")
     };
     let loaded_v1 = load_from_compose();
-    let mut record = hpc_compose::job::repository::build_submission_record_with_backend(
+    let mut record = crate::job::repository::build_submission_record_with_backend(
         &compose,
         root,
         &root.join("drift.sbatch"),
@@ -270,10 +269,10 @@ fn run_ephemeral_and_shell_validation_cover_input_and_state_error_paths() {
         .unwrap();
 
     let make_ctx = |srun: String, squeue: String, sacct: String| {
-        hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+        crate::context::resolve(&crate::context::ResolveRequest {
             cwd: root.to_path_buf(),
             compose_file_override: Some(compose.clone()),
-            binary_overrides: hpc_compose::context::BinaryOverrides {
+            binary_overrides: crate::context::BinaryOverrides {
                 srun: Some(srun),
                 squeue: Some(squeue),
                 sacct: Some(sacct),
@@ -443,7 +442,7 @@ fn run_ephemeral_and_shell_validation_cover_input_and_state_error_paths() {
         &SubmissionRecordBuildOptions::default(),
     )
     .unwrap();
-    hpc_compose::job::repository::write_submission_record(&local_rec).unwrap();
+    crate::job::repository::write_submission_record(&local_rec).unwrap();
     assert!(
         shell_service(
             ctx_fail.clone(),
@@ -468,7 +467,7 @@ fn run_ephemeral_and_shell_validation_cover_input_and_state_error_paths() {
         &SubmissionRecordBuildOptions::default(),
     )
     .unwrap();
-    hpc_compose::job::repository::write_submission_record(&slurm_rec).unwrap();
+    crate::job::repository::write_submission_record(&slurm_rec).unwrap();
 
     assert!(
         shell_service(

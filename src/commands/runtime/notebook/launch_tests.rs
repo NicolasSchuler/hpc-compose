@@ -1,4 +1,3 @@
-
 use std::collections::BTreeSet;
 use std::fs;
 use std::net::Ipv4Addr;
@@ -35,7 +34,7 @@ fn notebook_job_ended_error_redacts_sanitizes_and_bounds_log_tails() {
         )
         .expect("compose");
     let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
-    let record = hpc_compose::job::repository::build_submission_record_with_backend(
+    let record = crate::job::repository::build_submission_record_with_backend(
         &compose,
         root,
         &root.join("nb.sbatch"),
@@ -176,7 +175,7 @@ fn wait_for_notebook_tcp_ready_rejects_log_errors_and_dead_local_supervisors() {
 
     // Case 1 (Slurm): log says `rserver: command not found` and Slurm reports FAILED.
     // Readiness must fail immediately instead of matching the log text.
-    let slurm_record = hpc_compose::job::repository::build_submission_record_with_backend(
+    let slurm_record = crate::job::repository::build_submission_record_with_backend(
         &compose,
         root,
         &root.join("nb.sbatch"),
@@ -224,7 +223,7 @@ fn wait_for_notebook_tcp_ready_rejects_log_errors_and_dead_local_supervisors() {
     // while the tracked local supervisor PID is already dead.
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
     let port = listener.local_addr().expect("local addr").port();
-    let local_record = hpc_compose::job::repository::build_submission_record_with_backend(
+    let local_record = crate::job::repository::build_submission_record_with_backend(
         &compose,
         root,
         &root.join("nb-local.sh"),
@@ -233,7 +232,7 @@ fn wait_for_notebook_tcp_ready_rejects_log_errors_and_dead_local_supervisors() {
         SubmissionBackend::Local,
     )
     .expect("local record");
-    let state_path = hpc_compose::job::repository::state_path_for_record(&local_record);
+    let state_path = crate::job::repository::state_path_for_record(&local_record);
     fs::create_dir_all(state_path.parent().expect("state dir")).expect("mkdir");
     fs::write(
         &state_path,
@@ -312,7 +311,7 @@ fn wait_for_notebook_tcp_ready_succeeds_on_loopback_listener_and_times_out_immed
     // Local success via ephemeral loopback TcpListener while current PID is live supervisor.
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
     let port = listener.local_addr().expect("local addr").port();
-    let local_record = hpc_compose::job::repository::build_submission_record_with_backend(
+    let local_record = crate::job::repository::build_submission_record_with_backend(
         &compose,
         root,
         &root.join("nb-local.sh"),
@@ -321,7 +320,7 @@ fn wait_for_notebook_tcp_ready_succeeds_on_loopback_listener_and_times_out_immed
         SubmissionBackend::Local,
     )
     .expect("local record");
-    let state_path = hpc_compose::job::repository::state_path_for_record(&local_record);
+    let state_path = crate::job::repository::state_path_for_record(&local_record);
     fs::create_dir_all(state_path.parent().expect("state dir")).expect("mkdir");
     fs::write(
         &state_path,
@@ -369,7 +368,7 @@ fn wait_for_notebook_tcp_ready_succeeds_on_loopback_listener_and_times_out_immed
     );
 
     // Slurm mode: healthy service in runtime state returns Ok; terminal state fails; zero timeout includes cancel hint.
-    let slurm_record = hpc_compose::job::repository::build_submission_record_with_backend(
+    let slurm_record = crate::job::repository::build_submission_record_with_backend(
         &compose,
         root,
         &root.join("nb-slurm.sbatch"),
@@ -386,7 +385,7 @@ fn wait_for_notebook_tcp_ready_succeeds_on_loopback_listener_and_times_out_immed
         squeue_bin: squeue_bin.display().to_string(),
         sacct_bin: sacct_bin.display().to_string(),
     };
-    let slurm_state_path = hpc_compose::job::repository::state_path_for_record(&slurm_record);
+    let slurm_state_path = crate::job::repository::state_path_for_record(&slurm_record);
     fs::create_dir_all(slurm_state_path.parent().expect("state dir")).expect("mkdir");
     fs::write(
         &slurm_state_path,
@@ -514,7 +513,7 @@ fn wait_for_notebook_log_and_local_state_helpers_cover_match_timeout_and_livenes
     assert!(!local_notebook_is_alive(None));
     assert!(!local_notebook_has_ended(None));
 
-    let exited_service_state: hpc_compose::job::observations::ServiceRuntimeStateFile =
+    let exited_service_state: crate::job::observations::ServiceRuntimeStateFile =
         serde_json::from_value(serde_json::json!({
             "job_status": "RUNNING",
             "services": [{
@@ -594,7 +593,7 @@ fn notebook_wait_and_failure_helpers_cover_error_detail_and_healthy_branches() {
     // notebook_job_ended_error includes optional scheduler detail.
     let status = SchedulerStatus {
         state: "OUT_OF_MEMORY".to_string(),
-        source: hpc_compose::job::repository::SchedulerSource::Sacct,
+        source: crate::job::repository::SchedulerSource::Sacct,
         terminal: true,
         failed: true,
         detail: Some("oom-kill event".to_string()),

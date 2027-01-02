@@ -1,4 +1,3 @@
-
 use super::authoring::parse_doctor_timeout;
 use super::lifecycle::cancel_requires_confirmation;
 use super::observation::merge_logs_service;
@@ -105,7 +104,7 @@ fn invalid_timeout_flag_values_are_usage_errors() {
         parse_doctor_timeout("soon").expect_err("doctor timeout"),
         parse_timeout_flag("soon", "--timeout", "30s, 10m, or 1h").expect_err("timeout"),
     ] {
-        assert_eq!(hpc_compose::exit::exit_code_for(&error), 2, "{error:#}");
+        assert_eq!(crate::exit::exit_code_for(&error), 2, "{error:#}");
         assert!(error.to_string().contains("'soon' must be like"), "{error}");
     }
 }
@@ -294,7 +293,7 @@ fn flag_helpers_and_strategy_validation_cover_remaining_paths() {
 
 #[test]
 fn run_cli_dispatches_jobs_list() {
-    hpc_compose::term::with_test_color_policy(hpc_compose::cli::ColorPolicy::Auto, || {
+    crate::term::with_test_color_policy(crate::cli::ColorPolicy::Auto, || {
         run_cli(crate::cli::parse_cli_from(
             &["hpc-compose", "jobs", "list", "--format", "json"].map(OsString::from),
         ))

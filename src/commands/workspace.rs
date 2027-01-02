@@ -1,8 +1,11 @@
 //! The `workspace` command group: status/allocate/extend/release against the
 //! site's hpc-workspace (`ws_*`) tools. Thin orchestration over
-//! `workspace`; Phase 1 runs the tools locally (login node or
-//! dev machine) — up/preflight integration and `--remote` come later.
+//! `workspace`; currently runs the tools locally (login node or
+//! dev machine), leaving `up`/preflight integration and `--remote` for future work.
 
+use crate::cli::{OutputFormat, WorkspaceCommands, WorkspaceToolArgs};
+use crate::context::ResolvedContext;
+use crate::job::repository::scan_project_records;
 use crate::workspace::{
     DEFAULT_STATE_PROFILE_KEY, DEFAULT_WORKSPACE_DURATION_DAYS, WorkspaceObservation,
     WorkspaceTools, allocate_workspace, extend_workspace, find_workspace, job_ids_blocking_release,
@@ -10,9 +13,6 @@ use crate::workspace::{
     save_workspace_state, workspace_state_path,
 };
 use anyhow::{Context, Result, bail};
-use hpc_compose::cli::{OutputFormat, WorkspaceCommands, WorkspaceToolArgs};
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::repository::scan_project_records;
 use serde::Serialize;
 
 use crate::commands::confirm;
@@ -399,7 +399,7 @@ pub(crate) fn release(
     // The workspace is gone: the command must report success no matter what
     // happens to the (regenerable) state file, so state cleanup only warns.
     if let Err(err) = refresh_state(&state_path, &profile_key, None, now) {
-        hpc_compose::diagnostics::warn(format!(
+        crate::diagnostics::warn(format!(
             "workspace '{name}' was released, but updating the workspace state file failed: {err:#}"
         ));
     }

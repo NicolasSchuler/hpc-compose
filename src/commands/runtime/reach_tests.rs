@@ -1,4 +1,3 @@
-
 use super::{
     ReachForward, ReachMode, ReachOptions, ReachOutput, ReadinessUrlParts,
     compute_node_unknown_message, readiness_loopback_host, render_ssh_config_block,
@@ -520,7 +519,7 @@ fn reach_with_options_covers_service_lookup_pending_and_running_modes() {
     .expect("write compose");
 
     let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("runtime plan");
-    let record = hpc_compose::job::repository::build_submission_record(
+    let record = crate::job::repository::build_submission_record(
         &compose,
         tmp.path(),
         &tmp.path().join("hpc-compose.sbatch"),
@@ -528,7 +527,7 @@ fn reach_with_options_covers_service_lookup_pending_and_running_modes() {
         "6001",
     )
     .expect("record");
-    hpc_compose::job::repository::write_submission_record(&record).expect("write record");
+    crate::job::repository::write_submission_record(&record).expect("write record");
 
     let fake_squeue = tmp.path().join("fake-squeue");
     let fake_sacct = tmp.path().join("fake-sacct");
@@ -542,7 +541,7 @@ fn reach_with_options_covers_service_lookup_pending_and_running_modes() {
     crate::platform::write_test_script(&fake_sacct, "#!/bin/sh\nexit 0\n");
     crate::platform::write_test_script(&fake_ssh, "#!/bin/sh\nexit 0\n");
 
-    let mut context = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+    let mut context = crate::context::resolve(&crate::context::ResolveRequest {
         cwd: tmp.path().to_path_buf(),
         compose_file_override: Some(compose.clone()),
         ..Default::default()
@@ -639,7 +638,7 @@ fn reach_with_options_covers_service_lookup_pending_and_running_modes() {
 
     // 4. Running job with nodelist in state.json -> Text, JSON, --ssh-config, and --open all succeed.
     std::fs::write(&squeue_state, "RUNNING\n").expect("write running");
-    let job_root = hpc_compose::job::repository::runtime_job_root_for_record(&record);
+    let job_root = crate::job::repository::runtime_job_root_for_record(&record);
     std::fs::create_dir_all(&job_root).expect("mkdir job_root");
     std::fs::write(
             job_root.join("state.json"),
@@ -698,7 +697,7 @@ fn reach_with_options_covers_service_lookup_pending_and_running_modes() {
             r#"{"schema_version":1,"job_id":"6001","job_status":"RUNNING","services":[{"service_name":"tcp_svc","nodelist":"gpu-09"}]}"#,
         )
         .expect("write tcp state");
-    let mut ctx_tcp = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+    let mut ctx_tcp = crate::context::resolve(&crate::context::ResolveRequest {
         cwd: tmp.path().to_path_buf(),
         compose_file_override: Some(compose),
         ..Default::default()

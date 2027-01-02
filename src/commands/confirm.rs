@@ -1,3 +1,6 @@
+//! Interactive TTY confirmation prompts and byte-size previews for destructive
+//! commands (`clean`, `cancel`, `down`, `cache prune`).
+
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};

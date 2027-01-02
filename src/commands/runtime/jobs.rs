@@ -1,10 +1,12 @@
+//! Tracked job inventory, export, and cross-run trend handlers (`jobs list`,
+//! `export`, `trends`).
+
 use std::env;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::{
+use crate::cli::OutputFormat;
+use crate::context::ResolvedContext;
+use crate::job::{
     archives::RunBundleExportOptions,
     observations::SchedulerOptions,
     repository::{
@@ -12,6 +14,7 @@ use hpc_compose::job::{
         scan_job_inventory, scan_job_inventory_from_archive_root,
     },
 };
+use anyhow::{Context, Result};
 
 use super::common::{
     JobsExportAction, JobsExportRunOptions, JobsExportVerifyOptions, resolve_tracked_record,
@@ -33,7 +36,7 @@ pub(crate) fn jobs_export(
         }) => {
             let (verify_key, allowed_signers) =
                 resolve_verify_trust_inputs(verify_key, allowed_signers, context.as_ref());
-            let report = hpc_compose::job::archives::verify_run_bundle_with_trust(
+            let report = crate::job::archives::verify_run_bundle_with_trust(
                 &verify_dir,
                 verify_key.as_deref(),
                 allowed_signers.as_deref(),
@@ -226,7 +229,7 @@ pub(crate) struct JobsTrendsCliOptions {
     pub(crate) since: Option<String>,
     pub(crate) totals: bool,
     pub(crate) archive_root: Option<PathBuf>,
-    pub(crate) format: Option<hpc_compose::cli::CsvOutputFormat>,
+    pub(crate) format: Option<crate::cli::CsvOutputFormat>,
 }
 
 pub(crate) fn jobs_trends(
@@ -237,55 +240,52 @@ pub(crate) fn jobs_trends(
         .since
         .as_deref()
         .map(|raw| {
-            hpc_compose::job::diagnosis::parse_since_cutoff(
-                raw,
-                crate::time_util::unix_timestamp_now(),
-            )
-            .map_err(|err| anyhow::Error::from(crate::exit::UsageError::new(err.to_string())))
+            crate::job::diagnosis::parse_since_cutoff(raw, crate::time_util::unix_timestamp_now())
+                .map_err(|err| anyhow::Error::from(crate::exit::UsageError::new(err.to_string())))
         })
         .transpose()?;
     let (records, archive_boundary) = if let Some(root) = options.archive_root.as_deref() {
         let canonical = std::fs::canonicalize(root)
             .with_context(|| format!("failed to canonicalize archive root {}", root.display()))?;
         let records =
-            hpc_compose::job::repository::scan_submission_records_from_archive_root(&canonical)?;
+            crate::job::repository::scan_submission_records_from_archive_root(&canonical)?;
         (records, Some(canonical))
     } else {
         let ctx = context
             .as_ref()
             .context("internal error: missing context for local jobs trends")?;
-        let records = hpc_compose::job::repository::scan_job_records(&ctx.compose_file.value)?;
+        let records = crate::job::repository::scan_job_records(&ctx.compose_file.value)?;
         (records, None)
     };
-    let report = hpc_compose::job::diagnosis::build_job_trends_report_with_period(
+    let report = crate::job::diagnosis::build_job_trends_report_with_period(
         &records,
-        &hpc_compose::job::diagnosis::JobTrendsOptions {
+        &crate::job::diagnosis::JobTrendsOptions {
             limit: options.limit,
             metrics: options.metrics,
             include_all_kinds: options.include_all_kinds,
             archive_boundary,
         },
-        &hpc_compose::job::diagnosis::JobTrendsPeriodOptions {
+        &crate::job::diagnosis::JobTrendsPeriodOptions {
             since_unix,
             since_label: options.since,
             include_totals: options.totals,
         },
     );
     match output::resolve_diff_matrix_format(options.format) {
-        hpc_compose::cli::CsvOutputFormat::Text => {
+        crate::cli::CsvOutputFormat::Text => {
             output::print_job_trends_report(&report).context("failed to write jobs trends")?;
         }
-        hpc_compose::cli::CsvOutputFormat::Csv => {
+        crate::cli::CsvOutputFormat::Csv => {
             print!("{}", output::job_trends_csv(&report));
         }
-        hpc_compose::cli::CsvOutputFormat::Json => {
+        crate::cli::CsvOutputFormat::Json => {
             println!(
                 "{}",
                 crate::output::to_pretty_json(&output::contract::JobTrendsOutput::new(report))
                     .context("failed to serialize jobs trends output")?
             );
         }
-        hpc_compose::cli::CsvOutputFormat::Markdown => {
+        crate::cli::CsvOutputFormat::Markdown => {
             output::print_job_trends_markdown(&report)
                 .context("failed to write jobs trends markdown")?;
         }
@@ -346,13 +346,13 @@ pub(crate) fn jobs_list_all_profiles(
     );
 
     let settings_path =
-        settings_file_override.or_else(|| hpc_compose::context::discover_settings_path(&cwd));
+        settings_file_override.or_else(|| crate::context::discover_settings_path(&cwd));
     let mut profile_results = Vec::new();
     if let Some(settings_path) = settings_path
-        && let Some(settings) = hpc_compose::context::load_settings_if_exists(&settings_path)?
+        && let Some(settings) = crate::context::load_settings_if_exists(&settings_path)?
     {
         let abs_settings_path = crate::path_util::absolute_path(&settings_path, &cwd);
-        let settings_base = hpc_compose::context::settings_base_dir(&abs_settings_path);
+        let settings_base = crate::context::settings_base_dir(&abs_settings_path);
         let env_user = env::var("HPC_COMPOSE_REMOTE_USER").ok();
         let ssh_bin = settings.defaults.binaries.ssh.as_deref().unwrap_or("ssh");
         for (profile_name, profile) in &settings.profiles {
@@ -417,7 +417,7 @@ pub(crate) fn jobs_list_all_profiles(
                                 login_host: host,
                                 status: "ok".to_string(),
                                 reason_kind: None,
-                                freshness: Some(hpc_compose::job::diagnosis::FreshnessLevel::Live),
+                                freshness: Some(crate::job::diagnosis::FreshnessLevel::Live),
                                 error: None,
                                 jobs: parsed.jobs,
                             });
@@ -428,7 +428,7 @@ pub(crate) fn jobs_list_all_profiles(
                                 login_host: host,
                                 status: "unreachable".to_string(),
                                 reason_kind: Some("parse_error".to_string()),
-                                freshness: Some(hpc_compose::job::diagnosis::FreshnessLevel::Stale),
+                                freshness: Some(crate::job::diagnosis::FreshnessLevel::Stale),
                                 error: Some(format!(
                                     "failed to parse remote jobs list JSON: {err}"
                                 )),
@@ -443,7 +443,7 @@ pub(crate) fn jobs_list_all_profiles(
                         login_host: host,
                         status: "version_skew".to_string(),
                         reason_kind: Some("version_skew".to_string()),
-                        freshness: Some(hpc_compose::job::diagnosis::FreshnessLevel::Stale),
+                        freshness: Some(crate::job::diagnosis::FreshnessLevel::Stale),
                         error: Some(msg),
                         jobs: Vec::new(),
                     });
@@ -451,9 +451,9 @@ pub(crate) fn jobs_list_all_profiles(
                 crate::remote::RemoteHostCaptureOutcome::Unreachable { detail, reason } => {
                     let freshness = match reason {
                         crate::remote::RemoteUnreachableReason::AuthRequired => {
-                            Some(hpc_compose::job::diagnosis::FreshnessLevel::AuthRequired)
+                            Some(crate::job::diagnosis::FreshnessLevel::AuthRequired)
                         }
-                        _ => Some(hpc_compose::job::diagnosis::FreshnessLevel::Offline),
+                        _ => Some(crate::job::diagnosis::FreshnessLevel::Offline),
                     };
                     profile_results.push(output::contract::RemoteProfileJobsEntry {
                         profile: profile_name.clone(),

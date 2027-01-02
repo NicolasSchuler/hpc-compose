@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::insight::files::line_looks_like_failure_cause;
 
@@ -150,7 +149,7 @@ fn sample_status_snapshot(
     terminal: bool,
     failed: bool,
     failed_service: Option<&str>,
-) -> hpc_compose::job::observations::StatusSnapshot {
+) -> crate::job::observations::StatusSnapshot {
     use crate::job::observations::{BatchLogStatus, PsServiceRow, SchedulerStatus};
     use crate::job::repository::{
         SchedulerSource, SubmissionBackend, SubmissionKind, SubmissionRecord,
@@ -192,7 +191,7 @@ fn sample_status_snapshot(
     } else {
         Vec::new()
     };
-    hpc_compose::job::observations::StatusSnapshot {
+    crate::job::observations::StatusSnapshot {
         record: SubmissionRecord {
             schema_version: 3,
             backend: SubmissionBackend::Slurm,
@@ -253,8 +252,8 @@ fn sample_status_snapshot(
 }
 
 fn report_from_status(
-    status: Option<hpc_compose::job::observations::StatusSnapshot>,
-    ps: Option<hpc_compose::job::observations::PsSnapshot>,
+    status: Option<crate::job::observations::StatusSnapshot>,
+    ps: Option<crate::job::observations::PsSnapshot>,
     tracked: bool,
 ) -> DebugReport {
     let summary = status
@@ -473,10 +472,10 @@ fn debug_command_rejects_unknown_service_and_propagates_preflight_failure() {
     crate::platform::write_test_script(&squeue, "#!/bin/sh\necho COMPLETED\n");
     crate::platform::write_test_script(&sacct, "#!/bin/sh\necho COMPLETED\n");
 
-    let context = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+    let context = crate::context::resolve(&crate::context::ResolveRequest {
         cwd: root.to_path_buf(),
         compose_file_override: Some(compose.clone()),
-        binary_overrides: hpc_compose::context::BinaryOverrides {
+        binary_overrides: crate::context::BinaryOverrides {
             sbatch: Some("/definitely/missing-sbatch".to_string()),
             srun: Some("/definitely/missing-srun".to_string()),
             enroot: Some("/definitely/missing-enroot".to_string()),
@@ -489,16 +488,16 @@ fn debug_command_rejects_unknown_service_and_propagates_preflight_failure() {
     .unwrap();
 
     let loaded = load::load_submission_inputs(load::LoadRequest::from_context(&context)).unwrap();
-    let record = hpc_compose::job::repository::build_submission_record_with_options(
+    let record = crate::job::repository::build_submission_record_with_options(
         &compose,
         root,
         &root.join("job.sbatch"),
         &loaded.runtime_plan,
         "9123",
-        &hpc_compose::job::repository::SubmissionRecordBuildOptions::default(),
+        &crate::job::repository::SubmissionRecordBuildOptions::default(),
     )
     .unwrap();
-    hpc_compose::job::repository::write_submission_record(&record).unwrap();
+    crate::job::repository::write_submission_record(&record).unwrap();
 
     // Unknown service produces suggestion error.
     let unknown_err = debug(

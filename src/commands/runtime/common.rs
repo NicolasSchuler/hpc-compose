@@ -7,10 +7,9 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
-use hpc_compose::cli::{HoldOnExit, OutputFormat, WatchMode};
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::{
+use crate::cli::{HoldOnExit, OutputFormat, WatchMode};
+use crate::context::ResolvedContext;
+use crate::job::{
     observations::SchedulerOptions,
     repository::{
         SubmissionKind, SubmissionRecord, find_submission_record_by_id,
@@ -18,8 +17,9 @@ use hpc_compose::job::{
         load_latest_submission_record, load_submission_record,
     },
 };
-use hpc_compose::runtime_plan::RuntimePlan;
-use hpc_compose::spec::{MetricsCollector, MetricsConfig};
+use crate::runtime_plan::RuntimePlan;
+use crate::spec::{MetricsCollector, MetricsConfig};
+use anyhow::{Context, Result, bail};
 
 use crate::domain::service_token;
 use crate::interrupt::{InterruptGuard, InterruptedError};
@@ -213,7 +213,7 @@ impl MetricsOverrides {
         if let Some(interval) = self.interval_seconds {
             let metrics = slurm.metrics.get_or_insert_with(MetricsConfig::default);
             metrics.enabled = Some(true);
-            metrics.interval = Some(hpc_compose::spec::SpecDuration(interval));
+            metrics.interval = Some(crate::spec::SpecDuration(interval));
             if metrics.collectors.is_empty() {
                 metrics.collectors = vec![
                     MetricsCollector::Gpu,
@@ -245,7 +245,7 @@ pub(super) fn watch_with_fallback(
     mode: WatchMode,
     hold_on_exit: HoldOnExit,
     prefs: watch_ui::WatchPrefs,
-) -> Result<hpc_compose::job::observations::WatchOutcome> {
+) -> Result<crate::job::observations::WatchOutcome> {
     // Ctrl-C detaches from the job (exit 130 via `output::finish_watch`)
     // instead of killing the process mid-render; nested guards are fine.
     let _interrupt_guard = InterruptGuard::install();
@@ -292,7 +292,7 @@ pub(super) fn watch_with_fallback(
         WatchMode::Auto => {}
     }
     if watch_ui::watch_ui_disabled() {
-        hpc_compose::diagnostics::warn(
+        crate::diagnostics::warn(
             "watch UI disabled by HPC_COMPOSE_DISABLE_WATCH_UI; falling back to line mode",
         );
         return output::logs::watch_submission_with_notify(
@@ -317,7 +317,7 @@ pub(super) fn watch_with_fallback(
                 if watch_ui::is_post_entry_watch_error(&err) {
                     return Err(err);
                 }
-                hpc_compose::diagnostics::warn(format!(
+                crate::diagnostics::warn(format!(
                     "live watch UI unavailable ({err}); falling back to line mode"
                 ));
             }
@@ -450,7 +450,7 @@ pub(super) fn maybe_check_resume_diff(
             println!("{note}");
             return Ok(true);
         }
-        hpc_compose::diagnostics::warn(note);
+        crate::diagnostics::warn(note);
         return Ok(false);
     };
     let Some(diff) = crate::job::repository::diff_lines(previous_yaml, effective_config_yaml)
@@ -506,14 +506,14 @@ pub(super) fn export_artifacts_with_progress(
     show_progress: bool,
     compose_file: &Path,
     job_id: Option<&str>,
-    options: &hpc_compose::job::archives::ArtifactExportOptions,
-) -> Result<hpc_compose::job::archives::ArtifactExportReport> {
+    options: &crate::job::archives::ArtifactExportOptions,
+) -> Result<crate::job::archives::ArtifactExportReport> {
     let label = match job_id {
         Some(job_id) => format!("Exporting artifacts for job {job_id}"),
         None => "Exporting artifacts".to_string(),
     };
     let step = ProgressReporter::new(show_progress).start(label);
-    match hpc_compose::job::archives::export_artifacts(compose_file, job_id, options) {
+    match crate::job::archives::export_artifacts(compose_file, job_id, options) {
         Ok(report) => {
             step.println(
                 &crate::term::StyleContext::stderr()
@@ -530,7 +530,7 @@ pub(super) fn export_artifacts_with_progress(
 }
 
 /// One-line count of what an artifact export copied.
-fn artifact_export_summary(report: &hpc_compose::job::archives::ArtifactExportReport) -> String {
+fn artifact_export_summary(report: &crate::job::archives::ArtifactExportReport) -> String {
     let files = report
         .bundles
         .iter()
@@ -566,7 +566,7 @@ pub(super) fn collect_submit_provenance_with_progress(
     cwd: &Path,
     plan: &RuntimePlan,
     script_path: &Path,
-) -> Option<hpc_compose::job::repository::JobProvenance> {
+) -> Option<crate::job::repository::JobProvenance> {
     let step = progress.start("Recording source provenance");
     let provenance = collect_submit_provenance(cwd, plan, script_path);
     step.finish();
@@ -613,7 +613,7 @@ pub(super) fn private_open_html_path(kind: &str, tag: &str) -> Result<PathBuf> {
 pub(super) fn open_html_in_browser(path: &std::path::Path) -> Result<()> {
     // Resolve to an absolute path so filenames starting with `-` can never be
     // parsed as options by `open`, `xdg-open`, or `HPC_COMPOSE_BROWSER_BIN`.
-    let abs_path = hpc_compose::path_util::absolute_path_cwd(path)?;
+    let abs_path = crate::path_util::absolute_path_cwd(path)?;
     if let Some(bin) = std::env::var_os(BROWSER_BIN_ENV).filter(|v| !v.is_empty()) {
         let status = std::process::Command::new(&bin)
             .arg(&abs_path)
@@ -685,7 +685,7 @@ pub(super) fn resolve_verify_trust_inputs(
         return (cli_verify_key, cli_allowed_signers);
     }
     let Some(ctx) = context else {
-        let env_signers = std::env::var(hpc_compose::context::ALLOWED_SIGNERS_ENV)
+        let env_signers = std::env::var(crate::context::ALLOWED_SIGNERS_ENV)
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -800,21 +800,19 @@ mod tests {
         .expect("compose");
         {
             let _lock = crate::test_support::env_lock().lock().expect("env lock");
-            let prev = std::env::var_os(hpc_compose::context::ALLOWED_SIGNERS_ENV);
+            let prev = std::env::var_os(crate::context::ALLOWED_SIGNERS_ENV);
             unsafe {
-                std::env::set_var(hpc_compose::context::ALLOWED_SIGNERS_ENV, "/tmp/signers");
+                std::env::set_var(crate::context::ALLOWED_SIGNERS_ENV, "/tmp/signers");
             }
             let (k, s) = resolve_verify_trust_inputs(None, None, None);
             match prev {
-                Some(v) => unsafe {
-                    std::env::set_var(hpc_compose::context::ALLOWED_SIGNERS_ENV, v)
-                },
-                None => unsafe { std::env::remove_var(hpc_compose::context::ALLOWED_SIGNERS_ENV) },
+                Some(v) => unsafe { std::env::set_var(crate::context::ALLOWED_SIGNERS_ENV, v) },
+                None => unsafe { std::env::remove_var(crate::context::ALLOWED_SIGNERS_ENV) },
             }
             assert_eq!(k, None);
             assert_eq!(s, Some(PathBuf::from("/tmp/signers")));
         }
-        let mut ctx = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+        let mut ctx = crate::context::resolve(&crate::context::ResolveRequest {
             cwd: root.to_path_buf(),
             compose_file_override: Some(compose),
             ..Default::default()

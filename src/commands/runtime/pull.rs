@@ -8,16 +8,16 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::{
+use crate::cli::OutputFormat;
+use crate::context::ResolvedContext;
+use crate::job::{
     archives::{
         ArtifactManifest, artifact_manifest_path_for_record, artifact_payload_dir_for_record,
         count_directory_files_and_bytes, resolve_export_dir, verify_exported_provenance_for_job,
     },
     repository::load_submission_record,
 };
+use anyhow::{Context, Result, bail};
 
 use crate::output::runtime::PullOutput;
 use crate::remote::{OTP_MULTIPLEX_NOTE, control_master_opts_str};

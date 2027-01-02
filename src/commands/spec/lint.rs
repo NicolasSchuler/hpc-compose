@@ -1,11 +1,11 @@
 //! `hpc-compose lint` static analysis, auto-fix application, and reporting.
 
+use crate::cli::OutputFormat;
+use crate::context::ResolvedContext;
+use crate::lint::{LintFinding, LintLevel};
+use crate::lint_fix::{self, AppliedFix};
+use crate::term;
 use anyhow::{Context, Result, bail};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::lint::{LintFinding, LintLevel};
-use hpc_compose::lint_fix::{self, AppliedFix};
-use hpc_compose::term;
 
 use super::check_strict_env;
 use super::migrate::lint_migrate;
@@ -35,16 +35,14 @@ pub(crate) fn lint(context: ResolvedContext, options: LintOptions) -> Result<()>
         verbose,
     } = options;
     if dry_run && !fix && !migrate {
-        return Err(
-            hpc_compose::exit::UsageError::new("--dry-run requires --fix or --migrate").into(),
-        );
+        return Err(crate::exit::UsageError::new("--dry-run requires --fix or --migrate").into());
     }
     let effective_files = context.effective_compose_files();
     if migrate {
         return lint_migrate(&context, &effective_files, dry_run, format);
     }
     if fix && effective_files.len() > 1 {
-        return Err(hpc_compose::exit::UsageError::new(
+        return Err(crate::exit::UsageError::new(
             "lint --fix cannot rewrite specs when multiple compose files (-f) are layered; edit the owning base or overlay file directly",
         )
         .into());
@@ -55,11 +53,11 @@ pub(crate) fn lint(context: ResolvedContext, options: LintOptions) -> Result<()>
     let cluster_profile = load_discovered_cluster_profile(&context)?;
     let original_text = input.primary_text;
     let fix_scope = if effective_files.len() > 1 {
-        hpc_compose::lint::LintFixScope::MultiFile
+        crate::lint::LintFixScope::MultiFile
     } else {
-        hpc_compose::lint::LintFixScope::SingleFile
+        crate::lint::LintFixScope::SingleFile
     };
-    let analysis = hpc_compose::lint::analyze_plan_for_scope(
+    let analysis = crate::lint::analyze_plan_for_scope(
         &plan,
         &runtime_plan,
         Some(&input.raw_spec),
@@ -69,19 +67,19 @@ pub(crate) fn lint(context: ResolvedContext, options: LintOptions) -> Result<()>
     let mut limitations = analysis.limitations;
     let mut limitation_details = analysis.limitation_details;
     let mut findings = analysis.findings;
-    let (planned_fixes, mut fixable_indices) =
-        if fix_scope == hpc_compose::lint::LintFixScope::MultiFile {
-            (Vec::new(), std::collections::BTreeSet::new())
-        } else {
-            lint_fix::plan_leaf_fixes(
-                &context.compose_file.value,
-                &original_text,
-                &plan,
-                &runtime_plan,
-                &context.interpolation_vars,
-                &mut findings,
-            )?
-        };
+    let (planned_fixes, mut fixable_indices) = if fix_scope == crate::lint::LintFixScope::MultiFile
+    {
+        (Vec::new(), std::collections::BTreeSet::new())
+    } else {
+        lint_fix::plan_leaf_fixes(
+            &context.compose_file.value,
+            &original_text,
+            &plan,
+            &runtime_plan,
+            &context.interpolation_vars,
+            &mut findings,
+        )?
+    };
     let fixable_count = fixable_indices.len();
 
     let mut displayed_findings = findings;
@@ -127,7 +125,7 @@ pub(crate) fn lint(context: ResolvedContext, options: LintOptions) -> Result<()>
                     .resolve()
                     .and_then(|(input2, plan2)| {
                         let runtime_plan2 = load::analysis_plan(&plan2);
-                        let mut analysis_after = hpc_compose::lint::analyze_plan_with_raw_spec(
+                        let mut analysis_after = crate::lint::analyze_plan_with_raw_spec(
                             &plan2,
                             &runtime_plan2,
                             Some(&input2.raw_spec),

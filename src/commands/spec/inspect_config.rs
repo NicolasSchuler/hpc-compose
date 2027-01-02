@@ -4,11 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use crate::cli::{DependencyOutputFormat, OutputFormat};
+use crate::context::{ResolvedContext, ResolvedValue, ValueSource};
+use crate::job::repository::{jobs_dir_for, metadata_root_for};
+use crate::runtime_plan::build_runtime_plan;
 use anyhow::{Context, Result, bail};
-use hpc_compose::cli::{DependencyOutputFormat, OutputFormat};
-use hpc_compose::context::{ResolvedContext, ResolvedValue, ValueSource};
-use hpc_compose::job::repository::{jobs_dir_for, metadata_root_for};
-use hpc_compose::runtime_plan::build_runtime_plan;
 
 use crate::commands::load::{self, load_discovered_cluster_profile};
 use crate::output::spec::{ContextOutput, ContextRuntimePaths};
@@ -220,7 +220,7 @@ pub(crate) fn config(context: ResolvedContext, options: ConfigCommandOptions) ->
 }
 
 pub(super) fn format_config_output(
-    config: &hpc_compose::spec::EffectiveComposeConfig,
+    config: &crate::spec::EffectiveComposeConfig,
     secret_values: &BTreeSet<String>,
     show_values: bool,
     output_format: OutputFormat,
@@ -246,12 +246,12 @@ pub(super) fn format_config_output(
 pub(super) fn is_missing_variable_error(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
         cause
-            .downcast_ref::<hpc_compose::spec_error::SpecError>()
+            .downcast_ref::<crate::spec_error::SpecError>()
             .is_some_and(|spec_err| {
                 matches!(
                     spec_err,
-                    hpc_compose::spec_error::SpecError::MissingVariable { .. }
-                        | hpc_compose::spec_error::SpecError::RequiredVariableUnset { .. }
+                    crate::spec_error::SpecError::MissingVariable { .. }
+                        | crate::spec_error::SpecError::RequiredVariableUnset { .. }
                 )
             })
     })
@@ -318,12 +318,11 @@ pub(super) fn resolve_enroot_temp_display(
     settings_value: Option<&str>,
     cache_dir: &std::path::Path,
 ) -> ResolvedValue<PathBuf> {
-    let env_value = std::env::var(hpc_compose::prepare::ENROOT_TEMP_DIR_ENV).ok();
+    let env_value = std::env::var(crate::prepare::ENROOT_TEMP_DIR_ENV).ok();
     let env_ref = env_value.as_deref().filter(|raw| !raw.trim().is_empty());
     let spec_ref = spec_value.filter(|raw| !raw.trim().is_empty());
     let settings_ref = settings_value.filter(|raw| !raw.trim().is_empty());
-    let value =
-        hpc_compose::prepare::resolve_enroot_temp_dir(env_ref, spec_ref, settings_ref, cache_dir);
+    let value = crate::prepare::resolve_enroot_temp_dir(env_ref, spec_ref, settings_ref, cache_dir);
     let source = if env_ref.is_some() {
         ValueSource::ProcessEnv
     } else if spec_ref.is_some() {

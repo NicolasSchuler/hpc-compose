@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::render::RenderTarget;
+use crate::cli::OutputFormat;
+use crate::render::RenderTarget;
 
 use super::common::{
     PrepareFlags, ensure_batch_submission_supported, ensure_not_interrupted, latest_record_path,
@@ -643,12 +643,12 @@ mod tests {
             .expect("write sbatch");
         fs::set_permissions(&sbatch_bin, PermissionsExt::from_mode(0o755)).expect("chmod");
 
-        let context = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+        let context = crate::context::resolve(&crate::context::ResolveRequest {
             cwd: root.to_path_buf(),
             profile: None,
             settings_file: None,
             compose_file_override: Some(compose.clone()),
-            binary_overrides: hpc_compose::context::BinaryOverrides {
+            binary_overrides: crate::context::BinaryOverrides {
                 sbatch: Some(sbatch_bin.display().to_string()),
                 ..Default::default()
             },
@@ -678,9 +678,8 @@ mod tests {
         let job = receipt.job.expect("accepted job");
         assert!(job.persisted, "accepted job must be persisted");
         assert_eq!(job.record.job_id, "70123");
-        let reloaded =
-            hpc_compose::job::repository::load_submission_record(&compose, Some("70123"))
-                .expect("persisted record must be readable from disk");
+        let reloaded = crate::job::repository::load_submission_record(&compose, Some("70123"))
+            .expect("persisted record must be readable from disk");
         assert_eq!(reloaded.job_id, "70123");
     }
 }

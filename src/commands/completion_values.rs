@@ -1,17 +1,20 @@
+//! Dynamic shell completion candidate lookup for services, profiles, jobs,
+//! partitions, and cluster resources.
+
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
-use hpc_compose::cli::CompletionValueKind;
-use hpc_compose::cluster::{discover_cluster_profile_path, load_cluster_profile};
-use hpc_compose::context::{BinaryOverrides, ResolvedContext};
-use hpc_compose::job::{
+use crate::cli::CompletionValueKind;
+use crate::cluster::{discover_cluster_profile_path, load_cluster_profile};
+use crate::context::{BinaryOverrides, ResolvedContext};
+use crate::job::{
     archives::{ArtifactManifest, artifact_manifest_path_for_record},
     repository::{SubmissionRecord, load_submission_record_optional, scan_job_records},
 };
+use anyhow::{Context, Result};
 
 use super::{GlobalCommandOptions, resolve_command_context};
 
@@ -77,10 +80,10 @@ fn settings_profile_candidates(options: &GlobalCommandOptions) -> BTreeSet<Strin
         Some(path) => Some(path),
         None => env::current_dir()
             .ok()
-            .and_then(|cwd| hpc_compose::context::discover_settings_path(&cwd)),
+            .and_then(|cwd| crate::context::discover_settings_path(&cwd)),
     };
     settings_path
-        .and_then(|path| hpc_compose::context::load_settings(&path).ok())
+        .and_then(|path| crate::context::load_settings(&path).ok())
         .map(|settings| {
             settings
                 .profiles
@@ -111,7 +114,7 @@ fn service_candidates(context: Option<&ResolvedContext>, files: &[PathBuf]) -> B
     }
     let mut names = BTreeSet::new();
     for path in paths {
-        if let Ok(found) = hpc_compose::spec::extract_service_names_best_effort(&path) {
+        if let Ok(found) = crate::spec::extract_service_names_best_effort(&path) {
             for entry in found {
                 if !valid_candidate(&entry.name) {
                     continue;
@@ -173,7 +176,7 @@ fn bundle_candidates(
 fn load_cluster_profile_quiet(
     context: Option<&ResolvedContext>,
     file: Option<&PathBuf>,
-) -> Option<hpc_compose::cluster::ClusterProfile> {
+) -> Option<crate::cluster::ClusterProfile> {
     let start = context
         .and_then(|context| context.compose_file.value.parent().map(Path::to_path_buf))
         .or_else(|| {

@@ -1,9 +1,12 @@
+//! Artifact listing and manifest verification handlers (`artifacts`,
+//! `artifacts verify`).
+
 use std::path::PathBuf;
 
+use crate::cli::OutputFormat;
+use crate::context::ResolvedContext;
+use crate::job::archives::ArtifactExportOptions;
 use anyhow::{Context, Result};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::archives::ArtifactExportOptions;
 
 use super::common::{export_artifacts_with_progress, resolve_verify_trust_inputs};
 use crate::output;
@@ -48,7 +51,7 @@ pub(crate) fn artifacts(context: ResolvedContext, options: ArtifactsOptions) -> 
             // low-level path-safety error.
             let is_location_mismatch = err.chain().any(|cause| {
                 cause
-                    .downcast_ref::<hpc_compose::job::repository::SubmissionRecordLocationError>()
+                    .downcast_ref::<crate::job::repository::SubmissionRecordLocationError>()
                     .is_some()
             });
             let looks_like_archive = context.cwd.join("manifest.json").is_file()
@@ -121,7 +124,7 @@ pub(crate) fn artifacts_verify(
 ) -> Result<()> {
     let (verify_key, allowed_signers) =
         resolve_verify_trust_inputs(verify_key, allowed_signers, context);
-    let report = hpc_compose::job::archives::verify_exported_artifacts_with_trust(
+    let report = crate::job::archives::verify_exported_artifacts_with_trust(
         &export_dir,
         &bundles,
         verify_key.as_deref(),

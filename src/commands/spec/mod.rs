@@ -1,10 +1,10 @@
 //! Static spec authoring, validation, linting, planning, rendering,
 //! provenance explanation, preparation, and preflight commands.
 
+use crate::cli::{OutputFormat, SchemaKind};
+use crate::context::ResolvedContext;
+use crate::term;
 use anyhow::{Context, Result};
-use hpc_compose::cli::{OutputFormat, SchemaKind};
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::term;
 
 use crate::commands::load::{self, load_discovered_cluster_profile};
 use crate::output::{self, common as output_common};
@@ -41,7 +41,7 @@ pub(crate) fn schema(
     modeline: bool,
 ) -> Result<()> {
     if modeline {
-        let line = format!("{}\n", hpc_compose::schema::schema_modeline());
+        let line = format!("{}\n", crate::schema::schema_modeline());
         super::write_stdout_ignoring_broken_pipe(
             line.as_bytes(),
             "failed to write schema modeline to stdout",
@@ -50,7 +50,7 @@ pub(crate) fn schema(
     }
     if let Some(command) = output {
         let json = crate::output::contract::output_schema_json(&command).ok_or_else(|| {
-            hpc_compose::exit::UsageError::new(format!(
+            crate::exit::UsageError::new(format!(
                 "unknown output schema '{command}'; known commands: {}",
                 crate::output::contract::output_schema_commands().join(", ")
             ))
@@ -68,8 +68,8 @@ pub(crate) fn schema(
         return Ok(());
     }
     let json = match kind {
-        Some(SchemaKind::Settings) => hpc_compose::schema::settings_schema_json(),
-        _ => hpc_compose::schema::schema_json(),
+        Some(SchemaKind::Settings) => crate::schema::settings_schema_json(),
+        _ => crate::schema::schema_json(),
     };
     super::write_stdout_ignoring_broken_pipe(json.as_bytes(), "failed to write schema to stdout")?;
     if !json.ends_with('\n') {
@@ -83,7 +83,7 @@ pub(crate) fn schema(
 
 pub(super) fn check_strict_env(input: &crate::spec::ResolvedSpec, strict_env: bool) -> Result<()> {
     if strict_env && !input.missing_defaults.is_empty() {
-        return Err(hpc_compose::exit::UsageError::new(format!(
+        return Err(crate::exit::UsageError::new(format!(
             "strict env validation failed; missing variables consumed default fallbacks: {}",
             input
                 .missing_defaults
@@ -118,7 +118,7 @@ pub(crate) fn validate(context: ResolvedContext, options: ValidateCommandOptions
         OutputFormat::Text => {
             println!("{}", term::styled_success("spec is valid"));
             for warning in &cluster_warnings {
-                hpc_compose::diagnostics::warn(warning);
+                crate::diagnostics::warn(warning);
             }
             if !quiet {
                 output::print_next_steps(&output::validate_next_commands(

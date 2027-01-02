@@ -3,11 +3,11 @@
 
 use std::io::Write as _;
 
+use crate::cli::WatchGlyphMode;
+use crate::context::ResolvedContext;
+use crate::job::observations::WatchOutcome;
+use crate::job::repository::SubmissionRecord;
 use anyhow::Result;
-use hpc_compose::cli::WatchGlyphMode;
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::observations::WatchOutcome;
-use hpc_compose::job::repository::SubmissionRecord;
 
 use crate::output;
 use crate::report::{ReceiptCharset, ReceiptLayout, ReceiptOptions};
@@ -302,7 +302,7 @@ fn tracked_evidence_bytes(record: &SubmissionRecord) -> u64 {
         .filter_map(|path| std::fs::metadata(path).ok())
         .map(|metadata| metadata.len())
         .sum();
-    let metric_bytes: u64 = std::fs::read_dir(hpc_compose::job::metrics_dir_for_record(record))
+    let metric_bytes: u64 = std::fs::read_dir(crate::job::metrics_dir_for_record(record))
         .into_iter()
         .flatten()
         .filter_map(|entry| entry.ok())

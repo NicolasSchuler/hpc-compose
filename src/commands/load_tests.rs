@@ -1,4 +1,3 @@
-
 use std::fs;
 
 use super::*;
@@ -377,24 +376,24 @@ fn enrich_preflight_report_and_cluster_profile_loading_cover_edge_branches() {
     use crate::diagnostics::ItemKind;
     let mut report = Report {
         items: vec![
-            hpc_compose::diagnostics::Item::error(
+            crate::diagnostics::Item::error(
                 "srun --help failed to detect Pyxis support",
                 "install pyxis",
             )
             .with_kind(ItemKind::PyxisSupportProbeFailed),
-            hpc_compose::diagnostics::Item::error(
+            crate::diagnostics::Item::error(
                 "required binary 'sbatch' was not found",
                 "install slurm",
             )
             .with_kind(ItemKind::MissingRequiredBinary {
                 binary: "sbatch".to_string(),
             }),
-            hpc_compose::diagnostics::Item::warn(
+            crate::diagnostics::Item::warn(
                 "cache directory resolves under HOME: /home/u/.cache",
                 "move cache",
             )
             .with_kind(ItemKind::CacheDirUnderHome { defaulted: false }),
-            hpc_compose::diagnostics::Item::warn(
+            crate::diagnostics::Item::warn(
                 "Docker Hub credentials not found for service 'app'",
                 "configure creds",
             )
@@ -508,17 +507,17 @@ fn prepare_options_resolves_explicit_verbose_without_mutating_env() {
             // SAFETY: caller holds `crate::test_support::env_lock()`.
             unsafe {
                 match &self.0 {
-                    Some(val) => env::set_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV, val),
-                    None => env::remove_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV),
+                    Some(val) => env::set_var(crate::prepare::PREPARE_VERBOSE_ENV, val),
+                    None => env::remove_var(crate::prepare::PREPARE_VERBOSE_ENV),
                 }
             }
         }
     }
 
     let _guard = crate::test_support::env_lock().lock().expect("env lock");
-    let _restore = EnvRestore(env::var_os(hpc_compose::prepare::PREPARE_VERBOSE_ENV));
+    let _restore = EnvRestore(env::var_os(crate::prepare::PREPARE_VERBOSE_ENV));
     // SAFETY: serialized via `env_lock()`.
-    unsafe { env::remove_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV) };
+    unsafe { env::remove_var(crate::prepare::PREPARE_VERBOSE_ENV) };
 
     let temp = tempfile::tempdir().expect("tempdir");
     let compose = temp.path().join("compose.yaml");
@@ -539,14 +538,14 @@ fn prepare_options_resolves_explicit_verbose_without_mutating_env() {
     let explicit_on = prepare_options(&context, false, false, true);
     assert_eq!(explicit_on.verbose, Some(true));
     assert!(explicit_on.effective_verbose());
-    assert_eq!(env::var_os(hpc_compose::prepare::PREPARE_VERBOSE_ENV), None);
+    assert_eq!(env::var_os(crate::prepare::PREPARE_VERBOSE_ENV), None);
 
     let explicit_off = prepare_options(&context, false, false, false);
     assert_eq!(explicit_off.verbose, Some(false));
     assert!(!explicit_off.effective_verbose());
 
     // SAFETY: serialized via `env_lock()`.
-    unsafe { env::set_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV, "1") };
+    unsafe { env::set_var(crate::prepare::PREPARE_VERBOSE_ENV, "1") };
     let from_env = prepare_options(&context, false, false, false);
     assert_eq!(from_env.verbose, Some(true));
     assert!(from_env.effective_verbose());

@@ -323,7 +323,7 @@ fn attach_submit_source_snapshot_pins_hash_only_inside_a_git_tree() {
     fs::create_dir_all(&repo_root).expect("repo dir");
     fs::write(repo_root.join("main.rs"), b"fn main() {}").expect("src file");
 
-    let base = hpc_compose::job::repository::JobProvenance {
+    let base = crate::job::repository::JobProvenance {
         tool_version: "9.9.9".to_string(),
         git: None,
         image_refs: BTreeMap::new(),
@@ -343,8 +343,8 @@ fn attach_submit_source_snapshot_pins_hash_only_inside_a_git_tree() {
     );
 
     // With git provenance => the working-tree source is staged and its hash pinned.
-    let with_git = hpc_compose::job::repository::JobProvenance {
-        git: Some(hpc_compose::job::repository::GitProvenance {
+    let with_git = crate::job::repository::JobProvenance {
+        git: Some(crate::job::repository::GitProvenance {
             sha: "abc1234".to_string(),
             dirty: true,
             branch: Some("main".to_string()),
@@ -528,8 +528,8 @@ fn maybe_check_resume_diff_ignores_latest_submission_from_other_compose_file() {
         config_snapshot_yaml: Some("name: b\n".into()),
         ..record_a.clone()
     };
-    hpc_compose::job::repository::write_submission_record(&record_a).expect("write record a");
-    hpc_compose::job::repository::write_submission_record(&record_b).expect("write record b");
+    crate::job::repository::write_submission_record(&record_a).expect("write record a");
+    crate::job::repository::write_submission_record(&record_b).expect("write record b");
 
     // b.yaml is now latest.json, but resuming a.yaml with unchanged snapshot must
     // compare against record_a (same resume_dir) and pass with no drift.
@@ -569,7 +569,7 @@ fn maybe_check_resume_diff_ignores_latest_submission_from_other_compose_file() {
         config_snapshot_yaml: Some("name: a-plain-overlay\n".into()),
         ..record_a.clone()
     };
-    hpc_compose::job::repository::write_submission_record(&record_a_non_resume)
+    crate::job::repository::write_submission_record(&record_a_non_resume)
         .expect("write non-resume record for compose_a");
     let handled_after_plain = maybe_check_resume_diff(
         &compose_a,
@@ -1022,7 +1022,7 @@ fn cancel_and_clean_confirmation_details_describe_untracked_stop_teardown_and_de
     );
 
     // Tracked Slurm StopOnly + graceful + Teardown (with/without export).
-    let mut slurm_rec = hpc_compose::job::repository::build_submission_record_with_backend(
+    let mut slurm_rec = crate::job::repository::build_submission_record_with_backend(
         &compose,
         root,
         &root.join("job.sbatch"),
@@ -1091,7 +1091,7 @@ fn cancel_and_clean_confirmation_details_describe_untracked_stop_teardown_and_de
     );
 
     // Local record already terminal in Teardown mode reports no scheduler action.
-    let local_rec = hpc_compose::job::repository::build_submission_record_with_backend(
+    let local_rec = crate::job::repository::build_submission_record_with_backend(
         &compose,
         root,
         &root.join("local.sh"),
@@ -1100,7 +1100,7 @@ fn cancel_and_clean_confirmation_details_describe_untracked_stop_teardown_and_de
         SubmissionBackend::Local,
     )
     .expect("local rec");
-    let local_state_path = hpc_compose::job::repository::state_path_for_record(&local_rec);
+    let local_state_path = crate::job::repository::state_path_for_record(&local_rec);
     fs::create_dir_all(local_state_path.parent().expect("state dir")).expect("mkdir");
     fs::write(&local_state_path, r#"{"job_status":"COMPLETED"}"#).expect("write state");
     let local_target = CancelTarget {
@@ -1121,8 +1121,8 @@ fn cancel_and_clean_confirmation_details_describe_untracked_stop_teardown_and_de
     );
 
     // clean_confirmation_details with kept/removed jobs, disk_usage, and deep orphan dirs.
-    hpc_compose::job::repository::write_submission_record(&slurm_rec).expect("write slurm rec");
-    let mut newer_rec = hpc_compose::job::repository::build_submission_record_with_backend(
+    crate::job::repository::write_submission_record(&slurm_rec).expect("write slurm rec");
+    let mut newer_rec = crate::job::repository::build_submission_record_with_backend(
         &compose,
         root,
         &root.join("job2.sbatch"),
@@ -1132,13 +1132,13 @@ fn cancel_and_clean_confirmation_details_describe_untracked_stop_teardown_and_de
     )
     .expect("newer rec");
     newer_rec.submitted_at = slurm_rec.submitted_at + 100;
-    hpc_compose::job::repository::write_submission_record(&newer_rec).expect("write newer rec");
+    crate::job::repository::write_submission_record(&newer_rec).expect("write newer rec");
     let mut report = build_cleanup_report(&compose, CleanupMode::AllExceptLatest, true, true)
         .expect("cleanup report");
     report.total_bytes_reclaimed = Some(4096);
-    report.deep = Some(hpc_compose::job::lifecycle::DeepCleanupDetails {
+    report.deep = Some(crate::job::lifecycle::DeepCleanupDetails {
         cache_dir: root.join("cache"),
-        orphan_runtime_dirs: vec![hpc_compose::job::lifecycle::OrphanRuntimeDirReport {
+        orphan_runtime_dirs: vec![crate::job::lifecycle::OrphanRuntimeDirReport {
             job_id: "orphan-1".to_string(),
             path: root.join("cache/runtime/orphan-1"),
             selected: true,

@@ -5,15 +5,13 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::cli::OutputFormat;
+use crate::cluster::MpiInstallationProfile;
+use crate::context::ResolvedContext;
+use crate::prepare::prepare_runtime_plan_with_reporter;
+use crate::render::{RenderOptions, display_srun_command_for_backend, render_script_with_options};
+use crate::runtime_plan::{RuntimePlan, RuntimeService, build_runtime_plan};
 use anyhow::{Context, Result};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::cluster::MpiInstallationProfile;
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
-use hpc_compose::render::{
-    RenderOptions, display_srun_command_for_backend, render_script_with_options,
-};
-use hpc_compose::runtime_plan::{RuntimePlan, RuntimeService, build_runtime_plan};
 
 use super::checks::run_capture;
 use crate::commands::load::{self, load_discovered_cluster_profile};
@@ -308,7 +306,7 @@ fn print_smoke_text(
     submit: bool,
 ) {
     for warning in &outcome.profile_warnings {
-        hpc_compose::diagnostics::warn(warning);
+        crate::diagnostics::warn(warning);
     }
     print!(
         "{}",

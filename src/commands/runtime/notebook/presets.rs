@@ -8,11 +8,11 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
-use hpc_compose::spec::{
+use crate::spec::{
     CommandSpec, DependsOnSpec, EnvironmentSpec, ModuleEnvSpec, ReadinessSpec, RuntimeBackend,
     ServiceSlurmConfig, ServiceSpec,
 };
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 

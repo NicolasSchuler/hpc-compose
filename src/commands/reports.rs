@@ -1,9 +1,12 @@
+//! Dispatch handlers for post-run reporting commands (`jobs`, `diff`,
+//! `artifacts`, and `report`).
+
 use super::{
     BinaryOverrides, CsvOutputFormat, GlobalCommandOptions, JobsCommands, ReportsCommand, Result,
     detail_enabled, resolve_command_binaries, resolve_command_context, runtime, usage_error,
 };
 
-use hpc_compose::cli::{StatsReceiptBackdrop, StatsReceiptLayout};
+use crate::cli::{StatsReceiptBackdrop, StatsReceiptLayout};
 
 pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Result<()> {
     let file = options.files.clone();
@@ -167,7 +170,7 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                     } else {
                         let resolved_binaries =
                             resolve_command_binaries(options, binary_overrides)?;
-                        let scheduler_options = hpc_compose::job::observations::SchedulerOptions {
+                        let scheduler_options = crate::job::observations::SchedulerOptions {
                             squeue_bin: resolved_binaries.squeue.value,
                             sacct_bin: resolved_binaries.sacct.value,
                         };
@@ -271,10 +274,10 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                 }
                 JobsCommands::Trends(args) => {
                     let args = *args;
-                    if !(1..=hpc_compose::job::diagnosis::MAX_TREND_RUNS).contains(&args.limit) {
+                    if !(1..=crate::job::diagnosis::MAX_TREND_RUNS).contains(&args.limit) {
                         return usage_error(format!(
                             "jobs trends --limit must be between 1 and {}",
-                            hpc_compose::job::diagnosis::MAX_TREND_RUNS
+                            crate::job::diagnosis::MAX_TREND_RUNS
                         ));
                     }
                     let context = if args.archive_root.is_some() {

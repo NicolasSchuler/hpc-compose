@@ -1,4 +1,3 @@
-
 use std::fs;
 #[cfg(unix)]
 use std::process::{Command, Stdio};
@@ -73,7 +72,7 @@ fn local_record_with_archived_script(
         )
         .expect("compose");
     let plan = load::load_runtime_plan_from_path(&compose).expect("runtime plan");
-    let mut record = hpc_compose::job::repository::build_submission_record(
+    let mut record = crate::job::repository::build_submission_record(
         &compose,
         tmpdir.path(),
         &tmpdir.path().join("hpc-compose.local.sh"),
@@ -300,14 +299,14 @@ fn plan_from_yaml(yaml: &str) -> RuntimePlan {
     let tmpdir = tempfile::tempdir().expect("tempdir");
     let path = tmpdir.path().join("compose.yaml");
     fs::write(&path, yaml).expect("write compose yaml");
-    let spec = hpc_compose::spec::ComposeSpec::load_with_interpolation_vars_from_str(
+    let spec = crate::spec::ComposeSpec::load_with_interpolation_vars_from_str(
         &path,
         yaml,
         &std::collections::BTreeMap::new(),
     )
     .expect("parse compose yaml");
-    let plan = hpc_compose::planner::build_plan(&path, spec).expect("build plan");
-    hpc_compose::runtime_plan::build_runtime_plan(&plan)
+    let plan = crate::planner::build_plan(&path, spec).expect("build plan");
+    crate::runtime_plan::build_runtime_plan(&plan)
 }
 
 #[test]
@@ -402,7 +401,7 @@ fn stop_inspected_supervisor_and_kill_pid_handle_non_running_unrelated_and_inval
         )
         .expect("compose");
     let plan = load::load_runtime_plan_from_path(&compose).expect("runtime plan");
-    let record = hpc_compose::job::repository::build_submission_record_with_backend(
+    let record = crate::job::repository::build_submission_record_with_backend(
         &compose,
         tmpdir.path(),
         &tmpdir.path().join("hpc-compose.local.sh"),
@@ -452,7 +451,7 @@ fn write_local_runtime_state_stub_rollback_and_print_outcome_work_cross_platform
         .expect("compose");
     let plan = load::load_runtime_plan_from_path(&compose).expect("runtime plan");
     let script_path = tmpdir.path().join("hpc-compose.local.sh");
-    let record = hpc_compose::job::repository::build_submission_record_with_backend(
+    let record = crate::job::repository::build_submission_record_with_backend(
         &compose,
         tmpdir.path(),
         &script_path,
@@ -493,7 +492,7 @@ fn write_local_runtime_state_stub_rollback_and_print_outcome_work_cross_platform
     );
 
     // print_local_launch_outcome covers both Text and Json formats.
-    let context = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+    let context = crate::context::resolve(&crate::context::ResolveRequest {
         cwd: tmpdir.path().to_path_buf(),
         compose_file_override: Some(compose.clone()),
         ..Default::default()

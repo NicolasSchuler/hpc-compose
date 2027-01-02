@@ -1,3 +1,6 @@
+//! Interactive notebook allocation, readiness probing, and tunnel orchestration
+//! (`notebook`).
+
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
@@ -7,10 +10,9 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
-use hpc_compose::cli::{HoldOnExit, OutputFormat, WatchMode};
-use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::{
+use crate::cli::{HoldOnExit, OutputFormat, WatchMode};
+use crate::context::ResolvedContext;
+use crate::job::{
     lifecycle::pid_is_running,
     observations::{
         SchedulerOptions, SchedulerStatus, ServiceRuntimeStateFile, build_status_snapshot,
@@ -18,8 +20,9 @@ use hpc_compose::job::{
     },
     repository::{SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions},
 };
-use hpc_compose::render::RenderTarget;
-use hpc_compose::spec::{ReadinessSpec, RuntimeBackend, RuntimeConfig};
+use crate::render::RenderTarget;
+use crate::spec::{ReadinessSpec, RuntimeBackend, RuntimeConfig};
+use anyhow::{Context, Result, bail};
 
 use super::super::common::{
     PrepareFlags, ensure_batch_submission_supported, ensure_not_interrupted, requested_walltime,

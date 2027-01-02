@@ -1,4 +1,3 @@
-
 use super::*;
 
 #[test]
@@ -199,7 +198,7 @@ fn pull_command_covers_raw_exported_json_text_and_error_guards() {
     .expect("write compose");
 
     let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("runtime plan");
-    let mut record = hpc_compose::job::repository::build_submission_record(
+    let mut record = crate::job::repository::build_submission_record(
         &compose,
         tmp.path(),
         &tmp.path().join("hpc-compose.sbatch"),
@@ -208,9 +207,9 @@ fn pull_command_covers_raw_exported_json_text_and_error_guards() {
     )
     .expect("record");
     record.artifact_export_dir = None;
-    hpc_compose::job::repository::write_submission_record(&record).expect("write record");
+    crate::job::repository::write_submission_record(&record).expect("write record");
 
-    let mut context = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+    let mut context = crate::context::resolve(&crate::context::ResolveRequest {
         cwd: tmp.path().to_path_buf(),
         compose_file_override: Some(compose.clone()),
         ..Default::default()
@@ -237,7 +236,7 @@ fn pull_command_covers_raw_exported_json_text_and_error_guards() {
     );
 
     // 2. Missing manifest file -> error.
-    let mut record = hpc_compose::job::repository::build_submission_record(
+    let mut record = crate::job::repository::build_submission_record(
         &compose,
         tmp.path(),
         &tmp.path().join("hpc-compose.sbatch"),
@@ -246,7 +245,7 @@ fn pull_command_covers_raw_exported_json_text_and_error_guards() {
     )
     .expect("record 2");
     record.artifact_export_dir = Some(tmp.path().join("exported").display().to_string());
-    hpc_compose::job::repository::write_submission_record(&record).expect("write record 2");
+    crate::job::repository::write_submission_record(&record).expect("write record 2");
     let err_no_manifest = pull(
         context.clone(),
         Some("5002".into()),

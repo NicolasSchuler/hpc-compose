@@ -1,12 +1,15 @@
+//! Promotion of interactive notebook sessions into reusable Compose specs
+//! (`notebook promote`).
+
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::cli::NotebookCommands;
+use crate::domain::is_ascii_identifier;
+use crate::job::repository::{SubmissionKind, SubmissionRecord};
 use anyhow::{Context, Result, bail};
-use hpc_compose::cli::NotebookCommands;
-use hpc_compose::domain::is_ascii_identifier;
-use hpc_compose::job::repository::{SubmissionKind, SubmissionRecord};
 use serde_norway::{Mapping, Value};
 
 const NOTEBOOK_CONTAINER_DIR: &str = "/hpc-compose/notebook-promote";
@@ -85,7 +88,7 @@ fn promote(args: PromoteArgs, quiet: bool) -> Result<()> {
 
     if !quiet {
         for warning in notebook_scan.iter().chain(build.warnings.iter()) {
-            hpc_compose::diagnostics::warn(warning);
+            crate::diagnostics::warn(warning);
         }
         println!("promoted notebook batch spec: {}", written.display());
         println!("record: {}", record_path.display());
@@ -124,7 +127,7 @@ fn build_promoted_yaml(
 ) -> Result<PromoteBuild> {
     let mut warnings = Vec::new();
     let mut root = if let Some(snapshot) = record.config_snapshot_yaml.as_deref() {
-        hpc_compose::spec::parse_upgraded_snapshot_yaml(snapshot)
+        crate::spec::parse_upgraded_snapshot_yaml(snapshot)
             .context("failed to parse config_snapshot_yaml from notebook record")?
     } else {
         warnings.push(
@@ -550,7 +553,7 @@ mod tests {
     fn sample_notebook_record(kind: SubmissionKind) -> SubmissionRecord {
         SubmissionRecord {
             schema_version: 3,
-            backend: hpc_compose::job::repository::SubmissionBackend::Slurm,
+            backend: crate::job::repository::SubmissionBackend::Slurm,
             kind,
             job_id: "7001".to_string(),
             submitted_at: 1,
@@ -699,7 +702,7 @@ mod tests {
         // Snapshot without image, recovered from single provenance.image_refs entry under another key.
         let mut image_refs = std::collections::BTreeMap::new();
         image_refs.insert("other".to_string(), "python:3.12".to_string());
-        record.provenance = Some(hpc_compose::job::repository::JobProvenance {
+        record.provenance = Some(crate::job::repository::JobProvenance {
             tool_version: "0.5.4".to_string(),
             git: None,
             image_refs,

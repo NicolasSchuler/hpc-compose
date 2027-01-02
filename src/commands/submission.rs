@@ -1,3 +1,6 @@
+//! Dispatch handlers for job submission and interactive launch commands (`up`,
+//! `alloc`, `run`, `dev`, `smoke-test`, and `pull`).
+
 use super::{
     GlobalCommandOptions, Result, SubmissionCommand, explicit_file_flag,
     parse_queue_warn_after_duration, parse_timeout_flag, resolve_command_context, runtime,
@@ -28,8 +31,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
             // locally-set env too so either form works, threading it explicitly
             // into `PrepareFlags` and forwarding it over `--remote` (the local env
             // does not cross SSH).
-            let prepare_verbose =
-                args.prepare_verbose || hpc_compose::prepare::prepare_verbose_enabled();
+            let prepare_verbose = args.prepare_verbose || crate::prepare::prepare_verbose_enabled();
             let metrics_overrides = runtime::MetricsOverrides {
                 disable: args.no_metrics,
                 interval_seconds: args.metrics_interval,
@@ -94,7 +96,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                                 mode: args.watch_mode,
                                 hold_on_exit: args.hold_on_exit,
                                 queue_warn_after_seconds,
-                                notify: hpc_compose::cli::TerminalNotificationMode::Off,
+                                notify: crate::cli::TerminalNotificationMode::Off,
                                 no_receipt: args.no_receipt,
                             },
                             parent_job: args.parent_job.clone(),
@@ -127,7 +129,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                             None
                         } else {
                             let resolved =
-                                hpc_compose::cli::TerminalNotificationMode::resolve(args.notify);
+                                crate::cli::TerminalNotificationMode::resolve(args.notify);
                             args.notify
                                 .or_else(|| resolved.is_enabled().then_some(resolved))
                         },
@@ -166,7 +168,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                         mode: args.watch_mode,
                         hold_on_exit: args.hold_on_exit,
                         queue_warn_after_seconds,
-                        notify: hpc_compose::cli::TerminalNotificationMode::resolve(args.notify),
+                        notify: crate::cli::TerminalNotificationMode::resolve(args.notify),
                         no_receipt: args.no_receipt,
                     },
                     parent_job: args.parent_job,
@@ -361,7 +363,7 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
             if let Some(command) = args.command {
                 return runtime::notebook_promote::run(command, options.quiet);
             }
-            use hpc_compose::cli::NotebookKindArg;
+            use crate::cli::NotebookKindArg;
             use runtime::NotebookKind;
             if explicit_file_flag(options) {
                 return usage_error(
@@ -481,7 +483,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use hpc_compose::cli::Commands;
+    use crate::cli::Commands;
 
     #[test]
     fn up_prepare_verbose_streams_prepare_without_mutating_process_env() {
@@ -491,17 +493,17 @@ mod tests {
                 // SAFETY: caller holds `crate::test_support::env_lock()`.
                 unsafe {
                     match &self.0 {
-                        Some(val) => env::set_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV, val),
-                        None => env::remove_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV),
+                        Some(val) => env::set_var(crate::prepare::PREPARE_VERBOSE_ENV, val),
+                        None => env::remove_var(crate::prepare::PREPARE_VERBOSE_ENV),
                     }
                 }
             }
         }
 
         let _env_guard = crate::test_support::env_lock().lock().expect("env lock");
-        let _restore = EnvRestore(env::var_os(hpc_compose::prepare::PREPARE_VERBOSE_ENV));
+        let _restore = EnvRestore(env::var_os(crate::prepare::PREPARE_VERBOSE_ENV));
         // SAFETY: serialized via `env_lock()`.
-        unsafe { env::remove_var(hpc_compose::prepare::PREPARE_VERBOSE_ENV) };
+        unsafe { env::remove_var(crate::prepare::PREPARE_VERBOSE_ENV) };
 
         let tmpdir = tempfile::tempdir().expect("tempdir");
         let cache_dir = tmpdir.path().join("cache");
@@ -566,7 +568,7 @@ mod tests {
             "expected verbose streaming failure message, got: {verbose_err:#}"
         );
         assert_eq!(
-            env::var_os(hpc_compose::prepare::PREPARE_VERBOSE_ENV),
+            env::var_os(crate::prepare::PREPARE_VERBOSE_ENV),
             None,
             "up --prepare-verbose must not mutate HPC_COMPOSE_PREPARE_VERBOSE in the process environment"
         );

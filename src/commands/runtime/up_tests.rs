@@ -1,4 +1,3 @@
-
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,7 +31,7 @@ fn resolve_test_context(
     squeue_bin: Option<String>,
     sacct_bin: Option<String>,
 ) -> ResolvedContext {
-    let overrides = hpc_compose::context::BinaryOverrides {
+    let overrides = crate::context::BinaryOverrides {
         squeue: squeue_bin,
         sacct: sacct_bin,
         ..Default::default()
@@ -475,7 +474,7 @@ services:
     // Add a Host service (must be skipped) and duplicate HF stage_in entries.
     let mut host_svc = plan.ordered_services[1].clone();
     host_svc.name = "host_svc".to_string();
-    host_svc.source = hpc_compose::planner::ImageSource::Host;
+    host_svc.source = crate::planner::ImageSource::Host;
     plan.ordered_services.push(host_svc);
 
     plan.slurm.stage_in.push(StageInConfig {
@@ -668,7 +667,7 @@ fn resolve_submission_lineage_handles_explicit_parent_and_resume_dir_precedence(
         "70001",
         SubmissionBackend::Slurm,
         &SubmissionRecordBuildOptions {
-            lineage: Some(hpc_compose::job::repository::JobLineage {
+            lineage: Some(crate::job::repository::JobLineage {
                 parent_job_id: "70000".to_string(),
                 root_job_id: "70000".to_string(),
                 relation: LineageRelation::Resume,
@@ -809,7 +808,7 @@ fn watch_with_fallback_errors_on_tui_non_tty_and_falls_back_in_auto_mode() {
     .expect("WatchMode::Line completes");
     assert!(matches!(
         line_outcome,
-        hpc_compose::job::observations::WatchOutcome::Completed(ref s)
+        crate::job::observations::WatchOutcome::Completed(ref s)
             if s.terminal && s.state == "COMPLETED"
     ));
 
@@ -827,7 +826,7 @@ fn watch_with_fallback_errors_on_tui_non_tty_and_falls_back_in_auto_mode() {
     assert!(
         matches!(
             outcome,
-            hpc_compose::job::observations::WatchOutcome::Completed(ref s)
+            crate::job::observations::WatchOutcome::Completed(ref s)
                 if s.terminal && s.state == "COMPLETED"
         ),
         "unexpected watch outcome: {outcome:?}"
@@ -860,7 +859,7 @@ fn submission_helpers_cover_metrics_provenance_lineage_resume_legacy_and_prepare
     fs::create_dir_all(&runtime_root).expect("runtime");
 
     // 1. MetricsOverrides::apply (disable + interval_seconds default collectors)
-    let mut slurm_cfg = hpc_compose::spec::SlurmConfig::default();
+    let mut slurm_cfg = crate::spec::SlurmConfig::default();
     MetricsOverrides {
         disable: false,
         interval_seconds: Some(15),
@@ -942,7 +941,7 @@ fn submission_helpers_cover_metrics_provenance_lineage_resume_legacy_and_prepare
         trust_root_sha256: None,
         offline: true,
     };
-    hpc_compose::cache::upsert_prepared_manifest_with_digest(
+    crate::cache::upsert_prepared_manifest_with_digest(
         runtime_img,
         &svc.name,
         &svc.source,
@@ -952,7 +951,7 @@ fn submission_helpers_cover_metrics_provenance_lineage_resume_legacy_and_prepare
         true,
     )
     .expect("manifest");
-    hpc_compose::cache::record_manifest_verification(runtime_img, receipt).expect("verification");
+    crate::cache::record_manifest_verification(runtime_img, receipt).expect("verification");
     attach_resolved_artifact_provenance(&mut prov, &plan, None);
     let app_art = prov
         .image_digests

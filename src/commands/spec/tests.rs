@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hpc_compose::cli::{DependencyOutputFormat, OutputFormat};
-use hpc_compose::context::{ResolvedBinaries, ResolvedContext, ResolvedValue, ValueSource};
-use hpc_compose::lint_fix::AppliedFix;
-use hpc_compose::planner::ImageSource;
-use hpc_compose::render::ProvenanceSpan;
-use hpc_compose::runtime_plan::RuntimePlan;
+use crate::cli::{DependencyOutputFormat, OutputFormat};
+use crate::context::{ResolvedBinaries, ResolvedContext, ResolvedValue, ValueSource};
+use crate::lint_fix::AppliedFix;
+use crate::planner::ImageSource;
+use crate::render::ProvenanceSpan;
+use crate::runtime_plan::RuntimePlan;
 
 use super::explain::{format_line_range, select_spans_for_field};
 use super::inspect_config::{
@@ -84,7 +84,7 @@ fn value_source_wire_name_matches_serde_snake_case_exhaustively() {
 
 #[test]
 fn fs_probe_interrupt_detail_reports_the_actual_cancellation_outcome() {
-    use hpc_compose::diagnostics::{Item, ItemKind, Report};
+    use crate::diagnostics::{Item, ItemKind, Report};
 
     let probe_failure = |message: &str, job_id: &str| {
         Item::error(message.to_string(), "rerun").with_kind(ItemKind::SharedFsProbeJobFailure {
@@ -745,9 +745,9 @@ fn context_handles_missing_compose_and_optional_paths_without_failing() {
 fn schema_modeline_prints_yaml_language_server_header() {
     schema(None, None, true).expect("schema --modeline succeeds");
     assert!(
-        hpc_compose::schema::schema_modeline().starts_with("# yaml-language-server: $schema="),
+        crate::schema::schema_modeline().starts_with("# yaml-language-server: $schema="),
         "unexpected modeline: {}",
-        hpc_compose::schema::schema_modeline()
+        crate::schema::schema_modeline()
     );
 }
 
@@ -888,7 +888,7 @@ services:
     )
     .expect_err("lint --fix --dry-run must fail when unfixable warnings remain");
     assert_eq!(
-        hpc_compose::exit::exit_code_for(&err),
+        crate::exit::exit_code_for(&err),
         4,
         "unfixable warnings under --fix --dry-run must exit 4: {err:#}"
     );
@@ -910,8 +910,8 @@ fn multi_file_lint_skips_leaf_fix_planning_without_false_extends_errors() {
     )
     .expect("overlay");
 
-    let ctx = hpc_compose::context::resolve_with_compose_files(
-        &hpc_compose::context::ResolveRequest {
+    let ctx = crate::context::resolve_with_compose_files(
+        &crate::context::ResolveRequest {
             cwd: tmpdir.path().to_path_buf(),
             profile: None,
             settings_file: None,
@@ -927,22 +927,18 @@ fn multi_file_lint_skips_leaf_fix_planning_without_false_extends_errors() {
         .resolve()
         .expect("resolve multi-file plan");
     let runtime_plan = load::analysis_plan(&plan);
-    let single_analysis = hpc_compose::lint::analyze_plan_with_raw_spec(
-        &plan,
-        &runtime_plan,
-        Some(&input.raw_spec),
-        None,
-    );
+    let single_analysis =
+        crate::lint::analyze_plan_with_raw_spec(&plan, &runtime_plan, Some(&input.raw_spec), None);
     assert!(
         single_analysis.findings.iter().any(|f| f.fix.is_some()),
         "precondition: single-file scope has a finding with SuggestedFix"
     );
-    let analysis = hpc_compose::lint::analyze_plan_for_scope(
+    let analysis = crate::lint::analyze_plan_for_scope(
         &plan,
         &runtime_plan,
         Some(&input.raw_spec),
         None,
-        hpc_compose::lint::LintFixScope::MultiFile,
+        crate::lint::LintFixScope::MultiFile,
     );
     assert!(
         analysis.findings.iter().all(|f| f.fix.is_none()),
@@ -1026,9 +1022,9 @@ fn prepare_and_inspect_accept_local_image_spec() {
 
 #[test]
 fn build_plan_hints_covers_every_warning_info_and_next_branch() {
-    use hpc_compose::planner::{ExecutionSpec, PreparedImageSpec, ServicePlacement};
-    use hpc_compose::runtime_plan::RuntimeService;
-    use hpc_compose::spec::{
+    use crate::planner::{ExecutionSpec, PreparedImageSpec, ServicePlacement};
+    use crate::runtime_plan::RuntimeService;
+    use crate::spec::{
         ArtifactsConfig, DependencyCondition, ReadinessSpec, ServiceDependency,
         ServiceFailurePolicy, ServiceSlurmConfig, SlurmConfig, SpecDuration,
     };
@@ -1091,7 +1087,7 @@ fn build_plan_hints_covers_every_warning_info_and_next_branch() {
     });
 
     let mut slurm = SlurmConfig {
-        resume: Some(hpc_compose::spec::ResumeConfig {
+        resume: Some(crate::spec::ResumeConfig {
             path: "/scratch/resume".into(),
         }),
         artifacts: Some(ArtifactsConfig {
@@ -1189,7 +1185,7 @@ fn build_plan_hints_covers_every_warning_info_and_next_branch() {
 #[test]
 fn resolve_enroot_temp_display_tracks_all_precedence_layers() {
     let _env_guard = crate::test_support::env_lock().lock().expect("env lock");
-    let env_key = hpc_compose::prepare::ENROOT_TEMP_DIR_ENV;
+    let env_key = crate::prepare::ENROOT_TEMP_DIR_ENV;
     let saved = std::env::var_os(env_key);
     let cache_dir = Path::new("/scratch/cache");
 
@@ -1225,7 +1221,7 @@ fn resolve_enroot_temp_display_tracks_all_precedence_layers() {
 
 #[test]
 fn spec_command_helpers_cover_explain_field_selection_lint_totals_and_multi_file_fix_clearing() {
-    use hpc_compose::lint::{LintFinding, LintLevel};
+    use crate::lint::{LintFinding, LintLevel};
 
     let findings = vec![
         LintFinding {
@@ -1332,9 +1328,9 @@ fn spec_command_helpers_cover_explain_field_selection_lint_totals_and_multi_file
 
 #[test]
 fn build_plan_hints_detects_docker_hub_via_registry_host_for_remote() {
-    use hpc_compose::planner::{ExecutionSpec, ServicePlacement};
-    use hpc_compose::runtime_plan::{RuntimePlan, RuntimeService};
-    use hpc_compose::spec::{ServiceFailurePolicy, ServiceSlurmConfig, SlurmConfig};
+    use crate::planner::{ExecutionSpec, ServicePlacement};
+    use crate::runtime_plan::{RuntimePlan, RuntimeService};
+    use crate::spec::{ServiceFailurePolicy, ServiceSlurmConfig, SlurmConfig};
 
     let make_remote_svc = |name: &str, remote: &str| RuntimeService {
         read_only: false,

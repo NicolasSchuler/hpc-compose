@@ -1,4 +1,3 @@
-
 use super::*;
 
 struct CurrentDirReset(PathBuf);
@@ -10,7 +9,7 @@ impl Drop for CurrentDirReset {
 }
 
 fn write_test_cluster_profile(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(hpc_compose::cluster::CLUSTER_PROFILE_RELATIVE_PATH);
+    let path = root.join(crate::cluster::CLUSTER_PROFILE_RELATIVE_PATH);
     fs::create_dir_all(path.parent().expect("profile parent")).expect("create profile parent");
     fs::write(
         &path,
@@ -154,7 +153,7 @@ fn job_id_completion_stays_scoped_to_selected_compose_metadata_root() {
         (&compose_b, &project_b, "33333"),
     ] {
         let plan = crate::commands::load::load_runtime_plan_from_path(spec_path).expect("plan");
-        let record = hpc_compose::job::repository::build_submission_record(
+        let record = crate::job::repository::build_submission_record(
             spec_path,
             submit_dir,
             &submit_dir.join(format!("{job_id}.sbatch")),
@@ -162,7 +161,7 @@ fn job_id_completion_stays_scoped_to_selected_compose_metadata_root() {
             job_id,
         )
         .expect("record");
-        hpc_compose::job::repository::write_submission_record(&record).expect("write record");
+        crate::job::repository::write_submission_record(&record).expect("write record");
     }
 
     let candidates = collect_completion_values(
@@ -196,7 +195,7 @@ partition = "cpu-batch"
     .expect("write settings");
     let profile_path = tmpdir
         .path()
-        .join(hpc_compose::cluster::CLUSTER_PROFILE_RELATIVE_PATH);
+        .join(crate::cluster::CLUSTER_PROFILE_RELATIVE_PATH);
     fs::create_dir_all(profile_path.parent().expect("parent")).expect("mkdir");
     fs::write(
         &profile_path,
@@ -322,7 +321,7 @@ fn job_id_and_bundle_completion_cover_sorting_named_legacy_and_missing_manifests
         .expect("write compose");
 
     let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
-    let mut rec_old = hpc_compose::job::repository::build_submission_record(
+    let mut rec_old = crate::job::repository::build_submission_record(
         &compose,
         tmpdir.path(),
         &tmpdir.path().join("10001.sbatch"),
@@ -331,9 +330,9 @@ fn job_id_and_bundle_completion_cover_sorting_named_legacy_and_missing_manifests
     )
     .expect("rec old");
     rec_old.submitted_at = 1_700_000_000;
-    hpc_compose::job::repository::write_submission_record(&rec_old).expect("write old");
+    crate::job::repository::write_submission_record(&rec_old).expect("write old");
 
-    let mut rec_new = hpc_compose::job::repository::build_submission_record(
+    let mut rec_new = crate::job::repository::build_submission_record(
         &compose,
         tmpdir.path(),
         &tmpdir.path().join("10002.sbatch"),
@@ -342,7 +341,7 @@ fn job_id_and_bundle_completion_cover_sorting_named_legacy_and_missing_manifests
     )
     .expect("rec new");
     rec_new.submitted_at = 1_700_086_400;
-    hpc_compose::job::repository::write_submission_record(&rec_new).expect("write new");
+    crate::job::repository::write_submission_record(&rec_new).expect("write new");
 
     // Verify scoped_submission_records sorts newest submitted_at first
     let records = scoped_submission_records(None, Some(&compose));

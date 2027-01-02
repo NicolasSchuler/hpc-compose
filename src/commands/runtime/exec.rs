@@ -1,25 +1,28 @@
+//! Interactive allocation, ephemeral run, service execution, and shell entry
+//! handlers (`alloc`, `run`, `exec`, `shell`).
+
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
-use hpc_compose::cli::{HoldOnExit, OutputFormat, WatchMode};
-use hpc_compose::context::ResolvedContext;
+use crate::cli::{HoldOnExit, OutputFormat, WatchMode};
+use crate::context::ResolvedContext;
 #[cfg(test)]
-use hpc_compose::job::repository::build_submission_record_with_backend_and_options;
-use hpc_compose::job::{
+use crate::job::repository::build_submission_record_with_backend_and_options;
+use crate::job::{
     observations::{JobState, SchedulerOptions, build_status_snapshot},
     repository::{
         SubmissionBackend, SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
         build_submission_record_with_options, write_submission_record_with_script_bytes,
     },
 };
-use hpc_compose::planner::{ExecutionSpec, apply_resource_profile_defaults};
-use hpc_compose::render::{
+use crate::planner::{ExecutionSpec, apply_resource_profile_defaults};
+use crate::render::{
     RenderOptions, RenderTarget, SiblingShellRequest, build_sibling_shell_step_args,
 };
-use hpc_compose::runtime_plan::RuntimePlan;
-use hpc_compose::spec::RuntimeConfig;
+use crate::runtime_plan::RuntimePlan;
+use crate::spec::RuntimeConfig;
+use anyhow::{Context, Result, bail};
 
 use super::common::{
     PrepareFlags, active_allocation_job_id, allocation_bootstrap_script,
@@ -773,8 +776,7 @@ pub(crate) fn shell_service(
         .compose_file
         .parent()
         .unwrap_or_else(|| Path::new("."));
-    let job_runtime_host_dir =
-        hpc_compose::job::repository::active_job_runtime_dir_for_record(&record);
+    let job_runtime_host_dir = crate::job::repository::active_job_runtime_dir_for_record(&record);
     let scratch_host_dir = plan
         .slurm
         .scratch
@@ -839,9 +841,9 @@ pub(crate) fn shell_service(
 }
 
 fn check_shell_service_config_drift(
-    record: &hpc_compose::job::repository::SubmissionRecord,
+    record: &crate::job::repository::SubmissionRecord,
     service_name: &str,
-    effective_config: &hpc_compose::spec::EffectiveComposeConfig,
+    effective_config: &crate::spec::EffectiveComposeConfig,
     secret_values: &std::collections::BTreeSet<String>,
     allow_drift: bool,
 ) -> Result<()> {
@@ -854,7 +856,7 @@ fn check_shell_service_config_drift(
     };
     let current_yaml =
         crate::job::repository::effective_config_snapshot_yaml(effective_config, secret_values)?;
-    let report = hpc_compose::job::diagnosis::build_spec_diff_report(
+    let report = crate::job::diagnosis::build_spec_diff_report(
         &record.job_id,
         record.submitted_at,
         &record.compose_file,
@@ -868,9 +870,7 @@ fn check_shell_service_config_drift(
         .config_changes
         .iter()
         .map(|change| change.path.as_str())
-        .filter(|path| {
-            hpc_compose::job::diagnosis::is_structural_shell_drift_path(path, service_name)
-        })
+        .filter(|path| crate::job::diagnosis::is_structural_shell_drift_path(path, service_name))
         .collect();
     if !structural_paths.is_empty() {
         let joined = structural_paths.join(", ");
@@ -904,7 +904,7 @@ fn check_shell_service_config_drift(
 }
 
 fn resolve_shell_scratch_mount<'a>(
-    scratch: &'a hpc_compose::spec::ScratchConfig,
+    scratch: &'a crate::spec::ScratchConfig,
     record: &SubmissionRecord,
 ) -> (PathBuf, &'a str) {
     let expanded = scratch.base.replace("${SLURM_JOB_ID}", &record.job_id);

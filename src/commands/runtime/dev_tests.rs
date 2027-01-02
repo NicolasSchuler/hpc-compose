@@ -1,4 +1,3 @@
-
 use super::*;
 
 fn write(path: &Path, contents: &str) {
@@ -230,16 +229,16 @@ fn running_local_dev(root: &Path) -> (SubmissionRecord, std::process::Child) {
         ),
     );
     let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
-    let record = hpc_compose::job::repository::build_submission_record_with_backend(
+    let record = crate::job::repository::build_submission_record_with_backend(
         &compose,
         root,
         &launcher,
         &plan,
         "local-dev-1",
-        hpc_compose::job::repository::SubmissionBackend::Local,
+        crate::job::repository::SubmissionBackend::Local,
     )
     .expect("record");
-    hpc_compose::job::repository::write_submission_record(&record).expect("seal launcher");
+    crate::job::repository::write_submission_record(&record).expect("seal launcher");
     let supervisor = std::process::Command::new("bash")
         .arg(record.archived_script_path.as_deref().expect("sealed path"))
         .stdin(std::process::Stdio::null())
@@ -271,10 +270,10 @@ fn exited_within_timeout(child: &mut std::process::Child) -> bool {
     false
 }
 
-fn scheduler_status(state: &str, failed: bool) -> hpc_compose::job::observations::SchedulerStatus {
-    hpc_compose::job::observations::SchedulerStatus {
+fn scheduler_status(state: &str, failed: bool) -> crate::job::observations::SchedulerStatus {
+    crate::job::observations::SchedulerStatus {
         state: state.to_string(),
-        source: hpc_compose::job::repository::SchedulerSource::LocalOnly,
+        source: crate::job::repository::SchedulerSource::LocalOnly,
         terminal: state != "RUNNING",
         failed,
         detail: None,
@@ -371,16 +370,16 @@ fn terminal_local_dev_record(root: &Path, job_id: &str) -> (SubmissionRecord, Ru
         ),
     );
     let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
-    let record = hpc_compose::job::repository::build_submission_record_with_backend(
+    let record = crate::job::repository::build_submission_record_with_backend(
         &compose,
         root,
         &root.join("dev.local.sh"),
         &plan,
         job_id,
-        hpc_compose::job::repository::SubmissionBackend::Local,
+        crate::job::repository::SubmissionBackend::Local,
     )
     .expect("record");
-    let state_path = hpc_compose::job::repository::state_path_for_record(&record);
+    let state_path = crate::job::repository::state_path_for_record(&record);
     write(
         &state_path,
         r#"{"job_status":"COMPLETED","job_exit_code":0,"supervisor_pid":999999}"#,

@@ -1,15 +1,18 @@
+//! Cluster capability report rendering and drift comparison for `doctor
+//! cluster-report`.
+
 use std::env;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::cluster::{
+use crate::cli::OutputFormat;
+use crate::cluster::{
     ClusterProfile, ClusterProfileDrift, IncompleteClusterProbes, default_cluster_profile_path,
     diff_cluster_profiles, discover_cluster_profile_path, generate_cluster_profile,
     load_cluster_profile, merge_probed_preserving_policy, write_cluster_profile,
 };
-use hpc_compose::context::ResolvedBinaries;
-use hpc_compose::diagnostics::{Item, Level, Report};
+use crate::context::ResolvedBinaries;
+use crate::diagnostics::{Item, Level, Report};
+use anyhow::{Context, Result, bail};
 
 use crate::output;
 use crate::output::doctor::ClusterReportJsonOutput;
@@ -325,9 +328,9 @@ fn print_cluster_profile_drift(baseline_path: &Path, drift: &ClusterProfileDrift
     );
     for change in &drift.changes {
         let tag = match change.kind {
-            hpc_compose::cluster::ClusterDriftKind::Added => "+",
-            hpc_compose::cluster::ClusterDriftKind::Removed => "-",
-            hpc_compose::cluster::ClusterDriftKind::Changed => "~",
+            crate::cluster::ClusterDriftKind::Added => "+",
+            crate::cluster::ClusterDriftKind::Removed => "-",
+            crate::cluster::ClusterDriftKind::Changed => "~",
         };
         let before = change.baseline.as_deref().unwrap_or("<none>");
         let after = change.probed.as_deref().unwrap_or("<none>");

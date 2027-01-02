@@ -1,4 +1,3 @@
-
 use std::fs;
 
 use super::*;
@@ -20,7 +19,7 @@ fn down_runs_scancel_when_local_state_is_terminal_but_slurm_reports_pending() {
         )
         .expect("compose");
     let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
-    let record = hpc_compose::job::repository::build_submission_record(
+    let record = crate::job::repository::build_submission_record(
         &compose,
         root,
         &root.join("hpc-compose.sbatch"),
@@ -28,8 +27,8 @@ fn down_runs_scancel_when_local_state_is_terminal_but_slurm_reports_pending() {
         "88001",
     )
     .expect("record");
-    hpc_compose::job::repository::write_submission_record(&record).expect("write record");
-    let state_path = hpc_compose::job::repository::state_path_for_record(&record);
+    crate::job::repository::write_submission_record(&record).expect("write record");
+    let state_path = crate::job::repository::state_path_for_record(&record);
     fs::create_dir_all(state_path.parent().expect("state dir")).expect("mkdir state");
     fs::write(&state_path, r#"{"job_status":"COMPLETED"}"#).expect("write terminal state");
 
@@ -50,12 +49,12 @@ fn down_runs_scancel_when_local_state_is_terminal_but_slurm_reports_pending() {
         fs::set_permissions(bin, perms).expect("chmod");
     }
 
-    let context = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+    let context = crate::context::resolve(&crate::context::ResolveRequest {
         cwd: root.to_path_buf(),
         profile: None,
         settings_file: None,
         compose_file_override: Some(compose.clone()),
-        binary_overrides: hpc_compose::context::BinaryOverrides {
+        binary_overrides: crate::context::BinaryOverrides {
             scancel: Some(scancel_bin.display().to_string()),
             squeue: Some(squeue_bin.display().to_string()),
             sacct: Some(sacct_bin.display().to_string()),
@@ -112,8 +111,8 @@ fn requeueable_and_cancelled_records_do_not_bypass_scheduler_via_local_terminal_
             job_id: job_id.to_string(),
             scheduler_state: state.to_string(),
             scheduler_terminal: true,
-            attention: hpc_compose::job::AttentionSummary::default(),
-            freshness: hpc_compose::job::FreshnessSummary::default(),
+            attention: crate::job::AttentionSummary::default(),
+            freshness: crate::job::FreshnessSummary::default(),
             display_name: None,
             active_phase: None,
             wall_elapsed_seconds: None,
@@ -130,19 +129,19 @@ fn requeueable_and_cancelled_records_do_not_bypass_scheduler_via_local_terminal_
     };
 
     // Control record: ordinary COMPLETED Slurm job DOES use cached brief.
-    let control_rec = hpc_compose::job::repository::build_submission_record_with_options(
+    let control_rec = crate::job::repository::build_submission_record_with_options(
         &compose,
         root,
         &root.join("control.sbatch"),
         &plan,
         "88009",
-        &hpc_compose::job::repository::SubmissionRecordBuildOptions {
+        &crate::job::repository::SubmissionRecordBuildOptions {
             config_snapshot_yaml: Some("slurm:\n  nodes: 1\n".to_string()),
             ..Default::default()
         },
     )
     .expect("control record");
-    hpc_compose::job::repository::write_submission_record(&control_rec).expect("write control");
+    crate::job::repository::write_submission_record(&control_rec).expect("write control");
     let control_root = runtime_job_root_for_record(&control_rec);
     fs::create_dir_all(&control_root).expect("control root");
     fs::write(
@@ -153,19 +152,19 @@ fn requeueable_and_cancelled_records_do_not_bypass_scheduler_via_local_terminal_
     write_brief(&control_root, "88009", "COMPLETED");
 
     // Record 1: slurm.requeue: true with terminal state.json and pre-planted brief.json.
-    let requeue_rec = hpc_compose::job::repository::build_submission_record_with_options(
+    let requeue_rec = crate::job::repository::build_submission_record_with_options(
         &compose,
         root,
         &root.join("requeue.sbatch"),
         &plan,
         "88010",
-        &hpc_compose::job::repository::SubmissionRecordBuildOptions {
+        &crate::job::repository::SubmissionRecordBuildOptions {
             config_snapshot_yaml: Some("slurm:\n  requeue: true\n".to_string()),
             ..Default::default()
         },
     )
     .expect("requeue record");
-    hpc_compose::job::repository::write_submission_record(&requeue_rec).expect("write rec 1");
+    crate::job::repository::write_submission_record(&requeue_rec).expect("write rec 1");
     let rec1_root = runtime_job_root_for_record(&requeue_rec);
     fs::create_dir_all(&rec1_root).expect("rec1 root");
     fs::write(
@@ -176,19 +175,19 @@ fn requeueable_and_cancelled_records_do_not_bypass_scheduler_via_local_terminal_
     write_brief(&rec1_root, "88010", "COMPLETED");
 
     // Record 2: non-requeue record whose local state.json says CANCELLED and brief says PREEMPTED.
-    let cancelled_rec = hpc_compose::job::repository::build_submission_record_with_options(
+    let cancelled_rec = crate::job::repository::build_submission_record_with_options(
         &compose,
         root,
         &root.join("cancelled.sbatch"),
         &plan,
         "88011",
-        &hpc_compose::job::repository::SubmissionRecordBuildOptions {
+        &crate::job::repository::SubmissionRecordBuildOptions {
             config_snapshot_yaml: Some("slurm:\n  nodes: 1\n".to_string()),
             ..Default::default()
         },
     )
     .expect("cancelled record");
-    hpc_compose::job::repository::write_submission_record(&cancelled_rec).expect("write rec 2");
+    crate::job::repository::write_submission_record(&cancelled_rec).expect("write rec 2");
     let rec2_root = runtime_job_root_for_record(&cancelled_rec);
     fs::create_dir_all(&rec2_root).expect("rec2 root");
     fs::write(
@@ -198,8 +197,7 @@ fn requeueable_and_cancelled_records_do_not_bypass_scheduler_via_local_terminal_
     .expect("rec2 state");
     write_brief(&rec2_root, "88011", "PREEMPTED");
 
-    let scan =
-        hpc_compose::job::repository::scan_job_inventory(root, false).expect("scan inventory");
+    let scan = crate::job::repository::scan_job_inventory(root, false).expect("scan inventory");
     let control = scan
         .jobs
         .iter()
@@ -259,7 +257,7 @@ fn auto_export_and_graceful_control_helpers_cover_error_and_fallback_paths() {
         )
         .expect("compose");
     let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
-    let slurm_rec = hpc_compose::job::repository::build_submission_record_with_backend(
+    let slurm_rec = crate::job::repository::build_submission_record_with_backend(
         &compose,
         root,
         &root.join("job.sbatch"),
@@ -277,7 +275,7 @@ fn auto_export_and_graceful_control_helpers_cover_error_and_fallback_paths() {
     fs::write(&blocker, b"not-a-dir").expect("blocker");
     let mut export_rec = slurm_rec.clone();
     export_rec.artifact_export_dir = Some(blocker.join("sub").display().to_string());
-    let manifest_path = hpc_compose::job::archives::artifact_manifest_path_for_record(&export_rec);
+    let manifest_path = crate::job::archives::artifact_manifest_path_for_record(&export_rec);
     fs::create_dir_all(manifest_path.parent().expect("manifest dir")).expect("mkdir");
     fs::write(&manifest_path, "{}").expect("dummy manifest");
     let err = maybe_auto_export_artifacts(Some(&export_rec), false, false)

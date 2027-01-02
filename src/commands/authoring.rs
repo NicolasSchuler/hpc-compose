@@ -1,3 +1,7 @@
+//! Dispatch handlers for authoring and diagnostic commands (`init`, `lint`,
+//! `validate`, `render`, `inspect`, `explain`, `plan`, `prepare`, `doctor`, and
+//! `completions`).
+
 use super::{
     AuthoringCommand, BinaryOverrides, Context, DoctorCommands, GlobalCommandOptions, OutputFormat,
     ResolveRequest, Result, completions, detail_enabled, doctor, env, load, parse_timeout_flag,

@@ -1,9 +1,9 @@
 //! `hpc-compose prepare` and `hpc-compose preflight` command handlers.
 
+use crate::cli::OutputFormat;
+use crate::context::{ResolvedContext, ValueSource};
+use crate::prepare::prepare_runtime_plan_with_reporter;
 use anyhow::{Context, Result};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::{ResolvedContext, ValueSource};
-use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
 
 use crate::commands::load::{
     self, PreflightOptionsRequest, PrepareOptionsRequest, load_discovered_cluster_profile,
@@ -61,7 +61,7 @@ pub(crate) fn prepare(context: ResolvedContext, options: PrepareCommandOptions) 
             if output::print_prepare_summary(&summary) == 0 {
                 println!(
                     "{}",
-                    hpc_compose::term::StyleContext::stdout()
+                    crate::term::StyleContext::stdout()
                         .muted("No container images to prepare for this runtime.")
                 );
             }
@@ -178,9 +178,9 @@ pub(crate) fn preflight(context: ResolvedContext, options: PreflightCommandOptio
 }
 
 /// What Ctrl-C during `preflight --fs-probes` did to the probe job, taken
-/// from the probe's structured [`hpc_compose::diagnostics::ItemKind::SharedFsProbeJobFailure`]
+/// from the probe's structured [`crate::diagnostics::ItemKind::SharedFsProbeJobFailure`]
 /// item. When no probe job had been confirmed yet, nothing was cancelled.
-pub(super) fn fs_probe_interrupt_detail(report: &hpc_compose::diagnostics::Report) -> String {
+pub(super) fn fs_probe_interrupt_detail(report: &crate::diagnostics::Report) -> String {
     report
         .items
         .iter()
@@ -188,7 +188,7 @@ pub(super) fn fs_probe_interrupt_detail(report: &hpc_compose::diagnostics::Repor
         .find(|item| {
             matches!(
                 item.kind,
-                Some(hpc_compose::diagnostics::ItemKind::SharedFsProbeJobFailure { .. })
+                Some(crate::diagnostics::ItemKind::SharedFsProbeJobFailure { .. })
             )
         })
         .map(|item| item.message.clone())

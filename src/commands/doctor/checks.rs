@@ -1,15 +1,17 @@
+//! Local and cluster preflight checks for `hpc-compose doctor`.
+
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::cli::OutputFormat;
+use crate::context::{ResolvedBinaries, ValueSource};
+use crate::diagnostics::{Item, Level, Report};
+use crate::process_probe;
+use crate::runtime_plan::RuntimePlan;
+use crate::spec::RuntimeBackend;
 use anyhow::Result;
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::context::{ResolvedBinaries, ValueSource};
-use hpc_compose::diagnostics::{Item, Level, Report};
-use hpc_compose::process_probe;
-use hpc_compose::runtime_plan::RuntimePlan;
-use hpc_compose::spec::RuntimeBackend;
 
 use crate::output;
 use crate::progress::CountedProgress;
@@ -756,7 +758,7 @@ fn print_doctor_report(
     if options.quiet {
         return;
     }
-    let style = hpc_compose::term::StyleContext::stdout();
+    let style = crate::term::StyleContext::stdout();
     if let Some(tip) = &outcome.completion_tip {
         println!("{} {tip}", style.muted("Tip:"));
     }
