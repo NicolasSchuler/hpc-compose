@@ -64,48 +64,7 @@ pub(crate) use workspace::{
 };
 
 #[cfg(test)]
-use cache::{
-    CacheArtifactInspect, CacheInspectReport, CacheInspectService, print_cache_inspect,
-    print_prune_result, source_image_display,
-};
-#[cfg(test)]
-use common::yes_no;
-#[cfg(test)]
 pub(crate) use hints::inspect_next_commands;
-#[cfg(test)]
-use hints::{submit_next_commands_for_record, write_run_diagnosis};
-#[cfg(test)]
-use inspect::{
-    DependencyGraphOutput, dot_escape, execution_form_label, format_dependencies,
-    format_service_step_geometry, readiness_description, service_names, shell_quote_arg,
-    write_interpolation_vars, write_plan_inspect, write_plan_inspect_tree,
-    write_plan_inspect_verbose,
-};
-#[cfg(test)]
-use jobs::{
-    InventoryView, print_job_inventory_scan, runtime_presence_label, write_cleanup_report,
-    write_job_diff_report, write_job_inventory_scan, write_job_matrix_report,
-};
-#[cfg(test)]
-use layout::{csv_field_quoted as csv_field, format_age_seconds, format_decimal};
-#[cfg(test)]
-use remote::{write_remote_logout_output, write_remote_status_output};
-#[cfg(test)]
-use stats::{
-    format_optional_f64, format_tres_map, write_stats_snapshot, write_stats_snapshot_csv,
-    write_stats_snapshot_with_context,
-};
-#[cfg(test)]
-use status::{
-    exit_code_cell_for_service, print_status_snapshot, readiness_cell, write_array_status,
-    write_artifact_export_report, write_events_report, write_ps_snapshot, write_status_snapshot,
-    write_watchdog_snapshot,
-};
-#[cfg(test)]
-use submit::{
-    DryRunView, allocation_summary_rows, detach_summary_lines, failed_service_hint,
-    write_dry_run_result, write_submit_result,
-};
 
 #[cfg(test)]
 mod tests;
