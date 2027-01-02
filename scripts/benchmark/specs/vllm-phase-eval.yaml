@@ -155,7 +155,8 @@ services:
       ts_unix, elapsed, limit, out_file, res_dir = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5]
       rows = [{"ts_unix": ts_unix, "service": "client", "name": "eval_samples_per_s", "value": round(limit / elapsed, 4), "unit": "samples/s", "direction": "higher_is_better"}]
       for path in sorted(glob.glob(f"{res_dir}/**/results*.json", recursive=True)):
-          data = json.loads(open(path, encoding="utf-8").read())
+          with open(path, encoding="utf-8") as fh:
+              data = json.load(fh)
           for task_metrics in (data.get("results") or {}).values():
               chosen = None
               for pref in ("exact_match,flexible-extract", "exact_match,strict-match", "exact_match", "acc_norm,none", "acc_norm", "acc,none", "acc"):
