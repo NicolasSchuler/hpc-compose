@@ -200,26 +200,29 @@ fn another() {}
         self.assertEqual(check_coverage.find_cfg_test_ranges(whole_file), [(2, 5)])
 
     def test_preserves_production_items_in_term_and_replay_sources(self) -> None:
-        term_rs = (REPO_ROOT / "src/term.rs").read_text(encoding="utf-8")
-        term_ranges = check_coverage.find_cfg_test_ranges(term_rs)
+        term_style_rs = (REPO_ROOT / "src/term/style.rs").read_text(encoding="utf-8")
+        term_ranges = check_coverage.find_cfg_test_ranges(term_style_rs)
         for needle in (
             "pub(crate) enum SchedulerTone",
             "pub(crate) fn classify_scheduler_state",
             "pub(crate) const fn color(&self)",
         ):
             line_no = next(
-                idx for idx, line in enumerate(term_rs.splitlines(), 1) if needle in line
+                idx
+                for idx, line in enumerate(term_style_rs.splitlines(), 1)
+                if needle in line
             )
             self.assertFalse(
                 any(start <= line_no <= end for start, end in term_ranges),
-                f"src/term.rs `{needle}` (line {line_no}) wrongly excluded: {term_ranges}",
+                f"src/term/style.rs `{needle}` (line {line_no}) wrongly excluded: {term_ranges}",
             )
 
         replay_rs = (REPO_ROOT / "src/watch_ui/replay.rs").read_text(encoding="utf-8")
         replay_ranges = check_coverage.find_cfg_test_ranges(replay_rs)
         for needle in (
             "pub(super) struct ArchiveReplayState",
-            "pub(super) fn materialize(",
+            "pub(super) fn materialize_telemetry(",
+            "pub(super) fn materialize_snapshot(",
         ):
             line_no = next(
                 idx for idx, line in enumerate(replay_rs.splitlines(), 1) if needle in line
