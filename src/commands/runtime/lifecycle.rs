@@ -26,8 +26,8 @@ use hpc_compose::job::{
 };
 
 use super::common::{
-    JobsExportCliOptions, cancel_job_with_text_output, export_artifacts_with_progress,
-    latest_record_path, purge_record, resolve_tracked_record,
+    JobsExportAction, JobsExportRunOptions, JobsExportVerifyOptions, cancel_job_with_text_output,
+    export_artifacts_with_progress, latest_record_path, purge_record, resolve_tracked_record,
 };
 use super::local::stop_local_supervisor;
 use crate::commands::load;
@@ -590,83 +590,77 @@ pub(super) use super::secrets::collect_publish_secrets;
 
 pub(crate) fn jobs_export(
     context: Option<ResolvedContext>,
-    options: JobsExportCliOptions,
+    action: JobsExportAction,
 ) -> Result<()> {
-    if let Some(verify_dir) = options.verify {
-        if options.out.is_some()
-            || options.job_id.is_some()
-            || !options.jobs.is_empty()
-            || options.tarball
-            || options.include_logs
-            || options.include_artifacts
-            || options.include_annotations
-            || options.ro_crate
-            || options.report
-            || options.badge
-            || options.sign
-            || options.sign_key.is_some()
-            || options.archive_root.is_some()
-        {
-            return crate::commands::usage_error(
-                "jobs export --verify cannot be combined with export flags (--out, --job-id, --jobs, --tarball, --include-logs, --include-artifacts, --include-annotations, --ro-crate, --report, --badge, --sign, --sign-key, --archive-root)",
-            );
-        }
-        let (verify_key, allowed_signers) = resolve_verify_trust_inputs(
-            options.verify_key,
-            options.allowed_signers,
-            context.as_ref(),
-        );
-        let report = hpc_compose::job::archives::verify_run_bundle_with_trust(
-            &verify_dir,
-            verify_key.as_deref(),
-            allowed_signers.as_deref(),
-        )?;
-        match output::resolve_output_format(options.format) {
-            OutputFormat::Text => {
-                for line in output::logs::format_run_bundle_verify_lines(&report) {
-                    println!("{line}");
+    let options = match action {
+        JobsExportAction::Verify(JobsExportVerifyOptions {
+            verify_dir,
+            verify_key,
+            allowed_signers,
+            format,
+        }) => {
+            let (verify_key, allowed_signers) =
+                resolve_verify_trust_inputs(verify_key, allowed_signers, context.as_ref());
+            let report = hpc_compose::job::archives::verify_run_bundle_with_trust(
+                &verify_dir,
+                verify_key.as_deref(),
+                allowed_signers.as_deref(),
+            )?;
+            match output::resolve_output_format(format) {
+                OutputFormat::Text => {
+                    for line in output::logs::format_run_bundle_verify_lines(&report) {
+                        println!("{line}");
+                    }
+                }
+                OutputFormat::Json => {
+                    println!(
+                        "{}",
+                        crate::output::to_pretty_json(
+                            &output::contract::JobsExportOutput::verified(report)
+                        )
+                        .context("failed to serialize jobs export verification output")?
+                    );
                 }
             }
-            OutputFormat::Json => {
-                println!(
-                    "{}",
-                    crate::output::to_pretty_json(&output::contract::JobsExportOutput::verified(
-                        report
-                    ))
-                    .context("failed to serialize jobs export verification output")?
-                );
-            }
+            return Ok(());
         }
-        return Ok(());
-    }
-
-    let Some(out_dir) = options.out else {
-        return crate::commands::usage_error(
-            "jobs export requires --out <DIR> (or pass --verify <DIR> to verify an existing bundle)",
-        );
+        JobsExportAction::Export(options) => options,
     };
+    let JobsExportRunOptions {
+        job_id,
+        jobs,
+        out_dir,
+        tarball,
+        include_logs,
+        include_artifacts,
+        include_annotations,
+        ro_crate,
+        report,
+        badge,
+        sign,
+        sign_key,
+        archive_root,
+        format,
+    } = options;
 
-    let records: Vec<SubmissionRecord> = if let Some(archive_root) = options.archive_root.as_deref()
-    {
-        if !options.jobs.is_empty() {
-            options
-                .jobs
-                .iter()
+    let records: Vec<SubmissionRecord> = if let Some(archive_root) = archive_root.as_deref() {
+        if !jobs.is_empty() {
+            jobs.iter()
                 .map(|id| load_submission_record_from_archive_root(archive_root, Some(id)))
                 .collect::<Result<Vec<_>>>()?
         } else {
             vec![load_submission_record_from_archive_root(
                 archive_root,
-                options.job_id.as_deref(),
+                job_id.as_deref(),
             )?]
         }
     } else {
         let context = context
             .as_ref()
             .context("internal error: missing context for local jobs export")?;
-        if !options.jobs.is_empty() {
-            let mut resolved = Vec::with_capacity(options.jobs.len());
-            for id in &options.jobs {
+        if !jobs.is_empty() {
+            let mut resolved = Vec::with_capacity(jobs.len());
+            for id in &jobs {
                 let rec = resolve_tracked_record(context, Some(id))?.ok_or_else(|| {
                     anyhow::anyhow!(
                         "tracked job '{id}' was not found for compose file {}",
@@ -677,25 +671,20 @@ pub(crate) fn jobs_export(
             }
             resolved
         } else {
-            let rec =
-                resolve_tracked_record(context, options.job_id.as_deref())?.ok_or_else(|| {
-                    anyhow::anyhow!(crate::job::repository::no_tracked_job_message(
-                        &context.compose_file.value
-                    ))
-                })?;
+            let rec = resolve_tracked_record(context, job_id.as_deref())?.ok_or_else(|| {
+                anyhow::anyhow!(crate::job::repository::no_tracked_job_message(
+                    &context.compose_file.value
+                ))
+            })?;
             vec![rec]
         }
     };
 
-    let known_secrets = super::secrets::collect_publish_secrets(
-        context.as_ref(),
-        &records,
-        options.archive_root.is_some(),
-    );
+    let known_secrets =
+        super::secrets::collect_publish_secrets(context.as_ref(), &records, archive_root.is_some());
 
-    let want_sign = options.sign
-        || options.sign_key.is_some()
-        || context.as_ref().is_some_and(|ctx| ctx.trust.sign);
+    let want_sign =
+        sign || sign_key.is_some() || context.as_ref().is_some_and(|ctx| ctx.trust.sign);
     let resolved_signing = if want_sign {
         let cwd = context
             .as_ref()
@@ -708,11 +697,8 @@ pub(crate) fn jobs_export(
             .as_ref()
             .map(|ctx| ctx.binaries.ssh_keygen.value.clone())
             .unwrap_or_else(|| "ssh-keygen".to_string());
-        let key_source = crate::signing::discover_signing_key(
-            options.sign_key.as_deref(),
-            configured_key,
-            &cwd,
-        )?;
+        let key_source =
+            crate::signing::discover_signing_key(sign_key.as_deref(), configured_key, &cwd)?;
         Some((key_source, ssh_keygen_bin))
     } else {
         None
@@ -722,26 +708,22 @@ pub(crate) fn jobs_export(
         &records,
         &RunBundleExportOptions {
             out_dir,
-            include_logs: options.include_logs,
-            include_artifacts: options.include_artifacts,
-            include_annotations: options.include_annotations,
-            tarball: options.tarball,
-            ro_crate: options.ro_crate,
+            include_logs,
+            include_artifacts,
+            include_annotations,
+            tarball,
+            ro_crate,
             known_secrets,
-            archive_boundary: options.archive_root,
-            report_generator: options
-                .report
-                .then_some(crate::report::render_bundle_report_html),
-            badge_generator: options
-                .badge
-                .then_some(crate::report::render_bundle_badge_svg),
+            archive_boundary: archive_root,
+            report_generator: report.then_some(crate::report::render_bundle_report_html),
+            badge_generator: badge.then_some(crate::report::render_bundle_badge_svg),
         },
         resolved_signing
             .as_ref()
             .map(|(key, bin)| (key, bin.as_str())),
     )?;
 
-    match output::resolve_output_format(options.format) {
+    match output::resolve_output_format(format) {
         OutputFormat::Text => {
             println!(
                 "Exported publish-safe bundle to {} ({} files, {} job(s), replay verified)",
@@ -1413,34 +1395,41 @@ pub(crate) fn jobs_list(
         scheduler_options,
     )
 }
+/// Options for planning a `hpc-compose clean` run.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CleanOptions {
+    pub(crate) mode: CleanupMode,
+    pub(crate) deep: bool,
+    pub(crate) disk_usage: bool,
+    pub(crate) dry_run: bool,
+}
+
 #[cfg(test)]
 pub(crate) fn clean(
     context: ResolvedContext,
-    age: Option<u64>,
-    all: bool,
-    dry_run: bool,
-    deep: bool,
-    disk_usage: bool,
+    options: CleanOptions,
     format: Option<OutputFormat>,
 ) -> Result<()> {
-    let report = build_clean_report(&context, age, all, deep, disk_usage, dry_run)?;
-    finish_clean(report, dry_run, deep, disk_usage, format)
+    let report = build_clean_report(&context, options)?;
+    finish_clean(
+        report,
+        options.dry_run,
+        options.deep,
+        options.disk_usage,
+        format,
+    )
 }
 
 pub(crate) fn build_clean_report(
     context: &ResolvedContext,
-    age: Option<u64>,
-    all: bool,
-    deep: bool,
-    disk_usage: bool,
-    dry_run: bool,
+    options: CleanOptions,
 ) -> Result<CleanupReport> {
-    let mode = if let Some(days) = age {
-        CleanupMode::Age { age_days: days }
-    } else {
-        debug_assert!(all);
-        CleanupMode::AllExceptLatest
-    };
+    let CleanOptions {
+        mode,
+        deep,
+        disk_usage,
+        dry_run,
+    } = options;
     let report = if deep {
         let cache_dir = active_cleanup_cache_dir(context)?;
         build_deep_cleanup_report(

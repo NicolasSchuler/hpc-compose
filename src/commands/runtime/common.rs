@@ -78,6 +78,107 @@ pub(crate) struct JobsExportCliOptions {
     pub(crate) format: Option<OutputFormat>,
 }
 
+/// Validated options for verifying an exported run bundle (`jobs export --verify`).
+pub(crate) struct JobsExportVerifyOptions {
+    pub(crate) verify_dir: PathBuf,
+    pub(crate) verify_key: Option<String>,
+    pub(crate) allowed_signers: Option<PathBuf>,
+    pub(crate) format: Option<OutputFormat>,
+}
+
+/// Validated options for creating an exported run bundle (`jobs export --out`).
+pub(crate) struct JobsExportRunOptions {
+    pub(crate) job_id: Option<String>,
+    pub(crate) jobs: Vec<String>,
+    pub(crate) out_dir: PathBuf,
+    pub(crate) tarball: bool,
+    pub(crate) include_logs: bool,
+    pub(crate) include_artifacts: bool,
+    pub(crate) include_annotations: bool,
+    pub(crate) ro_crate: bool,
+    pub(crate) report: bool,
+    pub(crate) badge: bool,
+    pub(crate) sign: bool,
+    pub(crate) sign_key: Option<PathBuf>,
+    pub(crate) archive_root: Option<PathBuf>,
+    pub(crate) format: Option<OutputFormat>,
+}
+
+/// Validated action for `hpc-compose jobs export`: either verifying an existing
+/// bundle or exporting a fresh one.
+pub(crate) enum JobsExportAction {
+    Verify(JobsExportVerifyOptions),
+    Export(JobsExportRunOptions),
+}
+
+impl JobsExportCliOptions {
+    /// Validates CLI flag combinations once and produces a closed action enum.
+    pub(crate) fn into_action(self, remote: bool) -> Result<JobsExportAction> {
+        if let Some(verify_dir) = self.verify {
+            if remote {
+                return crate::commands::usage_error(
+                    "jobs export --verify cannot be combined with --remote",
+                );
+            }
+            if self.out.is_some()
+                || self.job_id.is_some()
+                || !self.jobs.is_empty()
+                || self.tarball
+                || self.include_logs
+                || self.include_artifacts
+                || self.include_annotations
+                || self.ro_crate
+                || self.report
+                || self.badge
+                || self.sign
+                || self.sign_key.is_some()
+                || self.archive_root.is_some()
+            {
+                return crate::commands::usage_error(
+                    "jobs export --verify cannot be combined with export flags (--out, --job-id, --jobs, --tarball, --include-logs, --include-artifacts, --include-annotations, --ro-crate, --report, --badge, --sign, --sign-key, --archive-root)",
+                );
+            }
+            return Ok(JobsExportAction::Verify(JobsExportVerifyOptions {
+                verify_dir,
+                verify_key: self.verify_key,
+                allowed_signers: self.allowed_signers,
+                format: self.format,
+            }));
+        }
+
+        if remote && self.archive_root.is_some() {
+            return crate::commands::usage_error(
+                "jobs export --archive-root cannot be combined with --remote",
+            );
+        }
+
+        let Some(out_dir) = self.out else {
+            return crate::commands::usage_error(if remote {
+                "jobs export --remote requires --out <DIR> (or use --verify <DIR> locally to verify an existing bundle)"
+            } else {
+                "jobs export requires --out <DIR> (or pass --verify <DIR> to verify an existing bundle)"
+            });
+        };
+
+        Ok(JobsExportAction::Export(JobsExportRunOptions {
+            job_id: self.job_id,
+            jobs: self.jobs,
+            out_dir,
+            tarball: self.tarball,
+            include_logs: self.include_logs,
+            include_artifacts: self.include_artifacts,
+            include_annotations: self.include_annotations,
+            ro_crate: self.ro_crate,
+            report: self.report,
+            badge: self.badge,
+            sign: self.sign,
+            sign_key: self.sign_key,
+            archive_root: self.archive_root,
+            format: self.format,
+        }))
+    }
+}
+
 /// Per-run overrides for runtime metrics sampling, from `up --metrics-interval`
 /// / `up --no-metrics`. They override the compose's `slurm.metrics` for this
 /// invocation only (and, for `up --remote`, are forwarded to the login node).

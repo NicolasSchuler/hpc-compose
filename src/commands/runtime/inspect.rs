@@ -45,41 +45,30 @@ fn observation_record(
     }
 }
 
-#[cfg(test)]
-pub(crate) fn status(
-    context: ResolvedContext,
-    job_id: Option<String>,
-    archive_root: Option<PathBuf>,
-    format: Option<OutputFormat>,
-    array: bool,
-    verify: bool,
-    quiet: bool,
-) -> Result<()> {
-    status_with_offline(
-        context,
+/// Options for `hpc-compose status`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StatusOptions {
+    pub(crate) job_id: Option<String>,
+    pub(crate) archive_root: Option<PathBuf>,
+    pub(crate) format: Option<OutputFormat>,
+    pub(crate) array: bool,
+    pub(crate) verify: bool,
+    pub(crate) quiet: bool,
+    pub(crate) offline: bool,
+    pub(crate) details: bool,
+}
+
+pub(crate) fn status_with_offline(context: ResolvedContext, options: StatusOptions) -> Result<()> {
+    let StatusOptions {
         job_id,
         archive_root,
         format,
         array,
         verify,
         quiet,
-        false,
-        false,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn status_with_offline(
-    context: ResolvedContext,
-    job_id: Option<String>,
-    archive_root: Option<PathBuf>,
-    format: Option<OutputFormat>,
-    array: bool,
-    verify: bool,
-    quiet: bool,
-    offline: bool,
-    details: bool,
-) -> Result<()> {
+        offline,
+        details,
+    } = options;
     let lookup_job_id = if array {
         job_id
             .as_deref()
@@ -332,18 +321,30 @@ fn open_html_in_browser(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn stats(
-    context: ResolvedContext,
-    job_id: Option<String>,
-    archive_root: Option<PathBuf>,
-    format: Option<StatsOutputFormat>,
-    accounting: bool,
-    summary: bool,
-    by_phase: bool,
-    window: Option<String>,
-    render: StatsRenderOptions,
-) -> Result<()> {
+/// Options for `hpc-compose stats`.
+#[derive(Debug, Default)]
+pub(crate) struct StatsCommandOptions {
+    pub(crate) job_id: Option<String>,
+    pub(crate) archive_root: Option<PathBuf>,
+    pub(crate) format: Option<StatsOutputFormat>,
+    pub(crate) accounting: bool,
+    pub(crate) summary: bool,
+    pub(crate) by_phase: bool,
+    pub(crate) window: Option<String>,
+    pub(crate) render: StatsRenderOptions,
+}
+
+pub(crate) fn stats(context: ResolvedContext, options: StatsCommandOptions) -> Result<()> {
+    let StatsCommandOptions {
+        job_id,
+        archive_root,
+        format,
+        accounting,
+        summary,
+        by_phase,
+        window,
+        render,
+    } = options;
     let resolved_format = output::resolve_stats_output_format(format);
     let wants_markdown_receipt = resolved_format == StatsOutputFormat::Markdown;
     if wants_markdown_receipt
@@ -605,17 +606,28 @@ pub(crate) fn metrics_probe(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn artifacts(
-    context: ResolvedContext,
-    job_id: Option<String>,
-    format: Option<OutputFormat>,
-    bundles: Vec<String>,
-    tarball: bool,
-    sign: bool,
-    sign_key: Option<PathBuf>,
-    quiet: bool,
-) -> Result<()> {
+/// Options for `hpc-compose artifacts`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ArtifactsOptions {
+    pub(crate) job_id: Option<String>,
+    pub(crate) format: Option<OutputFormat>,
+    pub(crate) bundles: Vec<String>,
+    pub(crate) tarball: bool,
+    pub(crate) sign: bool,
+    pub(crate) sign_key: Option<PathBuf>,
+    pub(crate) quiet: bool,
+}
+
+pub(crate) fn artifacts(context: ResolvedContext, options: ArtifactsOptions) -> Result<()> {
+    let ArtifactsOptions {
+        job_id,
+        format,
+        bundles,
+        tarball,
+        sign,
+        sign_key,
+        quiet,
+    } = options;
     let output_format = output::resolve_output_format(format);
     let mut report = match export_artifacts_with_progress(
         !quiet && output_format == OutputFormat::Text,
@@ -730,18 +742,30 @@ pub(crate) fn artifacts_verify(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn diff(
-    context: ResolvedContext,
-    job_id_1: Option<String>,
-    job_id_2: Option<String>,
-    archive_root: Option<PathBuf>,
-    factor: Option<String>,
-    html_out: Option<PathBuf>,
-    svg_out: Option<PathBuf>,
-    open: bool,
-    format: Option<DiffOutputFormat>,
-) -> Result<()> {
+/// Options for pairwise `hpc-compose diff`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DiffOptions {
+    pub(crate) job_id_1: Option<String>,
+    pub(crate) job_id_2: Option<String>,
+    pub(crate) archive_root: Option<PathBuf>,
+    pub(crate) factor: Option<String>,
+    pub(crate) html_out: Option<PathBuf>,
+    pub(crate) svg_out: Option<PathBuf>,
+    pub(crate) open: bool,
+    pub(crate) format: Option<DiffOutputFormat>,
+}
+
+pub(crate) fn diff(context: ResolvedContext, options: DiffOptions) -> Result<()> {
+    let DiffOptions {
+        job_id_1,
+        job_id_2,
+        archive_root,
+        factor,
+        html_out,
+        svg_out,
+        open,
+        format,
+    } = options;
     let (Some(job_id_1), Some(job_id_2)) = (job_id_1, job_id_2) else {
         return Err(crate::exit::UsageError::new(
             "pairwise diff requires two tracked job ids; pass both (e.g. 'hpc-compose diff 12345 12346'), or use --jobs a,b,c for an N-way matrix",
@@ -751,14 +775,16 @@ pub(crate) fn diff(
     if html_out.is_some() || svg_out.is_some() || open {
         return diff_matrix(
             context,
-            vec![job_id_1, job_id_2],
-            archive_root,
-            true,
-            factor,
-            html_out,
-            svg_out,
-            open,
-            None,
+            DiffMatrixOptions {
+                jobs: vec![job_id_1, job_id_2],
+                archive_root,
+                by_phase: true,
+                factor,
+                html_out,
+                svg_out,
+                open,
+                format: None,
+            },
         );
     }
     let archive_mode = archive_root.is_some();
@@ -876,20 +902,32 @@ pub(crate) fn diff_against_spec(
     Ok(())
 }
 
+/// Options for N-way `hpc-compose diff --jobs`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DiffMatrixOptions {
+    pub(crate) jobs: Vec<String>,
+    pub(crate) archive_root: Option<PathBuf>,
+    pub(crate) by_phase: bool,
+    pub(crate) factor: Option<String>,
+    pub(crate) html_out: Option<PathBuf>,
+    pub(crate) svg_out: Option<PathBuf>,
+    pub(crate) open: bool,
+    pub(crate) format: Option<CsvOutputFormat>,
+}
+
 /// Builds an N-way comparison matrix over an explicit list of tracked job ids
 /// (`--jobs`).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn diff_matrix(
-    context: ResolvedContext,
-    mut jobs: Vec<String>,
-    archive_root: Option<PathBuf>,
-    by_phase: bool,
-    factor: Option<String>,
-    html_out: Option<PathBuf>,
-    svg_out: Option<PathBuf>,
-    open: bool,
-    format: Option<CsvOutputFormat>,
-) -> Result<()> {
+pub(crate) fn diff_matrix(context: ResolvedContext, options: DiffMatrixOptions) -> Result<()> {
+    let DiffMatrixOptions {
+        mut jobs,
+        archive_root,
+        by_phase,
+        factor,
+        html_out,
+        svg_out,
+        open,
+        format,
+    } = options;
     for item in &mut jobs {
         let trimmed = item.trim();
         if trimmed.len() != item.len() {
@@ -999,6 +1037,7 @@ pub(crate) fn diff_matrix(
     Ok(())
 }
 
+#[derive(Debug, Clone)]
 pub(crate) struct LogsTmuxOptions {
     pub(crate) session: Option<String>,
     pub(crate) no_attach: bool,
@@ -1006,18 +1045,30 @@ pub(crate) struct LogsTmuxOptions {
     pub(crate) quiet: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn logs(
-    context: ResolvedContext,
-    job_id: Option<String>,
-    archive_root: Option<PathBuf>,
-    service: Option<String>,
-    follow: bool,
-    lines: usize,
-    grep: Option<String>,
-    since: Option<String>,
-    tmux: Option<LogsTmuxOptions>,
-) -> Result<()> {
+/// Options for `hpc-compose logs`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LogsOptions {
+    pub(crate) job_id: Option<String>,
+    pub(crate) archive_root: Option<PathBuf>,
+    pub(crate) service: Option<String>,
+    pub(crate) follow: bool,
+    pub(crate) lines: usize,
+    pub(crate) grep: Option<String>,
+    pub(crate) since: Option<String>,
+    pub(crate) tmux: Option<LogsTmuxOptions>,
+}
+
+pub(crate) fn logs(context: ResolvedContext, options: LogsOptions) -> Result<()> {
+    let LogsOptions {
+        job_id,
+        archive_root,
+        service,
+        follow,
+        lines,
+        grep,
+        since,
+        tmux,
+    } = options;
     let record = if let Some(archive_root) = archive_root.as_deref() {
         load_submission_record_from_archive_root(archive_root, job_id.as_deref())?
     } else {
@@ -1245,19 +1296,32 @@ pub(crate) fn watch(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn events(
-    context: ResolvedContext,
-    job_id: Option<String>,
-    archive_root: Option<PathBuf>,
-    since: Option<u64>,
-    service: Option<String>,
-    kind: Option<String>,
-    attempt: Option<u32>,
-    limit: Option<usize>,
-    format: Option<OutputFormat>,
-    verbose: bool,
-) -> Result<()> {
+/// Options for `hpc-compose events`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct EventsOptions {
+    pub(crate) job_id: Option<String>,
+    pub(crate) archive_root: Option<PathBuf>,
+    pub(crate) since: Option<u64>,
+    pub(crate) service: Option<String>,
+    pub(crate) kind: Option<String>,
+    pub(crate) attempt: Option<u32>,
+    pub(crate) limit: Option<usize>,
+    pub(crate) format: Option<OutputFormat>,
+    pub(crate) verbose: bool,
+}
+
+pub(crate) fn events(context: ResolvedContext, options: EventsOptions) -> Result<()> {
+    let EventsOptions {
+        job_id,
+        archive_root,
+        since,
+        service,
+        kind,
+        attempt,
+        limit,
+        format,
+        verbose,
+    } = options;
     let (record, boundary) = if let Some(archive_root) = archive_root.as_deref() {
         let canonical = std::fs::canonicalize(archive_root).with_context(|| {
             format!(
@@ -1542,14 +1606,11 @@ mod tests {
         assert!(
             diff(
                 context.clone(),
-                Some("missing1".into()),
-                Some("missing2".into()),
-                None,
-                None,
-                None,
-                None,
-                false,
-                None
+                DiffOptions {
+                    job_id_1: Some("missing1".into()),
+                    job_id_2: Some("missing2".into()),
+                    ..Default::default()
+                },
             )
             .expect_err("missing diff job")
             .to_string()
@@ -1558,14 +1619,10 @@ mod tests {
         assert!(
             diff_matrix(
                 context.clone(),
-                vec![" 123 ".into(), "".into()],
-                None,
-                false,
-                None,
-                None,
-                None,
-                false,
-                None
+                DiffMatrixOptions {
+                    jobs: vec![" 123 ".into(), "".into()],
+                    ..Default::default()
+                },
             )
             .expect_err("missing job after trimming trailing empty")
             .to_string()
@@ -1574,14 +1631,10 @@ mod tests {
         assert!(
             diff_matrix(
                 context.clone(),
-                vec!["123".into(), "".into(), "456".into()],
-                None,
-                false,
-                None,
-                None,
-                None,
-                false,
-                None
+                DiffMatrixOptions {
+                    jobs: vec!["123".into(), "".into(), "456".into()],
+                    ..Default::default()
+                },
             )
             .expect_err("empty middle job")
             .to_string()
@@ -1616,15 +1669,10 @@ mod tests {
         assert!(
             events(
                 context.clone(),
-                Some("999".into()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false
+                EventsOptions {
+                    job_id: Some("999".into()),
+                    ..Default::default()
+                },
             )
             .expect_err("missing events job")
             .to_string()
@@ -1653,15 +1701,10 @@ mod tests {
         assert!(
             events(
                 context.clone(),
-                None,
-                Some(missing_archive),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false
+                EventsOptions {
+                    archive_root: Some(missing_archive),
+                    ..Default::default()
+                },
             )
             .expect_err("missing archive events")
             .to_string()
@@ -1686,14 +1729,12 @@ mod tests {
         // Offline status with artifact_export_dir configured
         status_with_offline(
             context.clone(),
-            Some("8101".into()),
-            None,
-            Some(OutputFormat::Text),
-            false,
-            false,
-            false,
-            true,
-            false,
+            StatusOptions {
+                job_id: Some("8101".into()),
+                format: Some(OutputFormat::Text),
+                offline: true,
+                ..Default::default()
+            },
         )
         .expect("offline status");
 
@@ -1701,14 +1742,10 @@ mod tests {
         assert!(
             diff_matrix(
                 context.clone(),
-                vec!["8101".into()],
-                None,
-                false,
-                None,
-                None,
-                None,
-                false,
-                None
+                DiffMatrixOptions {
+                    jobs: vec!["8101".into()],
+                    ..Default::default()
+                },
             )
             .expect_err("single run matrix")
             .to_string()
@@ -1719,14 +1756,11 @@ mod tests {
         assert!(
             diff(
                 context.clone(),
-                Some("8101".into()),
-                Some("8999".into()),
-                None,
-                None,
-                None,
-                None,
-                false,
-                None
+                DiffOptions {
+                    job_id_1: Some("8101".into()),
+                    job_id_2: Some("8999".into()),
+                    ..Default::default()
+                },
             )
             .expect_err("second job missing")
             .to_string()
@@ -1824,13 +1858,12 @@ mod tests {
         .unwrap();
         let art_err = artifacts(
             archive_ctx,
-            Some("8101".into()),
-            Some(OutputFormat::Text),
-            Vec::new(),
-            false,
-            false,
-            None,
-            true,
+            ArtifactsOptions {
+                job_id: Some("8101".into()),
+                format: Some(OutputFormat::Text),
+                quiet: true,
+                ..Default::default()
+            },
         )
         .expect_err("artifacts inside unpacked archive");
         assert_eq!(crate::exit::exit_code_for(&art_err), 2);

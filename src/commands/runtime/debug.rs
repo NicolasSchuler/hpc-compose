@@ -13,19 +13,32 @@ use crate::commands::load::{self, load_discovered_cluster_profile};
 use crate::output;
 use crate::output::runtime::{DebugLogTail, DebugReport, DebugSummary};
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn debug(
-    context: ResolvedContext,
-    job_id: Option<String>,
-    archive_root: Option<PathBuf>,
-    service: Option<String>,
-    lines: usize,
-    run_preflight_again: bool,
-    format: Option<OutputFormat>,
-    quiet: bool,
-    verbose: bool,
-    full: bool,
-) -> Result<()> {
+/// Options for `hpc-compose debug`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DebugOptions {
+    pub(crate) job_id: Option<String>,
+    pub(crate) archive_root: Option<PathBuf>,
+    pub(crate) service: Option<String>,
+    pub(crate) lines: usize,
+    pub(crate) run_preflight_again: bool,
+    pub(crate) format: Option<OutputFormat>,
+    pub(crate) quiet: bool,
+    pub(crate) verbose: bool,
+    pub(crate) full: bool,
+}
+
+pub(crate) fn debug(context: ResolvedContext, options: DebugOptions) -> Result<()> {
+    let DebugOptions {
+        job_id,
+        archive_root,
+        service,
+        lines,
+        run_preflight_again,
+        format,
+        quiet,
+        verbose,
+        full,
+    } = options;
     let output_format = output::resolve_output_format(format);
     let mut notes = Vec::new();
     let mut preflight_report = None;
@@ -1192,15 +1205,14 @@ mod tests {
         // Unknown service produces suggestion error.
         let unknown_err = debug(
             context.clone(),
-            Some("9123".to_string()),
-            None,
-            Some("nonexistent".to_string()),
-            20,
-            false,
-            Some(OutputFormat::Json),
-            true,
-            false,
-            false,
+            DebugOptions {
+                job_id: Some("9123".to_string()),
+                service: Some("nonexistent".to_string()),
+                lines: 20,
+                format: Some(OutputFormat::Json),
+                quiet: true,
+                ..Default::default()
+            },
         )
         .expect_err("unknown service");
         assert!(
@@ -1211,15 +1223,13 @@ mod tests {
         // Re-running preflight with explicit missing binaries reports preflight failure (exit 3).
         let pf_err = debug(
             context,
-            Some("9123".to_string()),
-            None,
-            None,
-            20,
-            true,
-            Some(OutputFormat::Text),
-            false,
-            false,
-            false,
+            DebugOptions {
+                job_id: Some("9123".to_string()),
+                lines: 20,
+                run_preflight_again: true,
+                format: Some(OutputFormat::Text),
+                ..Default::default()
+            },
         )
         .expect_err("preflight failure");
         assert_eq!(crate::exit::exit_code_for(&pf_err), 3);

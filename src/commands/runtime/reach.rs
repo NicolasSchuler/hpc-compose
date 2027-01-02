@@ -183,36 +183,70 @@ pub(crate) fn render_ssh_config_block(
     )
 }
 
-fn validate_reach_mode_flags(open: bool, ssh_config: bool, json: bool) -> Result<()> {
-    if open && ssh_config {
-        bail!("reach --open cannot be combined with --ssh-config");
+/// Output or forwarding mode for `hpc-compose reach`.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Default)]
+pub(crate) enum ReachMode {
+    #[default]
+    Text,
+    Json,
+    Open,
+    SshConfig,
+}
+
+impl ReachMode {
+    /// Resolves and validates the mutually exclusive reach CLI flags.
+    pub(crate) fn from_cli_flags(
+        open: bool,
+        ssh_config: bool,
+        format: Option<OutputFormat>,
+    ) -> Result<Self> {
+        let json = matches!(output::resolve_output_format(format), OutputFormat::Json);
+        if open && ssh_config {
+            bail!("reach --open cannot be combined with --ssh-config");
+        }
+        if ssh_config && json {
+            bail!(
+                "reach --ssh-config outputs OpenSSH config syntax and cannot be combined with --format json"
+            );
+        }
+        if open && json {
+            bail!(
+                "reach --open cannot be combined with --format json (it runs an interactive ssh)"
+            );
+        }
+        Ok(match (open, ssh_config, json) {
+            (true, false, false) => Self::Open,
+            (false, true, false) => Self::SshConfig,
+            (false, false, true) => Self::Json,
+            (false, false, false) => Self::Text,
+            _ => unreachable!("reach mode conflicts checked above"),
+        })
     }
-    if ssh_config && json {
-        bail!(
-            "reach --ssh-config outputs OpenSSH config syntax and cannot be combined with --format json"
-        );
-    }
-    if open && json {
-        bail!("reach --open cannot be combined with --format json (it runs an interactive ssh)");
-    }
-    Ok(())
+}
+
+/// Options for local and remote `hpc-compose reach`.
+#[derive(Debug, Clone)]
+pub(crate) struct ReachOptions {
+    pub(crate) service: String,
+    pub(crate) job_id: Option<String>,
+    pub(crate) ports: ReachPorts,
+    pub(crate) mode: ReachMode,
+    pub(crate) quiet: bool,
 }
 
 /// Resolves the compute node and ports for a tracked service and either prints
-/// the `ssh -L` command, opens it in the foreground (`open`), or emits a
-/// copy-pasteable `~/.ssh/config` `Host` block (`ssh_config`).
-pub(crate) fn reach_with_options(
-    context: ResolvedContext,
-    service: String,
-    job_id: Option<String>,
-    ports: ReachPorts,
-    open: bool,
-    ssh_config: bool,
-    format: Option<OutputFormat>,
-) -> Result<()> {
+/// the `ssh -L` command, opens it in the foreground (`ReachMode::Open`), emits
+/// JSON (`ReachMode::Json`), or emits a copy-pasteable `~/.ssh/config` `Host`
+/// block (`ReachMode::SshConfig`).
+pub(crate) fn reach_with_options(context: ResolvedContext, options: ReachOptions) -> Result<()> {
+    let ReachOptions {
+        service,
+        job_id,
+        ports,
+        mode,
+        quiet: _,
+    } = options;
     let port = ports.remote;
-    let json = matches!(output::resolve_output_format(format), OutputFormat::Json);
-    validate_reach_mode_flags(open, ssh_config, json)?;
 
     let record = resolve_tracked_record(&context, job_id.as_deref())?
         .with_context(|| tracked_job_hint(job_id.as_deref()))?;
@@ -292,8 +326,12 @@ pub(crate) fn reach_with_options(
         });
     let login_host = context.login_host.clone().or_else(current_hostname);
 
-    if (open || ssh_config) && login_host.is_none() {
-        let flag = if ssh_config { "--ssh-config" } else { "--open" };
+    if matches!(mode, ReachMode::Open | ReachMode::SshConfig) && login_host.is_none() {
+        let flag = match mode {
+            ReachMode::SshConfig => "--ssh-config",
+            ReachMode::Open => "--open",
+            ReachMode::Text | ReachMode::Json => unreachable!(),
+        };
         bail!(
             "reach {flag} needs a login host; set `login_host` in settings or run from the login node"
         );
@@ -313,7 +351,7 @@ pub(crate) fn reach_with_options(
         )
     });
 
-    if json {
+    if mode == ReachMode::Json {
         let out = ReachOutput {
             schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
             service,
@@ -349,11 +387,10 @@ pub(crate) fn reach_with_options(
         if let Some(port) = ports.local {
             rerun.push_str(&format!(" --local-port {port}"));
         }
-        if open {
-            rerun.push_str(" --open");
-        }
-        if ssh_config {
-            rerun.push_str(" --ssh-config");
+        match mode {
+            ReachMode::Open => rerun.push_str(" --open"),
+            ReachMode::SshConfig => rerun.push_str(" --ssh-config"),
+            ReachMode::Text | ReachMode::Json => {}
         }
         let message = compute_node_unknown_message(
             &record.job_id,
@@ -361,78 +398,79 @@ pub(crate) fn reach_with_options(
             snapshot.scheduler.terminal,
             &rerun,
         );
-        if open || ssh_config {
+        if matches!(mode, ReachMode::Open | ReachMode::SshConfig) {
             bail!(message);
         }
         println!("{message}");
         return Ok(());
     };
 
-    if ssh_config {
-        validate_ssh_config_host_token("login host", login)?;
-        validate_ssh_config_host_token("compute node", compute)?;
-        let alias = sanitize_ssh_config_alias(&format!("hpc-{service}-{}", record.job_id));
-        let block = render_ssh_config_block(
-            &alias,
-            login,
-            compute,
-            local_port,
-            remote_port,
-            loopback_host.as_deref(),
-        );
-        println!("{block}");
-        eprintln!("# Add to ~/.ssh/config, then connect with: ssh {alias}");
-        return Ok(());
-    }
-
-    if open {
-        if let Some(warning) = loopback_warning.as_deref() {
-            eprintln!("warning: {warning}");
-        }
-        return run_reach_forward(
-            &context.binaries.ssh.value,
-            ReachForward {
+    match mode {
+        ReachMode::SshConfig => {
+            validate_ssh_config_host_token("login host", login)?;
+            validate_ssh_config_host_token("compute node", compute)?;
+            let alias = sanitize_ssh_config_alias(&format!("hpc-{service}-{}", record.job_id));
+            let block = render_ssh_config_block(
+                &alias,
+                login,
+                compute,
                 local_port,
                 remote_port,
-                compute,
-                login,
-                url: &url,
-                extra_ssh_opts: &[],
-            },
-        );
+                loopback_host.as_deref(),
+            );
+            println!("{block}");
+            eprintln!("# Add to ~/.ssh/config, then connect with: ssh {alias}");
+            Ok(())
+        }
+        ReachMode::Open => {
+            if let Some(warning) = loopback_warning.as_deref() {
+                eprintln!("warning: {warning}");
+            }
+            run_reach_forward(
+                &context.binaries.ssh.value,
+                ReachForward {
+                    local_port,
+                    remote_port,
+                    compute,
+                    login,
+                    url: &url,
+                    extra_ssh_opts: &[],
+                },
+            )
+        }
+        ReachMode::Text => {
+            println!("{}", term::styled_section_header("Reach service"));
+            println!("  service: {service} (job {})", record.job_id);
+            println!("  url:     {url}");
+            println!();
+            println!("Forward the port from your laptop:");
+            println!("  {ssh_command}");
+            if let Some(warning) = loopback_warning.as_deref() {
+                println!();
+                println!("{} {warning}", term::styled_note("note"));
+            }
+            println!();
+            println!("{}", term::styled_dim(OTP_MULTIPLEX_NOTE));
+            Ok(())
+        }
+        ReachMode::Json => unreachable!("JSON handled above"),
     }
-
-    println!("{}", term::styled_section_header("Reach service"));
-    println!("  service: {service} (job {})", record.job_id);
-    println!("  url:     {url}");
-    println!();
-    println!("Forward the port from your laptop:");
-    println!("  {ssh_command}");
-    if let Some(warning) = loopback_warning.as_deref() {
-        println!();
-        println!("{} {warning}", term::styled_note("note"));
-    }
-    println!();
-    println!("{}", term::styled_dim(OTP_MULTIPLEX_NOTE));
-    Ok(())
 }
 
 /// Two-phase `reach --remote[=HOST]` supporting `--ssh-config` output in
 /// addition to default text, JSON, and `--open`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn remote_reach_with_options(
     context: &ResolvedContext,
     remote_flag: &str,
-    service: String,
-    job_id: Option<String>,
-    ports: ReachPorts,
-    open: bool,
-    ssh_config: bool,
-    format: Option<OutputFormat>,
-    quiet: bool,
+    options: ReachOptions,
 ) -> Result<()> {
-    let json = matches!(output::resolve_output_format(format), OutputFormat::Json);
-    validate_reach_mode_flags(open, ssh_config, json)?;
+    let ReachOptions {
+        service,
+        job_id,
+        ports,
+        mode,
+        quiet,
+    } = options;
 
     let target = RemoteFollowupTarget::resolve(context, remote_flag)?;
     let mut remote_args = vec![
@@ -475,7 +513,7 @@ pub(crate) fn remote_reach_with_options(
         &extra_ssh_opts,
     );
 
-    if json {
+    if mode == ReachMode::Json {
         println!(
             "{}",
             crate::output::to_pretty_json(&resolved).context("failed to serialize reach output")?
@@ -496,71 +534,73 @@ pub(crate) fn remote_reach_with_options(
         if let Some(port) = ports.local {
             rerun.push_str(&format!(" --local-port {port}"));
         }
-        if open {
-            rerun.push_str(" --open");
-        }
-        if ssh_config {
-            rerun.push_str(" --ssh-config");
+        match mode {
+            ReachMode::Open => rerun.push_str(" --open"),
+            ReachMode::SshConfig => rerun.push_str(" --ssh-config"),
+            ReachMode::Text | ReachMode::Json => {}
         }
         let message = format!(
             "job {} on {login} has no compute node reported yet for service '{}'; re-run `{rerun}` once the job is RUNNING",
             resolved.job_id, resolved.service
         );
-        if open || ssh_config {
+        if matches!(mode, ReachMode::Open | ReachMode::SshConfig) {
             bail!(message);
         }
         println!("{message}");
         return Ok(());
     };
 
-    if ssh_config {
-        validate_ssh_config_host_token("login host", login)?;
-        validate_ssh_config_host_token("compute node", compute)?;
-        let alias =
-            sanitize_ssh_config_alias(&format!("hpc-{}-{}", resolved.service, resolved.job_id));
-        let block = render_ssh_config_block(
-            &alias,
-            login,
-            compute,
-            resolved.local_port,
-            resolved.remote_port,
-            resolved.loopback_host.as_deref(),
-        );
-        println!("{block}");
-        eprintln!("# Add to ~/.ssh/config, then connect with: ssh {alias}");
-        return Ok(());
-    }
-
-    if open {
-        if let Some(warning) = resolved.loopback_warning.as_deref() {
-            eprintln!("warning: {warning}");
-        }
-        return run_reach_forward(
-            &context.binaries.ssh.value,
-            ReachForward {
-                local_port: resolved.local_port,
-                remote_port: resolved.remote_port,
-                compute,
+    match mode {
+        ReachMode::SshConfig => {
+            validate_ssh_config_host_token("login host", login)?;
+            validate_ssh_config_host_token("compute node", compute)?;
+            let alias =
+                sanitize_ssh_config_alias(&format!("hpc-{}-{}", resolved.service, resolved.job_id));
+            let block = render_ssh_config_block(
+                &alias,
                 login,
-                url: &resolved.url,
-                extra_ssh_opts: &extra_ssh_opts,
-            },
-        );
+                compute,
+                resolved.local_port,
+                resolved.remote_port,
+                resolved.loopback_host.as_deref(),
+            );
+            println!("{block}");
+            eprintln!("# Add to ~/.ssh/config, then connect with: ssh {alias}");
+            Ok(())
+        }
+        ReachMode::Open => {
+            if let Some(warning) = resolved.loopback_warning.as_deref() {
+                eprintln!("warning: {warning}");
+            }
+            run_reach_forward(
+                &context.binaries.ssh.value,
+                ReachForward {
+                    local_port: resolved.local_port,
+                    remote_port: resolved.remote_port,
+                    compute,
+                    login,
+                    url: &resolved.url,
+                    extra_ssh_opts: &extra_ssh_opts,
+                },
+            )
+        }
+        ReachMode::Text => {
+            println!("{}", term::styled_section_header("Reach service"));
+            println!("  service: {} (job {})", resolved.service, resolved.job_id);
+            println!("  url:     {}", resolved.url);
+            println!();
+            println!("Forward the port from your laptop:");
+            println!("  {}", resolved.ssh_command);
+            if let Some(warning) = resolved.loopback_warning.as_deref() {
+                println!();
+                println!("{} {warning}", term::styled_note("note"));
+            }
+            println!();
+            println!("{}", term::styled_dim(OTP_MULTIPLEX_NOTE));
+            Ok(())
+        }
+        ReachMode::Json => unreachable!("JSON handled above"),
     }
-
-    println!("{}", term::styled_section_header("Reach service"));
-    println!("  service: {} (job {})", resolved.service, resolved.job_id);
-    println!("  url:     {}", resolved.url);
-    println!();
-    println!("Forward the port from your laptop:");
-    println!("  {}", resolved.ssh_command);
-    if let Some(warning) = resolved.loopback_warning.as_deref() {
-        println!();
-        println!("{} {warning}", term::styled_note("note"));
-    }
-    println!();
-    println!("{}", term::styled_dim(OTP_MULTIPLEX_NOTE));
-    Ok(())
 }
 
 /// Returns the loopback host literal if a TCP/HTTP readiness check targets
@@ -661,9 +701,9 @@ fn run_reach_forward(ssh_bin: &str, forward: ReachForward<'_>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ReachForward, ReachOutput, ReadinessUrlParts, compute_node_unknown_message,
-        readiness_loopback_host, render_ssh_config_block, run_reach_forward,
-        sanitize_ssh_config_alias, split_readiness_url, validate_reach_mode_flags,
+        ReachForward, ReachMode, ReachOptions, ReachOutput, ReadinessUrlParts,
+        compute_node_unknown_message, readiness_loopback_host, render_ssh_config_block,
+        run_reach_forward, sanitize_ssh_config_alias, split_readiness_url,
         validate_ssh_config_host_token, with_local_port,
     };
 
@@ -891,15 +931,32 @@ Host hpc-vllm-4815162
 
     #[test]
     fn reach_mode_flags_reject_open_with_ssh_config_and_ssh_config_with_json() {
-        let err = validate_reach_mode_flags(true, true, false).expect_err("open + ssh-config");
+        use hpc_compose::cli::OutputFormat;
+
+        let err = ReachMode::from_cli_flags(true, true, None).expect_err("open + ssh-config");
         assert!(err.to_string().contains("--ssh-config"), "{err}");
-        let err = validate_reach_mode_flags(false, true, true).expect_err("ssh-config + json");
+        let err = ReachMode::from_cli_flags(false, true, Some(OutputFormat::Json))
+            .expect_err("ssh-config + json");
         assert!(err.to_string().contains("--format json"), "{err}");
-        let err = validate_reach_mode_flags(true, false, true).expect_err("open + json");
+        let err = ReachMode::from_cli_flags(true, false, Some(OutputFormat::Json))
+            .expect_err("open + json");
         assert!(err.to_string().contains("--format json"), "{err}");
-        assert!(validate_reach_mode_flags(false, true, false).is_ok());
-        assert!(validate_reach_mode_flags(true, false, false).is_ok());
-        assert!(validate_reach_mode_flags(false, false, true).is_ok());
+        assert_eq!(
+            ReachMode::from_cli_flags(false, true, Some(OutputFormat::Text)).unwrap(),
+            ReachMode::SshConfig
+        );
+        assert_eq!(
+            ReachMode::from_cli_flags(true, false, Some(OutputFormat::Text)).unwrap(),
+            ReachMode::Open
+        );
+        assert_eq!(
+            ReachMode::from_cli_flags(false, false, Some(OutputFormat::Json)).unwrap(),
+            ReachMode::Json
+        );
+        assert_eq!(
+            ReachMode::from_cli_flags(false, false, Some(OutputFormat::Text)).unwrap(),
+            ReachMode::Text
+        );
     }
 
     #[test]
@@ -1201,12 +1258,13 @@ Host hpc-vllm-4815162
         // 1. Unknown service suggests nearest match and lists available services.
         let err_unknown = super::reach_with_options(
             context.clone(),
-            "apii".to_string(),
-            Some("6001".to_string()),
-            super::ReachPorts::default(),
-            false,
-            false,
-            Some(hpc_compose::cli::OutputFormat::Text),
+            ReachOptions {
+                service: "apii".to_string(),
+                job_id: Some("6001".to_string()),
+                ports: super::ReachPorts::default(),
+                mode: ReachMode::Text,
+                quiet: false,
+            },
         )
         .expect_err("unknown service must fail");
         assert!(
@@ -1220,12 +1278,13 @@ Host hpc-vllm-4815162
         // 2. Service with no readiness port and no --port errors clearly.
         let err_no_port = super::reach_with_options(
             context.clone(),
-            "worker".to_string(),
-            Some("6001".to_string()),
-            super::ReachPorts::default(),
-            false,
-            false,
-            Some(hpc_compose::cli::OutputFormat::Text),
+            ReachOptions {
+                service: "worker".to_string(),
+                job_id: Some("6001".to_string()),
+                ports: super::ReachPorts::default(),
+                mode: ReachMode::Text,
+                quiet: false,
+            },
         )
         .expect_err("service without port must fail");
         assert!(
@@ -1238,41 +1297,44 @@ Host hpc-vllm-4815162
         // 3. Pending job (no compute node yet): text succeeds with hint, --open and --ssh-config bail.
         super::reach_with_options(
             context.clone(),
-            "api".to_string(),
-            Some("6001".to_string()),
-            super::ReachPorts {
-                remote: Some(8080),
-                local: Some(18080),
+            ReachOptions {
+                service: "api".to_string(),
+                job_id: Some("6001".to_string()),
+                ports: super::ReachPorts {
+                    remote: Some(8080),
+                    local: Some(18080),
+                },
+                mode: ReachMode::Text,
+                quiet: false,
             },
-            false,
-            false,
-            Some(hpc_compose::cli::OutputFormat::Text),
         )
         .expect("pending text succeeds");
         assert!(
             super::reach_with_options(
                 context.clone(),
-                "api".to_string(),
-                Some("6001".to_string()),
-                super::ReachPorts {
-                    remote: Some(8080),
-                    local: Some(18080),
+                ReachOptions {
+                    service: "api".to_string(),
+                    job_id: Some("6001".to_string()),
+                    ports: super::ReachPorts {
+                        remote: Some(8080),
+                        local: Some(18080),
+                    },
+                    mode: ReachMode::Open,
+                    quiet: false,
                 },
-                true,
-                false,
-                Some(hpc_compose::cli::OutputFormat::Text),
             )
             .is_err()
         );
         assert!(
             super::reach_with_options(
                 context.clone(),
-                "api".to_string(),
-                Some("6001".to_string()),
-                super::ReachPorts::default(),
-                false,
-                true,
-                Some(hpc_compose::cli::OutputFormat::Text),
+                ReachOptions {
+                    service: "api".to_string(),
+                    job_id: Some("6001".to_string()),
+                    ports: super::ReachPorts::default(),
+                    mode: ReachMode::SshConfig,
+                    quiet: false,
+                },
             )
             .is_err()
         );
@@ -1289,42 +1351,46 @@ Host hpc-vllm-4815162
 
         super::reach_with_options(
             context.clone(),
-            "api".to_string(),
-            Some("6001".to_string()),
-            super::ReachPorts::default(),
-            false,
-            false,
-            Some(hpc_compose::cli::OutputFormat::Text),
+            ReachOptions {
+                service: "api".to_string(),
+                job_id: Some("6001".to_string()),
+                ports: super::ReachPorts::default(),
+                mode: ReachMode::Text,
+                quiet: false,
+            },
         )
         .expect("running text");
         super::reach_with_options(
             context.clone(),
-            "api".to_string(),
-            Some("6001".to_string()),
-            super::ReachPorts::default(),
-            false,
-            false,
-            Some(hpc_compose::cli::OutputFormat::Json),
+            ReachOptions {
+                service: "api".to_string(),
+                job_id: Some("6001".to_string()),
+                ports: super::ReachPorts::default(),
+                mode: ReachMode::Json,
+                quiet: false,
+            },
         )
         .expect("running json");
         super::reach_with_options(
             context.clone(),
-            "api".to_string(),
-            Some("6001".to_string()),
-            super::ReachPorts::default(),
-            false,
-            true,
-            Some(hpc_compose::cli::OutputFormat::Text),
+            ReachOptions {
+                service: "api".to_string(),
+                job_id: Some("6001".to_string()),
+                ports: super::ReachPorts::default(),
+                mode: ReachMode::SshConfig,
+                quiet: false,
+            },
         )
         .expect("running ssh-config");
         super::reach_with_options(
             context,
-            "api".to_string(),
-            Some("6001".to_string()),
-            super::ReachPorts::default(),
-            true,
-            false,
-            Some(hpc_compose::cli::OutputFormat::Text),
+            ReachOptions {
+                service: "api".to_string(),
+                job_id: Some("6001".to_string()),
+                ports: super::ReachPorts::default(),
+                mode: ReachMode::Open,
+                quiet: false,
+            },
         )
         .expect("running open");
 
@@ -1346,34 +1412,37 @@ Host hpc-vllm-4815162
         ctx_tcp.binaries.ssh.value = fake_ssh.display().to_string();
         super::reach_with_options(
             ctx_tcp.clone(),
-            "tcp_svc".to_string(),
-            Some("6001".to_string()),
-            super::ReachPorts::default(),
-            false,
-            false,
-            Some(hpc_compose::cli::OutputFormat::Text),
+            ReachOptions {
+                service: "tcp_svc".to_string(),
+                job_id: Some("6001".to_string()),
+                ports: super::ReachPorts::default(),
+                mode: ReachMode::Text,
+                quiet: false,
+            },
         )
         .expect("tcp text");
         super::reach_with_options(
             ctx_tcp.clone(),
-            "tcp_svc".to_string(),
-            Some("6001".to_string()),
-            super::ReachPorts::default(),
-            true,
-            false,
-            Some(hpc_compose::cli::OutputFormat::Text),
+            ReachOptions {
+                service: "tcp_svc".to_string(),
+                job_id: Some("6001".to_string()),
+                ports: super::ReachPorts::default(),
+                mode: ReachMode::Open,
+                quiet: false,
+            },
         )
         .expect("tcp open");
 
         // 6. Non-existent job id surfaces tracked_job_hint error.
         let err_missing_job = super::reach_with_options(
             ctx_tcp,
-            "tcp_svc".to_string(),
-            Some("999999".to_string()),
-            super::ReachPorts::default(),
-            false,
-            false,
-            Some(hpc_compose::cli::OutputFormat::Text),
+            ReachOptions {
+                service: "tcp_svc".to_string(),
+                job_id: Some("999999".to_string()),
+                ports: super::ReachPorts::default(),
+                mode: ReachMode::Text,
+                quiet: false,
+            },
         )
         .expect_err("unknown job id must fail");
         assert!(

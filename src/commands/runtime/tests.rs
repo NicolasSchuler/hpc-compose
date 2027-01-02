@@ -11,7 +11,6 @@ use super::dev::{
     DevWatchTarget, canonical_dev_path, collect_dev_snapshot, detect_dev_changes,
     infer_dev_watch_targets, write_dev_restart_request,
 };
-use super::inspect::status;
 use super::lifecycle::{clean, jobs_list};
 #[cfg(not(target_os = "linux"))]
 use super::local::ensure_local_host_supported;
@@ -566,7 +565,7 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
     let context = context_for(&compose, tmpdir.path());
     let local_compose = write_local_compose(tmpdir.path());
 
-    launch(
+    launch_with_options(
         context_for(&local_compose, tmpdir.path()),
         Some(tmpdir.path().join("job.sbatch")),
         PrepareFlags {
@@ -581,13 +580,10 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
             ..LaunchOptions::default()
         },
         None,
-        None,
-        WatchMode::Auto,
-        HoldOnExit::Failure,
         MetricsOverrides::default(),
     )
     .expect("submit dry run");
-    launch(
+    launch_with_options(
         context_for(&local_compose, tmpdir.path()),
         Some(tmpdir.path().join("job.json.sbatch")),
         PrepareFlags {
@@ -601,62 +597,50 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
             dry_run: true,
             ..LaunchOptions::default()
         },
-        None,
         Some(OutputFormat::Json),
-        WatchMode::Auto,
-        HoldOnExit::Failure,
         MetricsOverrides::default(),
     )
     .expect("submit dry run json");
 
-    let status_err = status(
+    let status_err = status_with_offline(
         context.clone(),
-        Some("12345".into()),
-        None,
-        Some(OutputFormat::Json),
-        false,
-        true,
-        false,
+        StatusOptions {
+            job_id: Some("12345".into()),
+            format: Some(OutputFormat::Json),
+            verify: true,
+            ..Default::default()
+        },
     )
     .expect_err("status should require tracked metadata");
     assert!(status_err.to_string().contains("tracked job '12345'"));
 
     stats(
         context.clone(),
-        Some("12345".into()),
-        None,
-        Some(StatsOutputFormat::Json),
-        false,
-        false,
-        false,
-        None,
-        StatsRenderOptions::default(),
+        StatsCommandOptions {
+            job_id: Some("12345".into()),
+            format: Some(StatsOutputFormat::Json),
+            ..Default::default()
+        },
     )
     .expect("stats should degrade when scheduler commands are unavailable");
 
     let artifacts_err = artifacts(
         context.clone(),
-        None,
-        Some(OutputFormat::Json),
-        Vec::new(),
-        false,
-        false,
-        None,
-        true,
+        ArtifactsOptions {
+            format: Some(OutputFormat::Json),
+            quiet: true,
+            ..Default::default()
+        },
     )
     .expect_err("artifacts should require a tracked submission");
     assert!(artifacts_err.to_string().contains("no tracked job for "));
 
     let logs_err = logs(
         context.clone(),
-        None,
-        None,
-        None,
-        false,
-        10,
-        None,
-        None,
-        None,
+        LogsOptions {
+            lines: 10,
+            ..Default::default()
+        },
     )
     .expect_err("logs should require a tracked submission");
     assert!(logs_err.to_string().contains("no tracked job for "));
@@ -671,11 +655,12 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
     .expect("jobs list");
     clean(
         context,
-        Some(7),
-        false,
-        true,
-        false,
-        true,
+        CleanOptions {
+            mode: hpc_compose::job::lifecycle::CleanupMode::Age { age_days: 7 },
+            deep: false,
+            disk_usage: true,
+            dry_run: true,
+        },
         Some(OutputFormat::Json),
     )
     .expect("clean");
@@ -695,7 +680,7 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
     }
     let mut sbatch_context = context_for(&compose, tmpdir.path());
     sbatch_context.binaries.sbatch.value = sbatch_path.to_string_lossy().to_string();
-    let submit_err = launch(
+    let submit_err = launch_with_options(
         sbatch_context,
         Some(tmpdir.path().join("submit-fail.sbatch")),
         PrepareFlags {
@@ -707,9 +692,6 @@ fn runtime_command_wrappers_cover_success_and_error_paths() {
         },
         LaunchOptions::default(),
         None,
-        None,
-        WatchMode::Auto,
-        HoldOnExit::Failure,
         MetricsOverrides::default(),
     )
     .expect_err("sbatch failure");
@@ -1436,26 +1418,22 @@ fn runtime_wrappers_cover_success_paths_with_local_tracking() {
     )
     .expect("write state");
 
-    status(
+    status_with_offline(
         context.clone(),
-        Some(record.job_id.clone()),
-        None,
-        Some(OutputFormat::Json),
-        false,
-        false,
-        false,
+        StatusOptions {
+            job_id: Some(record.job_id.clone()),
+            format: Some(OutputFormat::Json),
+            ..Default::default()
+        },
     )
     .expect("status");
     stats(
         context.clone(),
-        Some(record.job_id.clone()),
-        None,
-        Some(StatsOutputFormat::Json),
-        false,
-        false,
-        false,
-        None,
-        StatsRenderOptions::default(),
+        StatsCommandOptions {
+            job_id: Some(record.job_id.clone()),
+            format: Some(StatsOutputFormat::Json),
+            ..Default::default()
+        },
     )
     .expect("stats");
     ps(
@@ -1468,14 +1446,12 @@ fn runtime_wrappers_cover_success_paths_with_local_tracking() {
     .expect("ps");
     logs(
         context.clone(),
-        Some(record.job_id.clone()),
-        None,
-        Some("api".into()),
-        false,
-        10,
-        None,
-        None,
-        None,
+        LogsOptions {
+            job_id: Some(record.job_id.clone()),
+            service: Some("api".into()),
+            lines: 10,
+            ..Default::default()
+        },
     )
     .expect("logs");
     watch(
@@ -1528,11 +1504,12 @@ fn runtime_wrappers_cover_success_paths_with_local_tracking() {
     .expect("jobs list");
     clean(
         context,
-        Some(0),
-        false,
-        true,
-        false,
-        true,
+        CleanOptions {
+            mode: hpc_compose::job::lifecycle::CleanupMode::Age { age_days: 0 },
+            deep: false,
+            disk_usage: true,
+            dry_run: true,
+        },
         Some(OutputFormat::Json),
     )
     .expect("clean");
@@ -2194,29 +2171,28 @@ fn collect_publish_secrets_harvests_context_name_matched_and_tracked_secrets() {
 
 #[test]
 fn jobs_export_verify_error_mentions_include_annotations_and_job_list_quoting_is_safe() {
-    let err = jobs_export(
-        None,
-        JobsExportCliOptions {
-            job_id: None,
-            jobs: Vec::new(),
-            out: None,
-            tarball: false,
-            include_logs: false,
-            include_artifacts: false,
-            include_annotations: true,
-            ro_crate: false,
-            report: false,
-            badge: false,
-            verify: Some(PathBuf::from("/tmp/some-bundle")),
-            sign: false,
-            sign_key: None,
-            verify_key: None,
-            allowed_signers: None,
-            archive_root: None,
-            format: None,
-        },
-    )
-    .expect_err("verify + include-annotations must fail");
+    let err = JobsExportCliOptions {
+        job_id: None,
+        jobs: Vec::new(),
+        out: None,
+        tarball: false,
+        include_logs: false,
+        include_artifacts: false,
+        include_annotations: true,
+        ro_crate: false,
+        report: false,
+        badge: false,
+        verify: Some(PathBuf::from("/tmp/some-bundle")),
+        sign: false,
+        sign_key: None,
+        verify_key: None,
+        allowed_signers: None,
+        archive_root: None,
+        format: None,
+    }
+    .into_action(false)
+    .err()
+    .expect("verify + include-annotations must fail");
     assert!(
         err.to_string().contains("--include-annotations"),
         "conflict error must list --include-annotations: {err}"
@@ -2333,10 +2309,12 @@ fn duplicate_submission_guard_detects_requeued_pending_job_despite_terminal_stat
     let err = guard_against_active_duplicate_submission_with_prompt(
         &context,
         &compose,
-        OutputFormat::Text,
-        false,
-        false,
-        true,
+        DuplicateGuardOptions {
+            output_format: OutputFormat::Text,
+            quiet: false,
+            yes: false,
+            interactive: true,
+        },
         |prompt| {
             prompted = true;
             assert!(
@@ -2359,10 +2337,12 @@ fn duplicate_submission_guard_detects_requeued_pending_job_despite_terminal_stat
     guard_against_active_duplicate_submission_with_prompt(
         &context,
         &compose,
-        OutputFormat::Text,
-        false,
-        true,
-        true,
+        DuplicateGuardOptions {
+            output_format: OutputFormat::Text,
+            quiet: false,
+            yes: true,
+            interactive: true,
+        },
         |_| panic!("--yes must skip the interactive confirmation prompt"),
         |warning| warned = Some(warning),
     )

@@ -72,26 +72,32 @@ pub(crate) use crate::remote::{
     effective_remote_ssh_opts_for_context, resolve_remote_host, run_remote_host_command_capture,
     ssh_opts_string_with_extra,
 };
-pub(crate) use common::{DiffOutputFormat, JobsExportCliOptions, MetricsOverrides, PrepareFlags};
-pub(crate) use debug::debug;
-pub(crate) use dev::dev;
+pub(crate) use common::{
+    DiffOutputFormat, JobsExportAction, JobsExportCliOptions, MetricsOverrides, PrepareFlags,
+};
+pub(crate) use debug::{DebugOptions, debug};
+pub(crate) use dev::{DevOptions, dev};
 pub(crate) use exec::{
-    RunWatchOptions, alloc, notebook, run_ephemeral, run_service, shell, shell_service,
+    NotebookLaunchOptions, RunEphemeralOptions, RunServiceOptions, RunWatchOptions, alloc,
+    notebook, run_ephemeral, run_service, shell, shell_service,
 };
 pub(crate) use inspect::{
-    LogsTmuxOptions, StatsRenderOptions, WatchCommandOptions, artifacts, artifacts_verify, diff,
-    diff_against_spec, diff_matrix, events, logs, metrics_probe, ps, stats, status_with_offline,
-    watch,
+    ArtifactsOptions, DiffMatrixOptions, DiffOptions, EventsOptions, LogsOptions, LogsTmuxOptions,
+    StatsCommandOptions, StatsRenderOptions, StatusOptions, WatchCommandOptions, artifacts,
+    artifacts_verify, diff, diff_against_spec, diff_matrix, events, logs, metrics_probe, ps, stats,
+    status_with_offline, watch,
 };
 pub(crate) use lifecycle::{
-    CancelMode, CancelTarget, JobsListOptions, JobsTrendsCliOptions, RestartCliOptions,
-    TeardownOptions, build_clean_report, cancel, cancel_confirmation_action,
+    CancelMode, CancelTarget, CleanOptions, JobsListOptions, JobsTrendsCliOptions,
+    RestartCliOptions, TeardownOptions, build_clean_report, cancel, cancel_confirmation_action,
     cancel_confirmation_details, clean_confirmation_details, finish_clean, jobs_export,
     jobs_list_all_profiles, jobs_list_with_options, jobs_trends, restart,
 };
 pub(crate) use notebook::NotebookKind;
 pub(crate) use pull::pull;
-pub(crate) use reach::{ReachPorts, reach_with_options, remote_reach_with_options};
+pub(crate) use reach::{
+    ReachMode, ReachOptions, ReachPorts, reach_with_options, remote_reach_with_options,
+};
 pub(crate) use remote::{
     FollowupAdjustments, RemoteUpOptions, WatchRemoteForwarding, maybe_remote_followup,
     print_comparison_input, remote_diff_against_spec, remote_followup, remote_followup_to,
@@ -99,7 +105,7 @@ pub(crate) use remote::{
 };
 pub(crate) use resources::ResourceCliOptions;
 pub(crate) use run_receipt::EndOfRunReceipt;
-pub(crate) use smoke_test::smoke_test;
+pub(crate) use smoke_test::{SmokeMode, SmokeTestOptions, smoke_test};
 
 #[cfg(test)]
 use common::{
@@ -111,7 +117,7 @@ use common::{
 #[cfg(test)]
 use local::{rollback_local_tracking, spawn_local_supervisor, write_local_runtime_state_stub};
 #[cfg(test)]
-use submission::prepare_slurm_submission;
+use submission::{SlurmPrepareOptions, prepare_slurm_submission};
 
 /// Watch and end-of-run receipt preferences that travel together through
 /// `up -> launch -> maybe_watch_slurm_submission`.
@@ -339,32 +345,6 @@ fn detach_after_interrupted_queue_wait(
     }
     output::print_detach_summary(record, state, command_context);
     InterruptedError::new("queue wait", "").into()
-}
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn launch(
-    context: ResolvedContext,
-    script_out: Option<PathBuf>,
-    flags: PrepareFlags,
-    mut options: LaunchOptions,
-    queue_warn_after_seconds: Option<u64>,
-    format: Option<OutputFormat>,
-    watch_mode: WatchMode,
-    hold_on_exit: HoldOnExit,
-    metrics_overrides: MetricsOverrides,
-) -> Result<()> {
-    options.watch_options.queue_warn_after_seconds = queue_warn_after_seconds;
-    options.watch_options.mode = watch_mode;
-    options.watch_options.hold_on_exit = hold_on_exit;
-    launch_with_options(
-        context,
-        script_out,
-        flags,
-        options,
-        format,
-        metrics_overrides,
-    )
 }
 
 #[cfg(test)]
@@ -751,6 +731,14 @@ fn launch_with_options_and_lock(
     )
 }
 
+#[derive(Debug, Clone, Copy)]
+struct DuplicateGuardOptions {
+    output_format: OutputFormat,
+    quiet: bool,
+    yes: bool,
+    interactive: bool,
+}
+
 /// Warns or prompts before submitting another Slurm job when the latest tracked
 /// submission for `compose_file` is still active in Slurm.
 fn guard_against_active_duplicate_submission(
@@ -764,10 +752,12 @@ fn guard_against_active_duplicate_submission(
     guard_against_active_duplicate_submission_with_prompt(
         context,
         compose_file,
-        output_format,
-        quiet,
-        yes,
-        interactive,
+        DuplicateGuardOptions {
+            output_format,
+            quiet,
+            yes,
+            interactive,
+        },
         |prompt| {
             eprint!("{prompt}");
             let _ = io::stderr().flush();
@@ -782,17 +772,19 @@ fn guard_against_active_duplicate_submission(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn guard_against_active_duplicate_submission_with_prompt(
     context: &ResolvedContext,
     compose_file: &Path,
-    output_format: OutputFormat,
-    quiet: bool,
-    yes: bool,
-    interactive: bool,
+    options: DuplicateGuardOptions,
     confirm: impl FnOnce(&str) -> Result<bool>,
     warn: impl FnOnce(String),
 ) -> Result<()> {
+    let DuplicateGuardOptions {
+        output_format,
+        quiet,
+        yes,
+        interactive,
+    } = options;
     let Some(latest) =
         hpc_compose::job::repository::load_submission_record_optional(compose_file, None)
     else {
@@ -935,7 +927,7 @@ mod mod_tests {
     use hpc_compose::spec::{HfStageKind, HfStageSource, StageInConfig, StageMode};
 
     use super::{
-        attach_resolved_artifact_provenance, diff_lines,
+        DuplicateGuardOptions, attach_resolved_artifact_provenance, diff_lines,
         guard_against_active_duplicate_submission_with_prompt, maybe_check_resume_diff,
         resolve_submission_lineage, watch_with_fallback,
     };
@@ -1017,10 +1009,12 @@ mod mod_tests {
         guard_against_active_duplicate_submission_with_prompt(
             &ctx,
             &compose,
-            OutputFormat::Text,
-            false,
-            false,
-            true,
+            DuplicateGuardOptions {
+                output_format: OutputFormat::Text,
+                quiet: false,
+                yes: false,
+                interactive: true,
+            },
             |_| panic!("should not prompt without prior record"),
             |msg| warned.borrow_mut().push(msg),
         )
@@ -1046,10 +1040,12 @@ mod mod_tests {
         let decline_err = guard_against_active_duplicate_submission_with_prompt(
             &ctx,
             &compose,
-            OutputFormat::Text,
-            false,
-            false,
-            true,
+            DuplicateGuardOptions {
+                output_format: OutputFormat::Text,
+                quiet: false,
+                yes: false,
+                interactive: true,
+            },
             |prompt| {
                 *prompt_seen.borrow_mut() = prompt.to_string();
                 Ok(false)
@@ -1075,10 +1071,12 @@ mod mod_tests {
         guard_against_active_duplicate_submission_with_prompt(
             &ctx,
             &compose,
-            OutputFormat::Text,
-            false,
-            false,
-            true,
+            DuplicateGuardOptions {
+                output_format: OutputFormat::Text,
+                quiet: false,
+                yes: false,
+                interactive: true,
+            },
             |prompt| {
                 assert!(prompt.contains("queued"), "{prompt}");
                 Ok(true)
@@ -1092,10 +1090,12 @@ mod mod_tests {
         guard_against_active_duplicate_submission_with_prompt(
             &ctx,
             &compose,
-            OutputFormat::Text,
-            false,
-            false,
-            false,
+            DuplicateGuardOptions {
+                output_format: OutputFormat::Text,
+                quiet: false,
+                yes: false,
+                interactive: false,
+            },
             |_| panic!("should not prompt non-interactively"),
             |msg| warned.borrow_mut().push(msg),
         )
@@ -1112,10 +1112,12 @@ mod mod_tests {
         guard_against_active_duplicate_submission_with_prompt(
             &ctx,
             &compose,
-            OutputFormat::Text,
-            true,
-            false,
-            true,
+            DuplicateGuardOptions {
+                output_format: OutputFormat::Text,
+                quiet: true,
+                yes: false,
+                interactive: true,
+            },
             |_| panic!("quiet must not prompt"),
             |msg| warned.borrow_mut().push(msg),
         )
@@ -1127,10 +1129,12 @@ mod mod_tests {
         guard_against_active_duplicate_submission_with_prompt(
             &ctx,
             &compose,
-            OutputFormat::Text,
-            false,
-            false,
-            true,
+            DuplicateGuardOptions {
+                output_format: OutputFormat::Text,
+                quiet: false,
+                yes: false,
+                interactive: true,
+            },
             |_| panic!("terminal job must not prompt"),
             |_| panic!("terminal job must not warn"),
         )
@@ -1745,7 +1749,7 @@ services:
     #[test]
     fn submission_helpers_cover_metrics_provenance_lineage_resume_legacy_and_prepare_submission() {
         use super::{
-            MetricsOverrides, PrepareFlags, active_allocation_job_id,
+            MetricsOverrides, PrepareFlags, SlurmPrepareOptions, active_allocation_job_id,
             attach_submit_source_snapshot, collect_submit_provenance_with_progress,
             compare_submission_recency, default_ephemeral_run_script_path,
             detach_after_interrupted_queue_wait, legacy_snapshot_has_resume,
@@ -1957,10 +1961,12 @@ services:
         guard_against_active_duplicate_submission_with_prompt(
             &ctx_other,
             &other_compose,
-            OutputFormat::Text,
-            false,
-            false,
-            true,
+            DuplicateGuardOptions {
+                output_format: OutputFormat::Text,
+                quiet: false,
+                yes: false,
+                interactive: true,
+            },
             |_| panic!("local backend must not prompt"),
             |_| panic!("local backend must not warn"),
         )
@@ -1993,20 +1999,22 @@ services:
         for fmt in [OutputFormat::Text, OutputFormat::Json] {
             let err = prepare_slurm_submission(
                 &ctx,
-                None,
-                Some("00:05:00".into()),
-                &[],
-                PrepareFlags {
-                    keep_failed_prep: false,
-                    skip_prepare: true,
-                    force_rebuild: false,
-                    no_preflight: false,
-                    verbose: false,
+                SlurmPrepareOptions {
+                    script_out: None,
+                    time_override: Some("00:05:00".into()),
+                    wrap: &[],
+                    flags: PrepareFlags {
+                        keep_failed_prep: false,
+                        skip_prepare: true,
+                        force_rebuild: false,
+                        no_preflight: false,
+                        verbose: false,
+                    },
+                    watch: false,
+                    allow_resume_changes: false,
+                    output_format: fmt,
+                    quiet: false,
                 },
-                false,
-                false,
-                fmt,
-                false,
                 |_| Ok(()),
             )
             .err()
@@ -2033,20 +2041,22 @@ services:
 
         let prepared = prepare_slurm_submission(
             &ctx,
-            Some(root.join("out.sbatch")),
-            Some("00:10:00".into()),
-            &[],
-            PrepareFlags {
-                keep_failed_prep: false,
-                skip_prepare: false,
-                force_rebuild: false,
-                no_preflight: false,
-                verbose: false,
+            SlurmPrepareOptions {
+                script_out: Some(root.join("out.sbatch")),
+                time_override: Some("00:10:00".into()),
+                wrap: &[],
+                flags: PrepareFlags {
+                    keep_failed_prep: false,
+                    skip_prepare: false,
+                    force_rebuild: false,
+                    no_preflight: false,
+                    verbose: false,
+                },
+                watch: false,
+                allow_resume_changes: false,
+                output_format: OutputFormat::Text,
+                quiet: false,
             },
-            false,
-            false,
-            OutputFormat::Text,
-            false,
             |_| Ok(()),
         )
         .expect("prepare_slurm_submission succeeds");
@@ -2061,20 +2071,22 @@ services:
         fs::create_dir_all(&dir_script).expect("dir script");
         let write_err = prepare_slurm_submission(
             &ctx,
-            Some(dir_script),
-            None,
-            &[],
-            PrepareFlags {
-                keep_failed_prep: false,
-                skip_prepare: true,
-                force_rebuild: false,
-                no_preflight: true,
-                verbose: false,
+            SlurmPrepareOptions {
+                script_out: Some(dir_script),
+                time_override: None,
+                wrap: &[],
+                flags: PrepareFlags {
+                    keep_failed_prep: false,
+                    skip_prepare: true,
+                    force_rebuild: false,
+                    no_preflight: true,
+                    verbose: false,
+                },
+                watch: false,
+                allow_resume_changes: false,
+                output_format: OutputFormat::Text,
+                quiet: true,
             },
-            false,
-            false,
-            OutputFormat::Text,
-            true,
             |_| Ok(()),
         )
         .err()

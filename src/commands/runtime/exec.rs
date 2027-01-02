@@ -172,17 +172,28 @@ impl RunWatchOptions {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_service(
-    context: ResolvedContext,
-    service_name: String,
-    command: Vec<String>,
-    wrap: Vec<String>,
-    script_out: Option<PathBuf>,
-    flags: PrepareFlags,
-    watch: RunWatchOptions,
-    quiet: bool,
-) -> Result<()> {
+/// Options for `hpc-compose run <SERVICE> -- <CMD>`.
+#[derive(Debug, Clone)]
+pub(crate) struct RunServiceOptions {
+    pub(crate) service_name: String,
+    pub(crate) command: Vec<String>,
+    pub(crate) wrap: Vec<String>,
+    pub(crate) script_out: Option<PathBuf>,
+    pub(crate) flags: PrepareFlags,
+    pub(crate) watch: RunWatchOptions,
+    pub(crate) quiet: bool,
+}
+
+pub(crate) fn run_service(context: ResolvedContext, options: RunServiceOptions) -> Result<()> {
+    let RunServiceOptions {
+        service_name,
+        command,
+        wrap,
+        script_out,
+        flags,
+        watch,
+        quiet,
+    } = options;
     let _interrupt_guard = InterruptGuard::install();
     let file = context.compose_file.value.clone();
     let progress = ProgressReporter::new(!quiet);
@@ -379,21 +390,36 @@ pub(crate) fn run_service(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_ephemeral(
-    context: ResolvedContext,
-    image: String,
-    command: Vec<String>,
-    wrap: Vec<String>,
-    resource_options: ResourceCliOptions,
-    dataset: Option<PathBuf>,
-    output: Option<PathBuf>,
-    script_out: Option<PathBuf>,
-    flags: PrepareFlags,
-    local: bool,
-    watch: RunWatchOptions,
-    quiet: bool,
-) -> Result<()> {
+/// Options for `hpc-compose run --image <IMG> -- <CMD>`.
+#[derive(Debug, Clone)]
+pub(crate) struct RunEphemeralOptions {
+    pub(crate) image: String,
+    pub(crate) command: Vec<String>,
+    pub(crate) wrap: Vec<String>,
+    pub(crate) resource_options: ResourceCliOptions,
+    pub(crate) dataset: Option<PathBuf>,
+    pub(crate) output: Option<PathBuf>,
+    pub(crate) script_out: Option<PathBuf>,
+    pub(crate) flags: PrepareFlags,
+    pub(crate) local: bool,
+    pub(crate) watch: RunWatchOptions,
+    pub(crate) quiet: bool,
+}
+
+pub(crate) fn run_ephemeral(context: ResolvedContext, options: RunEphemeralOptions) -> Result<()> {
+    let RunEphemeralOptions {
+        image,
+        command,
+        wrap,
+        resource_options,
+        dataset,
+        output,
+        script_out,
+        flags,
+        local,
+        watch,
+        quiet,
+    } = options;
     let _interrupt_guard = InterruptGuard::install();
     if image.trim().is_empty() {
         bail!("run --image requires a non-empty image");
@@ -1302,21 +1328,36 @@ fn wait_for_notebook_tcp_ready(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn notebook(
-    context: ResolvedContext,
-    nb_args: NotebookArgs,
-    backend: RuntimeBackend,
-    resource_options: ResourceCliOptions,
-    script_out: Option<PathBuf>,
-    ready_timeout: Duration,
-    follow: bool,
-    dry_run: bool,
-    flags: PrepareFlags,
-    local: bool,
-    quiet: bool,
-    format: Option<OutputFormat>,
-) -> Result<()> {
+/// Options for `hpc-compose notebook`.
+#[derive(Debug, Clone)]
+pub(crate) struct NotebookLaunchOptions {
+    pub(crate) nb_args: NotebookArgs,
+    pub(crate) backend: RuntimeBackend,
+    pub(crate) resource_options: ResourceCliOptions,
+    pub(crate) script_out: Option<PathBuf>,
+    pub(crate) ready_timeout: Duration,
+    pub(crate) follow: bool,
+    pub(crate) dry_run: bool,
+    pub(crate) flags: PrepareFlags,
+    pub(crate) local: bool,
+    pub(crate) quiet: bool,
+    pub(crate) format: Option<OutputFormat>,
+}
+
+pub(crate) fn notebook(context: ResolvedContext, options: NotebookLaunchOptions) -> Result<()> {
+    let NotebookLaunchOptions {
+        nb_args,
+        backend,
+        resource_options,
+        script_out,
+        ready_timeout,
+        follow,
+        dry_run,
+        flags,
+        local,
+        quiet,
+        format,
+    } = options;
     // JSON output emits a single document on stdout, so every human-readable
     // print on the submit path is gated on `!json_mode`. `--follow` streams a
     // live log view that cannot coexist with a single JSON document.
@@ -1705,8 +1746,8 @@ mod tests {
 
     use super::{
         NOTEBOOK_FAILURE_LOG_TAIL_BYTES, NOTEBOOK_FAILURE_LOG_TAIL_LINES, NotebookDryRunOutput,
-        NotebookSchedulerWatch, PrepareFlags, ResourceCliOptions, RunWatchOptions,
-        ServiceRuntimeStateFile, SubmissionRecord, SubmissionRecordBuildOptions,
+        NotebookSchedulerWatch, PrepareFlags, ResourceCliOptions, RunEphemeralOptions,
+        RunWatchOptions, ServiceRuntimeStateFile, SubmissionRecord, SubmissionRecordBuildOptions,
         build_submission_record_with_backend_and_options, build_submission_record_with_options,
         check_shell_service_config_drift, default_notebook_script_path, first_nodelist_host, load,
         local_notebook_has_ended, local_notebook_is_alive, notebook_failure_log_tail,
@@ -2655,39 +2696,32 @@ mod tests {
         };
 
         // run_ephemeral input validation errors
+        let ephemeral_opts = |command: Vec<String>| RunEphemeralOptions {
+            image: "alpine:3.20".into(),
+            command,
+            wrap: Vec::new(),
+            resource_options: ResourceCliOptions::default(),
+            dataset: None,
+            output: None,
+            script_out: None,
+            flags,
+            local: false,
+            watch: default_watch,
+            quiet: true,
+        };
         assert!(
-            run_ephemeral(
-                ctx.clone(),
-                "alpine:3.20".into(),
-                Vec::new(),
-                Vec::new(),
-                ResourceCliOptions::default(),
-                None,
-                None,
-                None,
-                flags,
-                false,
-                default_watch,
-                true,
-            )
-            .expect_err("empty command")
-            .to_string()
-            .contains("requires a command after --")
+            run_ephemeral(ctx.clone(), ephemeral_opts(Vec::new()))
+                .expect_err("empty command")
+                .to_string()
+                .contains("requires a command after --")
         );
         assert!(
             run_ephemeral(
                 ctx.clone(),
-                "alpine:3.20".into(),
-                vec!["echo".into()],
-                Vec::new(),
-                ResourceCliOptions::default(),
-                Some(PathBuf::from("   ")),
-                None,
-                None,
-                flags,
-                false,
-                default_watch,
-                true,
+                RunEphemeralOptions {
+                    dataset: Some(PathBuf::from("   ")),
+                    ..ephemeral_opts(vec!["echo".into()])
+                },
             )
             .expect_err("blank dataset")
             .to_string()
@@ -2696,17 +2730,10 @@ mod tests {
         assert!(
             run_ephemeral(
                 ctx.clone(),
-                "alpine:3.20".into(),
-                vec!["echo".into()],
-                Vec::new(),
-                ResourceCliOptions::default(),
-                Some(PathBuf::from("hf://org/ds")),
-                None,
-                None,
-                flags,
-                false,
-                default_watch,
-                true,
+                RunEphemeralOptions {
+                    dataset: Some(PathBuf::from("hf://org/ds")),
+                    ..ephemeral_opts(vec!["echo".into()])
+                },
             )
             .expect_err("url dataset")
             .to_string()
@@ -2715,17 +2742,10 @@ mod tests {
         assert!(
             run_ephemeral(
                 ctx.clone(),
-                "alpine:3.20".into(),
-                vec!["echo".into()],
-                Vec::new(),
-                ResourceCliOptions::default(),
-                None,
-                Some(PathBuf::new()),
-                None,
-                flags,
-                false,
-                default_watch,
-                true,
+                RunEphemeralOptions {
+                    output: Some(PathBuf::new()),
+                    ..ephemeral_opts(vec!["echo".into()])
+                },
             )
             .expect_err("empty output")
             .to_string()
@@ -2734,17 +2754,10 @@ mod tests {
         assert!(
             run_ephemeral(
                 ctx.clone(),
-                "alpine:3.20".into(),
-                vec!["echo".into()],
-                vec!["other=env".into()],
-                ResourceCliOptions::default(),
-                None,
-                None,
-                None,
-                flags,
-                false,
-                default_watch,
-                true,
+                RunEphemeralOptions {
+                    wrap: vec!["other=env".into()],
+                    ..ephemeral_opts(vec!["echo".into()])
+                },
             )
             .expect_err("unknown wrap service")
             .to_string()
@@ -2754,17 +2767,12 @@ mod tests {
             assert!(
                 run_ephemeral(
                     ctx.clone(),
-                    local_img.display().to_string(),
-                    vec!["echo".into()],
-                    vec!["run=env".into()],
-                    ResourceCliOptions::default(),
-                    None,
-                    None,
-                    None,
-                    flags,
-                    true,
-                    default_watch,
-                    true,
+                    RunEphemeralOptions {
+                        image: local_img.display().to_string(),
+                        wrap: vec!["run=env".into()],
+                        local: true,
+                        ..ephemeral_opts(vec!["echo".into()])
+                    },
                 )
                 .expect_err("local on macOS")
                 .to_string()

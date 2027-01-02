@@ -36,13 +36,15 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
             } else {
                 runtime::artifacts(
                     context,
-                    args.job_id,
-                    args.format,
-                    args.bundles,
-                    args.tarball,
-                    args.signing.sign,
-                    args.signing.sign_key,
-                    options.quiet,
+                    runtime::ArtifactsOptions {
+                        job_id: args.job_id,
+                        format: args.format,
+                        bundles: args.bundles,
+                        tarball: args.tarball,
+                        sign: args.signing.sign,
+                        sign_key: args.signing.sign_key,
+                        quiet: options.quiet,
+                    },
                 )
             }
         }
@@ -298,32 +300,40 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
         },
         LifecycleCommand::Clean(args) => {
             let args = *args;
-            if args.age.is_none() && !args.all {
-                return usage_error(
-                    "clean requires either --age DAYS or --all (for example: `hpc-compose clean --age 30 --dry-run` or `hpc-compose clean --all --dry-run`)",
-                );
-            }
+            let mode = match (args.age, args.all) {
+                (Some(age_days), _) => hpc_compose::job::lifecycle::CleanupMode::Age { age_days },
+                (None, true) => hpc_compose::job::lifecycle::CleanupMode::AllExceptLatest,
+                (None, false) => {
+                    return usage_error(
+                        "clean requires either --age DAYS or --all (for example: `hpc-compose clean --age 30 --dry-run` or `hpc-compose clean --all --dry-run`)",
+                    );
+                }
+            };
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             let prompt_disk_usage = args.disk_usage || !args.dry_run;
             let report = runtime::build_clean_report(
                 &context,
-                args.age,
-                args.all,
-                args.deep,
-                prompt_disk_usage,
-                args.dry_run,
+                runtime::CleanOptions {
+                    mode,
+                    deep: args.deep,
+                    disk_usage: prompt_disk_usage,
+                    dry_run: args.dry_run,
+                },
             )?;
             if !args.dry_run {
-                let action = if args.deep {
-                    if args.all {
+                let action = match (args.deep, mode) {
+                    (true, hpc_compose::job::lifecycle::CleanupMode::AllExceptLatest) => {
                         "remove tracked job residue except the latest run and orphaned per-job runtime cache dirs"
-                    } else {
+                    }
+                    (true, hpc_compose::job::lifecycle::CleanupMode::Age { .. }) => {
                         "remove tracked job residue by age and orphaned per-job runtime cache dirs"
                     }
-                } else if args.all {
-                    "remove tracked job directories except the latest one"
-                } else {
-                    "remove tracked job directories by age"
+                    (false, hpc_compose::job::lifecycle::CleanupMode::AllExceptLatest) => {
+                        "remove tracked job directories except the latest one"
+                    }
+                    (false, hpc_compose::job::lifecycle::CleanupMode::Age { .. }) => {
+                        "remove tracked job directories by age"
+                    }
                 };
                 let details =
                     runtime::clean_confirmation_details(&report, args.deep, prompt_disk_usage);

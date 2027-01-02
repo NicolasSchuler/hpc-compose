@@ -18,8 +18,8 @@ use hpc_compose::runtime_plan::RuntimePlan;
 
 use super::common::PrepareFlags;
 use super::local::{
-    prepare_local_launch, print_local_launch_outcome, start_prepared_local_launch,
-    stop_local_supervisor,
+    LocalPrepareOptions, prepare_local_launch, print_local_launch_outcome,
+    start_prepared_local_launch, stop_local_supervisor,
 };
 use crate::job::lifecycle::acquire_up_invocation_lock;
 use crate::term::StyleContext;
@@ -677,26 +677,39 @@ fn finish_dev_tui(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn dev(
-    context: ResolvedContext,
-    watch_paths: Vec<PathBuf>,
-    debounce_ms: u64,
-    keep_running: bool,
-    script_out: Option<PathBuf>,
-    flags: PrepareFlags,
-    quiet: bool,
-    tui: bool,
-) -> Result<()> {
+/// Options for `hpc-compose dev`.
+#[derive(Debug, Clone)]
+pub(crate) struct DevOptions {
+    pub(crate) watch_paths: Vec<PathBuf>,
+    pub(crate) debounce_ms: u64,
+    pub(crate) keep_running: bool,
+    pub(crate) script_out: Option<PathBuf>,
+    pub(crate) flags: PrepareFlags,
+    pub(crate) quiet: bool,
+    pub(crate) tui: bool,
+}
+
+pub(crate) fn dev(context: ResolvedContext, options: DevOptions) -> Result<()> {
+    let DevOptions {
+        watch_paths,
+        debounce_ms,
+        keep_running,
+        script_out,
+        flags,
+        quiet,
+        tui,
+    } = options;
     let _up_lock = acquire_up_invocation_lock(&context.compose_file.value)?;
     let prepared = prepare_local_launch(
         &context,
-        script_out,
-        &[],
-        flags,
-        OutputFormat::Text,
-        quiet,
-        true,
+        LocalPrepareOptions {
+            script_out,
+            wrap: &[],
+            flags,
+            output_format: OutputFormat::Text,
+            quiet,
+            dev_reload: true,
+        },
         |plan| infer_dev_watch_targets(plan, &context.cwd, &watch_paths).map(|_| ()),
     )?;
     let mut targets = infer_dev_watch_targets(&prepared.runtime_plan, &context.cwd, &watch_paths)?;

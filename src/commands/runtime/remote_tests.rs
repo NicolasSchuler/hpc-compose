@@ -1,7 +1,7 @@
 //! CLI-level remote delegation tests covering flag forwarding, follow-up hints,
 //! spec diff over SSH, remote jobs export, and session CLI wrappers.
 
-use super::common::{DiffOutputFormat, JobsExportCliOptions, MetricsOverrides};
+use super::common::{DiffOutputFormat, JobsExportRunOptions, MetricsOverrides};
 use super::remote::{
     FollowupAdjustments, RemoteUpOptions, enrich_spec_diff_remote_error, forwarded_up_flags,
     remote_diff_against_spec, remote_followup_hints, remote_followup_to, remote_jobs_export,
@@ -721,10 +721,10 @@ fn remote_jobs_export_cleans_local_and_remote_staging_on_rsync_spawn_failure() {
     let err = remote_jobs_export(
         &ctx,
         "",
-        JobsExportCliOptions {
+        JobsExportRunOptions {
             job_id: Some("101".to_string()),
             jobs: Vec::new(),
-            out: Some(out_dir),
+            out_dir,
             tarball: false,
             include_logs: false,
             include_artifacts: false,
@@ -732,11 +732,8 @@ fn remote_jobs_export_cleans_local_and_remote_staging_on_rsync_spawn_failure() {
             ro_crate: false,
             report: false,
             badge: false,
-            verify: None,
             sign: false,
             sign_key: None,
-            verify_key: None,
-            allowed_signers: None,
             archive_root: None,
             format: Some(OutputFormat::Json),
         },

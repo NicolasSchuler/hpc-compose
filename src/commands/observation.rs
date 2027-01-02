@@ -32,14 +32,16 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
             } else {
                 runtime::status_with_offline(
                     context,
-                    args.target.job_id,
-                    args.target.archive_root,
-                    args.format,
-                    args.array,
-                    args.verify,
-                    options.quiet,
-                    options.offline,
-                    detail_enabled(options),
+                    runtime::StatusOptions {
+                        job_id: args.target.job_id,
+                        archive_root: args.target.archive_root,
+                        format: args.format,
+                        array: args.array,
+                        verify: args.verify,
+                        quiet: options.quiet,
+                        offline: options.offline,
+                        details: detail_enabled(options),
+                    },
                 )
             }
         }
@@ -57,15 +59,17 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
             } else {
                 runtime::events(
                     context,
-                    args.target.job_id,
-                    args.target.archive_root,
-                    args.since,
-                    args.service,
-                    args.kind,
-                    args.attempt,
-                    args.limit,
-                    args.format,
-                    options.verbose > 0,
+                    runtime::EventsOptions {
+                        job_id: args.target.job_id,
+                        archive_root: args.target.archive_root,
+                        since: args.since,
+                        service: args.service,
+                        kind: args.kind,
+                        attempt: args.attempt,
+                        limit: args.limit,
+                        format: args.format,
+                        verbose: options.verbose > 0,
+                    },
                 )
             }
         }
@@ -84,19 +88,21 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
             } else {
                 runtime::logs(
                     context,
-                    args.target.job_id,
-                    args.target.archive_root,
-                    service,
-                    args.follow,
-                    args.lines,
-                    args.grep,
-                    args.since,
-                    args.tmux.then_some(runtime::LogsTmuxOptions {
-                        session: args.session,
-                        no_attach: args.no_attach,
-                        tmux_bin: args.tmux_bin,
-                        quiet: options.quiet,
-                    }),
+                    runtime::LogsOptions {
+                        job_id: args.target.job_id,
+                        archive_root: args.target.archive_root,
+                        service,
+                        follow: args.follow,
+                        lines: args.lines,
+                        grep: args.grep,
+                        since: args.since,
+                        tmux: args.tmux.then_some(runtime::LogsTmuxOptions {
+                            session: args.session,
+                            no_attach: args.no_attach,
+                            tmux_bin: args.tmux_bin,
+                            quiet: options.quiet,
+                        }),
+                    },
                 )
             }
         }
@@ -249,15 +255,17 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
             let detailed = detail_enabled(options);
             runtime::debug(
                 context,
-                args.target.job_id,
-                args.target.archive_root,
-                args.service,
-                args.lines,
-                args.preflight,
-                args.format,
-                options.quiet,
-                detailed,
-                asked_for_logs || detailed,
+                runtime::DebugOptions {
+                    job_id: args.target.job_id,
+                    archive_root: args.target.archive_root,
+                    service: args.service,
+                    lines: args.lines,
+                    run_preflight_again: args.preflight,
+                    format: args.format,
+                    quiet: options.quiet,
+                    verbose: detailed,
+                    full: asked_for_logs || detailed,
+                },
             )
         }
         ObservationCommand::MetricsProbe {

@@ -102,22 +102,35 @@ pub(super) fn submit_prepared_slurm_submission(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct SlurmPrepareOptions<'a> {
+    pub(super) script_out: Option<PathBuf>,
+    pub(super) time_override: Option<String>,
+    pub(super) wrap: &'a [String],
+    pub(super) flags: PrepareFlags,
+    pub(super) watch: bool,
+    pub(super) allow_resume_changes: bool,
+    pub(super) output_format: OutputFormat,
+    pub(super) quiet: bool,
+}
+
 pub(super) fn prepare_slurm_submission<F>(
     context: &ResolvedContext,
-    script_out: Option<PathBuf>,
-    time_override: Option<String>,
-    wrap: &[String],
-    flags: PrepareFlags,
-    watch: bool,
-    allow_resume_changes: bool,
-    output_format: OutputFormat,
-    quiet: bool,
+    options: SlurmPrepareOptions<'_>,
     precheck: F,
 ) -> Result<PreparedSlurmSubmission>
 where
     F: FnOnce(&RuntimePlan) -> Result<()>,
 {
+    let SlurmPrepareOptions {
+        script_out,
+        time_override,
+        wrap,
+        flags,
+        watch,
+        allow_resume_changes,
+        output_format,
+        quiet,
+    } = options;
     let _interrupt_guard = InterruptGuard::install();
     let file = context.compose_file.value.clone();
     let overlay_files = context.effective_compose_files()[1..].to_vec();

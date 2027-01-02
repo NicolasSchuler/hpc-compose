@@ -157,20 +157,31 @@ pub(super) struct LocalLaunchOutcome {
     pub(super) submit_output: output::SubmitOutput,
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct LocalPrepareOptions<'a> {
+    pub(super) script_out: Option<PathBuf>,
+    pub(super) wrap: &'a [String],
+    pub(super) flags: PrepareFlags,
+    pub(super) output_format: OutputFormat,
+    pub(super) quiet: bool,
+    pub(super) dev_reload: bool,
+}
+
 pub(super) fn prepare_local_launch<F>(
     context: &ResolvedContext,
-    script_out: Option<PathBuf>,
-    wrap: &[String],
-    flags: PrepareFlags,
-    output_format: OutputFormat,
-    quiet: bool,
-    dev_reload: bool,
+    options: LocalPrepareOptions<'_>,
     precheck: F,
 ) -> Result<PreparedLocalLaunch>
 where
     F: FnOnce(&RuntimePlan) -> Result<()>,
 {
+    let LocalPrepareOptions {
+        script_out,
+        wrap,
+        flags,
+        output_format,
+        quiet,
+        dev_reload,
+    } = options;
     let _interrupt_guard = InterruptGuard::install();
     let file = context.compose_file.value.clone();
     let overlay_files = context.effective_compose_files()[1..].to_vec();

@@ -156,38 +156,27 @@ pub(super) fn run(command: AccessCommand, options: &GlobalCommandOptions) -> Res
         }
         AccessCommand::Reach(args) => {
             let args = *args;
+            let mode = runtime::ReachMode::from_cli_flags(args.open, args.ssh_config, args.format)?;
             let context = resolve_command_context(
                 options,
                 file,
                 args.query_bins.into_binary_overrides(),
                 None,
             )?;
-            let ports = runtime::ReachPorts {
-                remote: args.port,
-                local: args.local_port,
+            let reach_options = runtime::ReachOptions {
+                service: args.service,
+                job_id: args.job_id,
+                ports: runtime::ReachPorts {
+                    remote: args.port,
+                    local: args.local_port,
+                },
+                mode,
+                quiet: options.quiet,
             };
             if let Some(remote_flag) = args.remote.remote.as_deref() {
-                runtime::remote_reach_with_options(
-                    &context,
-                    remote_flag,
-                    args.service,
-                    args.job_id,
-                    ports,
-                    args.open,
-                    args.ssh_config,
-                    args.format,
-                    options.quiet,
-                )
+                runtime::remote_reach_with_options(&context, remote_flag, reach_options)
             } else {
-                runtime::reach_with_options(
-                    context,
-                    args.service,
-                    args.job_id,
-                    ports,
-                    args.open,
-                    args.ssh_config,
-                    args.format,
-                )
+                runtime::reach_with_options(context, reach_options)
             }
         }
     }

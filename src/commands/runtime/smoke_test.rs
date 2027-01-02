@@ -17,8 +17,12 @@ use hpc_compose::runtime_plan::RuntimePlan;
 use hpc_compose::spec::{SignalShellTarget, parse_slurm_time_limit};
 
 use super::common::PrepareFlags;
-use super::local::{prepare_local_launch, start_prepared_local_launch, stop_local_supervisor};
-use super::submission::{prepare_slurm_submission, submit_prepared_slurm_submission};
+use super::local::{
+    LocalPrepareOptions, prepare_local_launch, start_prepared_local_launch, stop_local_supervisor,
+};
+use super::submission::{
+    SlurmPrepareOptions, prepare_slurm_submission, submit_prepared_slurm_submission,
+};
 use crate::interrupt::{InterruptGuard, InterruptedError};
 use crate::job::lifecycle::acquire_up_invocation_lock;
 use crate::output;
@@ -316,20 +320,32 @@ fn sleep_with_progress(duration: Duration, progress: &WaitProgress) -> Result<()
     }
 }
 
+/// Outcome of polling a smoke or preemption phase until a condition, terminal
+/// scheduler state, or deadline is reached.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(super) enum SmokeWaitOutcome {
+    ConditionMet,
+    Terminal,
+    TimedOut,
+}
+
 pub(super) fn wait_for_smoke_terminal_until(
     record: &SubmissionRecord,
     options: &SchedulerOptions,
     deadline: Instant,
     progress: &WaitProgress,
-) -> Result<(hpc_compose::job::observations::StatusSnapshot, bool)> {
+) -> Result<(
+    hpc_compose::job::observations::StatusSnapshot,
+    SmokeWaitOutcome,
+)> {
     loop {
         let snapshot =
             poll_smoke_status(record, options, progress, "waiting for the job to finish")?;
         if snapshot.scheduler.terminal {
-            return Ok((snapshot, false));
+            return Ok((snapshot, SmokeWaitOutcome::Terminal));
         }
         if Instant::now() >= deadline {
-            return Ok((snapshot, true));
+            return Ok((snapshot, SmokeWaitOutcome::TimedOut));
         }
         sleep_with_progress(
             hpc_compose::job::observations::logs_poll_interval(),
@@ -343,7 +359,10 @@ pub(super) fn wait_for_preemption_ready_until(
     options: &SchedulerOptions,
     deadline: Instant,
     progress: &WaitProgress,
-) -> Result<(hpc_compose::job::observations::StatusSnapshot, bool, bool)> {
+) -> Result<(
+    hpc_compose::job::observations::StatusSnapshot,
+    SmokeWaitOutcome,
+)> {
     loop {
         let snapshot = poll_smoke_status(
             record,
@@ -352,13 +371,13 @@ pub(super) fn wait_for_preemption_ready_until(
             "waiting for services to be ready",
         )?;
         if preemption_ready_failures(&snapshot).is_empty() {
-            return Ok((snapshot, true, false));
+            return Ok((snapshot, SmokeWaitOutcome::ConditionMet));
         }
         if snapshot.scheduler.terminal {
-            return Ok((snapshot, false, false));
+            return Ok((snapshot, SmokeWaitOutcome::Terminal));
         }
         if Instant::now() >= deadline {
-            return Ok((snapshot, false, true));
+            return Ok((snapshot, SmokeWaitOutcome::TimedOut));
         }
         sleep_with_progress(
             hpc_compose::job::observations::logs_poll_interval(),
@@ -372,7 +391,10 @@ pub(super) fn wait_for_preemption_attempt_until(
     options: &SchedulerOptions,
     deadline: Instant,
     progress: &WaitProgress,
-) -> Result<(hpc_compose::job::observations::StatusSnapshot, bool, bool)> {
+) -> Result<(
+    hpc_compose::job::observations::StatusSnapshot,
+    SmokeWaitOutcome,
+)> {
     loop {
         let snapshot = poll_smoke_status(
             record,
@@ -381,13 +403,13 @@ pub(super) fn wait_for_preemption_attempt_until(
             "waiting for the requeued attempt",
         )?;
         if snapshot.attempt.unwrap_or(0) >= 1 && snapshot.is_resume == Some(true) {
-            return Ok((snapshot, true, false));
+            return Ok((snapshot, SmokeWaitOutcome::ConditionMet));
         }
         if snapshot.scheduler.terminal {
-            return Ok((snapshot, false, false));
+            return Ok((snapshot, SmokeWaitOutcome::Terminal));
         }
         if Instant::now() >= deadline {
-            return Ok((snapshot, false, true));
+            return Ok((snapshot, SmokeWaitOutcome::TimedOut));
         }
         sleep_with_progress(
             hpc_compose::job::observations::logs_poll_interval(),
@@ -450,17 +472,29 @@ fn manual_smoke_cancel_command(context: &ResolvedContext, record: &SubmissionRec
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct DevClusterSmokeOptions<'a> {
+    pub(super) time: &'a str,
+    pub(super) timeout: &'a str,
+    pub(super) script_out: Option<PathBuf>,
+    pub(super) wrap: &'a [String],
+    pub(super) flags: PrepareFlags,
+    pub(super) output_format: OutputFormat,
+    pub(super) quiet: bool,
+}
+
 pub(super) fn smoke_test_via_dev_cluster(
     context: &ResolvedContext,
-    time: &str,
-    timeout: &str,
-    script_out: Option<PathBuf>,
-    wrap: &[String],
-    flags: PrepareFlags,
-    output_format: OutputFormat,
-    quiet: bool,
+    options: DevClusterSmokeOptions<'_>,
 ) -> Result<()> {
+    let DevClusterSmokeOptions {
+        time,
+        timeout,
+        script_out,
+        wrap,
+        flags,
+        output_format,
+        quiet,
+    } = options;
     let checkout_root = find_dev_cluster_checkout(&context.cwd)?;
     let project_dir = crate::path_util::repo_root_or_cwd(&context.cwd);
     let compose_files = context
@@ -640,65 +674,106 @@ pub(super) fn dev_cluster_child_status_result(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn smoke_test(
-    context: ResolvedContext,
-    local: bool,
-    submit: bool,
-    dev_cluster: bool,
-    preemption: bool,
-    time: String,
-    timeout: String,
-    preemption_grace: Option<String>,
-    script_out: Option<PathBuf>,
-    wrap: Vec<String>,
-    flags: PrepareFlags,
-    format: Option<OutputFormat>,
-    quiet: bool,
-) -> Result<()> {
-    let usage = |message: &str| -> Result<()> { Err(crate::exit::UsageError::new(message).into()) };
-    if dev_cluster && !submit {
-        return usage("test --dev-cluster requires --submit");
+/// Validated execution mode for `hpc-compose test`.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub(crate) enum SmokeMode {
+    Local,
+    Submit { time: String, dev_cluster: bool },
+    Preemption { time: String, grace_seconds: u64 },
+}
+
+impl SmokeMode {
+    /// Validates mutually exclusive execution mode flags and associated durations.
+    pub(crate) fn from_cli_flags(
+        local: bool,
+        submit: bool,
+        dev_cluster: bool,
+        preemption: bool,
+        time: String,
+        preemption_grace: Option<String>,
+    ) -> Result<Self> {
+        let usage =
+            |message: &str| -> Result<Self> { Err(crate::exit::UsageError::new(message).into()) };
+        if dev_cluster && !submit {
+            return usage("test --dev-cluster requires --submit");
+        }
+        let mode_count = [local, submit, preemption]
+            .into_iter()
+            .filter(|enabled| *enabled)
+            .count();
+        if mode_count != 1 {
+            return usage(
+                "test requires exactly one execution mode; choose --local, --submit, or --preemption",
+            );
+        }
+        if preemption_grace.is_some() && !preemption {
+            return usage("--preemption-grace is only valid with test --preemption");
+        }
+        if dev_cluster && preemption {
+            return usage("test --dev-cluster is only valid with test --submit smoke tests");
+        }
+        if submit || preemption {
+            parse_slurm_time_limit(&time).context("test --time is invalid")?;
+        }
+        if local {
+            return Ok(Self::Local);
+        }
+        if submit {
+            return Ok(Self::Submit { time, dev_cluster });
+        }
+        let grace_seconds = match preemption_grace {
+            Some(value) => parse_compact_duration_for_flag(&value, "--preemption-grace")
+                .context("test --preemption-grace is invalid")?,
+            None => 10,
+        };
+        Ok(Self::Preemption {
+            time,
+            grace_seconds,
+        })
     }
-    let mode_count = [local, submit, preemption]
-        .into_iter()
-        .filter(|enabled| *enabled)
-        .count();
-    if mode_count != 1 {
-        return usage(
-            "test requires exactly one execution mode; choose --local, --submit, or --preemption",
-        );
-    }
-    if preemption_grace.is_some() && !preemption {
-        return usage("--preemption-grace is only valid with test --preemption");
-    }
-    if dev_cluster && preemption {
-        return usage("test --dev-cluster is only valid with test --submit smoke tests");
-    }
-    if submit || preemption {
-        parse_slurm_time_limit(&time).context("test --time is invalid")?;
-    }
+}
+
+/// Options for `hpc-compose test`.
+#[derive(Debug, Clone)]
+pub(crate) struct SmokeTestOptions {
+    pub(crate) mode: SmokeMode,
+    pub(crate) timeout: String,
+    pub(crate) script_out: Option<PathBuf>,
+    pub(crate) wrap: Vec<String>,
+    pub(crate) flags: PrepareFlags,
+    pub(crate) format: Option<OutputFormat>,
+    pub(crate) quiet: bool,
+}
+
+pub(crate) fn smoke_test(context: ResolvedContext, options: SmokeTestOptions) -> Result<()> {
+    let SmokeTestOptions {
+        mode: smoke_mode,
+        timeout,
+        script_out,
+        wrap,
+        flags,
+        format,
+        quiet,
+    } = options;
     let timeout_seconds = parse_compact_duration_for_flag(&timeout, "--timeout")
         .context("test --timeout is invalid")?;
-    let preemption_grace_seconds = match preemption_grace {
-        Some(value) => Some(
-            parse_compact_duration_for_flag(&value, "--preemption-grace")
-                .context("test --preemption-grace is invalid")?,
-        ),
-        None if preemption => Some(10),
-        None => None,
-    };
     let output_format = output::resolve_output_format(format);
-    if dev_cluster {
+    if let SmokeMode::Submit {
+        ref time,
+        dev_cluster: true,
+    } = smoke_mode
+    {
         return smoke_test_via_dev_cluster(
             &context,
-            &time,
-            &timeout,
-            script_out,
-            &wrap,
-            flags,
-            output_format,
-            quiet,
+            DevClusterSmokeOptions {
+                time,
+                timeout: &timeout,
+                script_out,
+                wrap: &wrap,
+                flags,
+                output_format,
+                quiet,
+            },
         );
     }
     let _up_lock = acquire_up_invocation_lock(&context.compose_file.value)?;
@@ -710,52 +785,63 @@ pub(crate) fn smoke_test(
         sacct_bin: context.binaries.sacct.value.clone(),
     };
 
-    let (backend, record, script_path, preemption_signal) = if local {
-        let prepared = prepare_local_launch(
-            &context,
-            script_out,
-            &wrap,
-            flags,
-            output_format,
-            quiet,
-            false,
-            |_| Ok(()),
-        )?;
-        let outcome = start_prepared_local_launch(&prepared)?;
-        (
-            SubmissionBackend::Local,
-            outcome.record,
-            prepared.script_path.clone(),
-            None,
-        )
-    } else {
-        let preemption_enabled = preemption;
-        let prepared = prepare_slurm_submission(
-            &context,
-            script_out,
-            Some(time),
-            &wrap,
-            flags,
-            false,
-            false,
-            output_format,
-            quiet,
-            |plan| {
-                if preemption_enabled {
-                    validate_preemption_contract(plan)?;
-                }
-                Ok(())
-            },
-        )?;
-        let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
-        let outcome = submit_prepared_slurm_submission(&context, &prepared, &progress)?;
-        let record = require_tracked_smoke_submission(outcome.tracked_submission.as_ref())?;
-        (
-            SubmissionBackend::Slurm,
-            record,
-            prepared.script_path.clone(),
-            prepared.runtime_plan.slurm.signal.clone(),
-        )
+    let (preemption, preemption_grace_seconds) = match &smoke_mode {
+        SmokeMode::Preemption { grace_seconds, .. } => (true, Some(*grace_seconds)),
+        SmokeMode::Local | SmokeMode::Submit { .. } => (false, None),
+    };
+
+    let (backend, record, script_path, preemption_signal) = match smoke_mode {
+        SmokeMode::Local => {
+            let prepared = prepare_local_launch(
+                &context,
+                LocalPrepareOptions {
+                    script_out,
+                    wrap: &wrap,
+                    flags,
+                    output_format,
+                    quiet,
+                    dev_reload: false,
+                },
+                |_| Ok(()),
+            )?;
+            let outcome = start_prepared_local_launch(&prepared)?;
+            (
+                SubmissionBackend::Local,
+                outcome.record,
+                prepared.script_path.clone(),
+                None,
+            )
+        }
+        SmokeMode::Submit { time, .. } | SmokeMode::Preemption { time, .. } => {
+            let prepared = prepare_slurm_submission(
+                &context,
+                SlurmPrepareOptions {
+                    script_out,
+                    time_override: Some(time),
+                    wrap: &wrap,
+                    flags,
+                    watch: false,
+                    allow_resume_changes: false,
+                    output_format,
+                    quiet,
+                },
+                |plan| {
+                    if preemption {
+                        validate_preemption_contract(plan)?;
+                    }
+                    Ok(())
+                },
+            )?;
+            let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
+            let outcome = submit_prepared_slurm_submission(&context, &prepared, &progress)?;
+            let record = require_tracked_smoke_submission(outcome.tracked_submission.as_ref())?;
+            (
+                SubmissionBackend::Slurm,
+                record,
+                prepared.script_path.clone(),
+                prepared.runtime_plan.slurm.signal.clone(),
+            )
+        }
     };
 
     let mode = if preemption {
@@ -899,20 +985,18 @@ fn run_smoke_phases(inputs: SmokePhaseInputs<'_>) -> Result<SmokePhaseResult> {
     }];
     let mut preemption_summary = None;
     let (snapshot, timed_out) = if preemption {
-        let (ready_snapshot, ready, ready_timed_out) =
+        let (ready_snapshot, ready_outcome) =
             wait_for_preemption_ready_until(record, scheduler_options, deadline, progress)?;
         phases.push(SmokePhase {
             name: "running",
-            status: if ready_timed_out {
-                "timeout"
-            } else if ready {
-                "ok"
-            } else {
-                "failed"
+            status: match ready_outcome {
+                SmokeWaitOutcome::TimedOut => "timeout",
+                SmokeWaitOutcome::ConditionMet => "ok",
+                SmokeWaitOutcome::Terminal => "failed",
             },
         });
-        if !ready {
-            (ready_snapshot, ready_timed_out)
+        if ready_outcome != SmokeWaitOutcome::ConditionMet {
+            (ready_snapshot, ready_outcome == SmokeWaitOutcome::TimedOut)
         } else {
             let signal = preemption_signal.context("test --preemption requires slurm.signal")?;
             progress.set_phase(format!("sending {}", signal.name.as_str()));
@@ -949,36 +1033,50 @@ fn run_smoke_phases(inputs: SmokePhaseInputs<'_>) -> Result<SmokePhaseResult> {
                     name: "requeue",
                     status: "ok",
                 });
-                let (attempt_snapshot, attempt_seen, attempt_timed_out) =
-                    wait_for_preemption_attempt_until(
-                        record,
-                        scheduler_options,
-                        deadline,
-                        progress,
-                    )?;
+                let (attempt_snapshot, attempt_outcome) = wait_for_preemption_attempt_until(
+                    record,
+                    scheduler_options,
+                    deadline,
+                    progress,
+                )?;
                 phases.push(SmokePhase {
                     name: "attempt_2",
-                    status: if attempt_timed_out {
-                        "timeout"
-                    } else if attempt_seen {
-                        "ok"
-                    } else {
-                        "failed"
+                    status: match attempt_outcome {
+                        SmokeWaitOutcome::TimedOut => "timeout",
+                        SmokeWaitOutcome::ConditionMet => "ok",
+                        SmokeWaitOutcome::Terminal => "failed",
                     },
                 });
                 if let Some(summary) = &mut preemption_summary {
                     summary.observed_attempt = attempt_snapshot.attempt;
                     summary.observed_is_resume = attempt_snapshot.is_resume;
                 }
-                if !attempt_seen {
-                    (attempt_snapshot, attempt_timed_out)
+                if attempt_outcome != SmokeWaitOutcome::ConditionMet {
+                    (
+                        attempt_snapshot,
+                        attempt_outcome == SmokeWaitOutcome::TimedOut,
+                    )
                 } else {
-                    wait_for_smoke_terminal_until(record, scheduler_options, deadline, progress)?
+                    let (terminal_snapshot, terminal_outcome) = wait_for_smoke_terminal_until(
+                        record,
+                        scheduler_options,
+                        deadline,
+                        progress,
+                    )?;
+                    (
+                        terminal_snapshot,
+                        terminal_outcome == SmokeWaitOutcome::TimedOut,
+                    )
                 }
             }
         }
     } else {
-        wait_for_smoke_terminal_until(record, scheduler_options, deadline, progress)?
+        let (terminal_snapshot, terminal_outcome) =
+            wait_for_smoke_terminal_until(record, scheduler_options, deadline, progress)?;
+        (
+            terminal_snapshot,
+            terminal_outcome == SmokeWaitOutcome::TimedOut,
+        )
     };
     Ok(SmokePhaseResult {
         snapshot,
@@ -1437,20 +1535,6 @@ mod tests {
 
     #[test]
     fn smoke_test_direct_usage_guards_cover_invalid_flag_combinations() {
-        let (tmpdir, record) = sample_record("99101");
-        let context = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
-            cwd: tmpdir.path().to_path_buf(),
-            compose_file_override: Some(record.compose_file.clone()),
-            ..Default::default()
-        })
-        .expect("context");
-        let flags = PrepareFlags {
-            keep_failed_prep: false,
-            skip_prepare: true,
-            force_rebuild: false,
-            no_preflight: true,
-            verbose: false,
-        };
         let cases = [
             (
                 false,
@@ -1486,20 +1570,13 @@ mod tests {
             ),
         ];
         for (local, submit, dev_cluster, preemption, grace, needle) in cases {
-            let err = smoke_test(
-                context.clone(),
+            let err = SmokeMode::from_cli_flags(
                 local,
                 submit,
                 dev_cluster,
                 preemption,
                 "00:05:00".to_string(),
-                "30s".to_string(),
                 grace,
-                None,
-                Vec::new(),
-                flags,
-                None,
-                true,
             )
             .expect_err("invalid combination must error");
             assert!(err.to_string().contains(needle), "{err:#}");
@@ -1605,10 +1682,10 @@ mod tests {
         // 3. wait_for_smoke_terminal_until: timeout vs terminal.
         fs::write(&squeue_state, "RUNNING\n").expect("running");
         fs::write(&sacct_state, "").expect("empty sacct");
-        let (_, timed_out) =
+        let (_, outcome) =
             wait_for_smoke_terminal_until(&record, &scheduler_options, Instant::now(), &progress)
                 .expect("wait timeout");
-        assert!(timed_out);
+        assert_eq!(outcome, SmokeWaitOutcome::TimedOut);
 
         fs::write(&squeue_state, "").expect("empty squeue");
         fs::write(
@@ -1616,14 +1693,14 @@ mod tests {
             "COMPLETED|2026-01-01T00:00:00|2026-01-01T00:01:00|None\n",
         )
         .expect("completed sacct");
-        let (snap, timed_out) = wait_for_smoke_terminal_until(
+        let (snap, outcome) = wait_for_smoke_terminal_until(
             &record,
             &scheduler_options,
             Instant::now() + Duration::from_secs(5),
             &progress,
         )
         .expect("wait terminal");
-        assert!(!timed_out);
+        assert_eq!(outcome, SmokeWaitOutcome::Terminal);
         assert!(snap.scheduler.terminal);
 
         // 4. wait_for_preemption_ready_until & wait_for_preemption_attempt_until across ready/terminal/timeout.
@@ -1631,65 +1708,65 @@ mod tests {
         fs::create_dir_all(&job_root).expect("mkdir job_root");
         let state_file = job_root.join("state.json");
 
-        // Terminal before ready -> (false, false).
-        let (_, ready, ready_to) = wait_for_preemption_ready_until(
+        // Terminal before ready -> Terminal.
+        let (_, ready_outcome) = wait_for_preemption_ready_until(
             &record,
             &scheduler_options,
             Instant::now() + Duration::from_secs(5),
             &progress,
         )
         .expect("terminal before ready");
-        assert!(!ready && !ready_to);
+        assert_eq!(ready_outcome, SmokeWaitOutcome::Terminal);
 
-        // Terminal before attempt 2 -> (false, false).
-        let (_, seen, seen_to) = wait_for_preemption_attempt_until(
+        // Terminal before attempt 2 -> Terminal.
+        let (_, attempt_outcome) = wait_for_preemption_attempt_until(
             &record,
             &scheduler_options,
             Instant::now() + Duration::from_secs(5),
             &progress,
         )
         .expect("terminal before attempt 2");
-        assert!(!seen && !seen_to);
+        assert_eq!(attempt_outcome, SmokeWaitOutcome::Terminal);
 
-        // Running, unlaunched, expired deadline -> timeout.
+        // Running, unlaunched, expired deadline -> TimedOut.
         fs::write(&squeue_state, "RUNNING\n").expect("running");
         fs::write(&sacct_state, "").expect("empty sacct");
-        let (_, ready, ready_to) =
+        let (_, ready_outcome) =
             wait_for_preemption_ready_until(&record, &scheduler_options, Instant::now(), &progress)
                 .expect("ready timeout");
-        assert!(!ready && ready_to);
+        assert_eq!(ready_outcome, SmokeWaitOutcome::TimedOut);
 
-        let (_, seen, seen_to) = wait_for_preemption_attempt_until(
+        let (_, attempt_outcome) = wait_for_preemption_attempt_until(
             &record,
             &scheduler_options,
             Instant::now(),
             &progress,
         )
         .expect("attempt timeout");
-        assert!(!seen && seen_to);
+        assert_eq!(attempt_outcome, SmokeWaitOutcome::TimedOut);
 
-        // Running + launched service + attempt 1 resume -> both succeed immediately.
+        // Running + launched service + attempt 1 resume -> both ConditionMet immediately.
         fs::write(
             &state_file,
             r#"{"schema_version":1,"job_id":"99200","job_status":"RUNNING","attempt":1,"is_resume":true,"services":[{"service_name":"app","started_at":1700000000,"healthy":true}]}"#,
         )
         .expect("write ready+resume state");
-        let (_, ready, ready_to) = wait_for_preemption_ready_until(
+        let (_, ready_outcome) = wait_for_preemption_ready_until(
             &record,
             &scheduler_options,
             Instant::now() + Duration::from_secs(5),
             &progress,
         )
         .expect("ready ok");
-        assert!(ready && !ready_to);
-        let (_, seen, seen_to) = wait_for_preemption_attempt_until(
+        assert_eq!(ready_outcome, SmokeWaitOutcome::ConditionMet);
+        let (_, attempt_outcome) = wait_for_preemption_attempt_until(
             &record,
             &scheduler_options,
             Instant::now() + Duration::from_secs(5),
             &progress,
         )
         .expect("attempt ok");
-        assert!(seen && !seen_to);
+        assert_eq!(attempt_outcome, SmokeWaitOutcome::ConditionMet);
 
         // 5. run_smoke_phases: smoke terminal, preemption grace timeout, preemption not-ready, and full requeue->attempt2->terminal.
         let smoke_res = run_smoke_phases(SmokePhaseInputs {
@@ -1853,19 +1930,21 @@ mod tests {
         dev_ctx.selected_profile = Some("gpu".to_string());
         smoke_test_via_dev_cluster(
             &dev_ctx,
-            "00:05:00",
-            "30s",
-            Some(PathBuf::from("out.sbatch")),
-            &["app=echo hi".to_string()],
-            PrepareFlags {
-                keep_failed_prep: true,
-                skip_prepare: true,
-                force_rebuild: true,
-                no_preflight: true,
-                verbose: false,
+            DevClusterSmokeOptions {
+                time: "00:05:00",
+                timeout: "30s",
+                script_out: Some(PathBuf::from("out.sbatch")),
+                wrap: &["app=echo hi".to_string()],
+                flags: PrepareFlags {
+                    keep_failed_prep: true,
+                    skip_prepare: true,
+                    force_rebuild: true,
+                    no_preflight: true,
+                    verbose: false,
+                },
+                output_format: OutputFormat::Json,
+                quiet: true,
             },
-            OutputFormat::Json,
-            true,
         )
         .expect("dev cluster invocation");
         let logged = fs::read_to_string(&dev_log).expect("read dev log");
@@ -1895,60 +1974,36 @@ mod tests {
             verbose: false,
         };
         assert!(
-            smoke_test(
-                context.clone(),
-                false,
-                true,
-                false,
-                false,
-                "not-a-time".to_string(),
-                "30s".to_string(),
-                None,
-                None,
-                Vec::new(),
-                invalid_flags,
-                None,
-                true,
-            )
-            .expect_err("invalid --time")
-            .to_string()
-            .contains("test --time is invalid")
+            SmokeMode::from_cli_flags(false, true, false, false, "not-a-time".to_string(), None)
+                .expect_err("invalid --time")
+                .to_string()
+                .contains("test --time is invalid")
         );
         assert!(
             smoke_test(
                 context.clone(),
-                true,
-                false,
-                false,
-                false,
-                "00:05:00".to_string(),
-                "not-a-duration".to_string(),
-                None,
-                None,
-                Vec::new(),
-                invalid_flags,
-                None,
-                true,
+                SmokeTestOptions {
+                    mode: SmokeMode::Local,
+                    timeout: "not-a-duration".to_string(),
+                    script_out: None,
+                    wrap: Vec::new(),
+                    flags: invalid_flags,
+                    format: None,
+                    quiet: true,
+                },
             )
             .expect_err("invalid --timeout")
             .to_string()
             .contains("test --timeout is invalid")
         );
         assert!(
-            smoke_test(
-                context,
+            SmokeMode::from_cli_flags(
                 false,
                 false,
                 false,
                 true,
                 "00:05:00".to_string(),
-                "30s".to_string(),
                 Some("bad-grace".to_string()),
-                None,
-                Vec::new(),
-                invalid_flags,
-                None,
-                true,
             )
             .expect_err("invalid --preemption-grace")
             .to_string()

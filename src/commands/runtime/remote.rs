@@ -15,7 +15,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use hpc_compose::cli::{HoldOnExit, OutputFormat, RemoteInstallMode, WatchMode};
 use hpc_compose::context::ResolvedContext;
 
-use super::common::{DiffOutputFormat, JobsExportCliOptions, MetricsOverrides};
+use super::common::{DiffOutputFormat, JobsExportRunOptions, MetricsOverrides};
 use crate::cli::Invocation;
 use crate::job::diagnosis::remote_comparison_yaml;
 use crate::path_util::repo_root_or_cwd;
@@ -1009,16 +1009,10 @@ pub(super) fn enrich_spec_diff_remote_error(err: anyhow::Error, host: &str) -> a
 pub(crate) fn remote_jobs_export(
     context: &ResolvedContext,
     remote_flag: &str,
-    options: JobsExportCliOptions,
+    options: JobsExportRunOptions,
     quiet: bool,
 ) -> Result<()> {
-    let Some(raw_out) = options.out.as_ref() else {
-        return Err(crate::exit::UsageError::new(
-            "jobs export --remote requires --out <DIR> (or use --verify <DIR> locally to verify an existing bundle)",
-        )
-        .into());
-    };
-    let local_out = crate::path_util::absolute_path(raw_out, &context.cwd);
+    let local_out = crate::path_util::absolute_path(&options.out_dir, &context.cwd);
     if fs::symlink_metadata(&local_out).is_ok() {
         bail!(
             "bundle destination {} already exists; choose a fresh --out directory",

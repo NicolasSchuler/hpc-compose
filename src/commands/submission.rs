@@ -184,6 +184,14 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
             args.query_bins.apply_overrides(&mut binary_overrides);
             binary_overrides.scontrol = args.scontrol_bin;
             binary_overrides.scancel = args.scancel_bin;
+            let mode = runtime::SmokeMode::from_cli_flags(
+                args.local,
+                args.submit,
+                args.dev_cluster,
+                args.preemption,
+                args.time,
+                args.preemption_grace,
+            )?;
             let context = resolve_command_context(
                 options,
                 file,
@@ -192,24 +200,21 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
             )?;
             runtime::smoke_test(
                 context,
-                args.local,
-                args.submit,
-                args.dev_cluster,
-                args.preemption,
-                args.time,
-                args.timeout,
-                args.preemption_grace,
-                args.script_out,
-                args.wrap,
-                runtime::PrepareFlags {
-                    keep_failed_prep: args.launch.keep_failed_prep,
-                    skip_prepare: args.launch.skip_prepare,
-                    force_rebuild: args.launch.force_rebuild,
-                    no_preflight: args.launch.no_preflight,
-                    verbose: false,
+                runtime::SmokeTestOptions {
+                    mode,
+                    timeout: args.timeout,
+                    script_out: args.script_out,
+                    wrap: args.wrap,
+                    flags: runtime::PrepareFlags {
+                        keep_failed_prep: args.launch.keep_failed_prep,
+                        skip_prepare: args.launch.skip_prepare,
+                        force_rebuild: args.launch.force_rebuild,
+                        no_preflight: args.launch.no_preflight,
+                        verbose: false,
+                    },
+                    format: args.format,
+                    quiet: options.quiet,
                 },
-                args.format,
-                options.quiet,
             )
         }
         SubmissionCommand::Dev(args) => {
@@ -223,19 +228,21 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
             )?;
             runtime::dev(
                 context,
-                args.watch_paths,
-                args.debounce_ms,
-                args.keep_running,
-                args.script_out,
-                runtime::PrepareFlags {
-                    keep_failed_prep: args.launch.keep_failed_prep,
-                    skip_prepare: args.launch.skip_prepare,
-                    force_rebuild: args.launch.force_rebuild,
-                    no_preflight: args.launch.no_preflight,
-                    verbose: false,
+                runtime::DevOptions {
+                    watch_paths: args.watch_paths,
+                    debounce_ms: args.debounce_ms,
+                    keep_running: args.keep_running,
+                    script_out: args.script_out,
+                    flags: runtime::PrepareFlags {
+                        keep_failed_prep: args.launch.keep_failed_prep,
+                        skip_prepare: args.launch.skip_prepare,
+                        force_rebuild: args.launch.force_rebuild,
+                        no_preflight: args.launch.no_preflight,
+                        verbose: false,
+                    },
+                    quiet: options.quiet,
+                    tui: args.tui,
                 },
-                options.quiet,
-                args.tui,
             )
         }
         SubmissionCommand::Alloc(args) => {
@@ -288,31 +295,33 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                 )?;
                 runtime::run_ephemeral(
                     context,
-                    image,
-                    args.args,
-                    args.wrap,
-                    runtime::ResourceCliOptions {
-                        resources: args.resources.resources,
-                        time: args.resources.time,
-                        mem: args.resources.mem,
-                        cpus_per_task: args.resources.cpus_per_task,
-                        gpus: args.resources.gpus,
-                        partition: args.resources.partition,
-                        env: args.resources.env,
+                    runtime::RunEphemeralOptions {
+                        image,
+                        command: args.args,
+                        wrap: args.wrap,
+                        resource_options: runtime::ResourceCliOptions {
+                            resources: args.resources.resources,
+                            time: args.resources.time,
+                            mem: args.resources.mem,
+                            cpus_per_task: args.resources.cpus_per_task,
+                            gpus: args.resources.gpus,
+                            partition: args.resources.partition,
+                            env: args.resources.env,
+                        },
+                        dataset: args.dataset,
+                        output: args.output,
+                        script_out: args.script_out,
+                        flags: runtime::PrepareFlags {
+                            keep_failed_prep: args.launch.keep_failed_prep,
+                            skip_prepare: args.launch.skip_prepare,
+                            force_rebuild: args.launch.force_rebuild,
+                            no_preflight: args.launch.no_preflight,
+                            verbose: false,
+                        },
+                        local: args.local,
+                        watch,
+                        quiet: options.quiet,
                     },
-                    args.dataset,
-                    args.output,
-                    args.script_out,
-                    runtime::PrepareFlags {
-                        keep_failed_prep: args.launch.keep_failed_prep,
-                        skip_prepare: args.launch.skip_prepare,
-                        force_rebuild: args.launch.force_rebuild,
-                        no_preflight: args.launch.no_preflight,
-                        verbose: false,
-                    },
-                    args.local,
-                    watch,
-                    options.quiet,
                 )
             } else {
                 if args.resources.is_any_set()
@@ -329,19 +338,21 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
                     resolve_command_context(options, file, binary_overrides, huggingface_cli_bin)?;
                 runtime::run_service(
                     context,
-                    service,
-                    cmd,
-                    args.wrap,
-                    args.script_out,
-                    runtime::PrepareFlags {
-                        keep_failed_prep: args.launch.keep_failed_prep,
-                        skip_prepare: args.launch.skip_prepare,
-                        force_rebuild: args.launch.force_rebuild,
-                        no_preflight: args.launch.no_preflight,
-                        verbose: false,
+                    runtime::RunServiceOptions {
+                        service_name: service,
+                        command: cmd,
+                        wrap: args.wrap,
+                        script_out: args.script_out,
+                        flags: runtime::PrepareFlags {
+                            keep_failed_prep: args.launch.keep_failed_prep,
+                            skip_prepare: args.launch.skip_prepare,
+                            force_rebuild: args.launch.force_rebuild,
+                            no_preflight: args.launch.no_preflight,
+                            verbose: false,
+                        },
+                        watch,
+                        quiet: options.quiet,
                     },
-                    watch,
-                    options.quiet,
                 )
             }
         }
@@ -381,40 +392,42 @@ pub(super) fn run(command: SubmissionCommand, options: &GlobalCommandOptions) ->
             )?;
             runtime::notebook(
                 context,
-                runtime::notebook::NotebookArgs {
-                    kind: notebook_kind,
-                    image: args.image,
-                    port,
-                    token: args.token,
-                    working_dir: args.working_dir,
-                    volumes: args.volumes,
-                    tunnel_name: args.tunnel_name,
-                    extra_args,
+                runtime::NotebookLaunchOptions {
+                    nb_args: runtime::notebook::NotebookArgs {
+                        kind: notebook_kind,
+                        image: args.image,
+                        port,
+                        token: args.token,
+                        working_dir: args.working_dir,
+                        volumes: args.volumes,
+                        tunnel_name: args.tunnel_name,
+                        extra_args,
+                    },
+                    backend: args.backend.into_runtime_backend(),
+                    resource_options: runtime::ResourceCliOptions {
+                        resources: args.resources.resources,
+                        time: args.resources.time,
+                        mem: args.resources.mem,
+                        cpus_per_task: args.resources.cpus_per_task,
+                        gpus: args.resources.gpus,
+                        partition: args.resources.partition,
+                        env: args.resources.env,
+                    },
+                    script_out: args.script_out,
+                    ready_timeout: std::time::Duration::from_secs(ready_timeout_seconds),
+                    follow: args.follow,
+                    dry_run: args.dry_run,
+                    flags: runtime::PrepareFlags {
+                        keep_failed_prep: args.launch.keep_failed_prep,
+                        skip_prepare: args.launch.skip_prepare,
+                        force_rebuild: args.launch.force_rebuild,
+                        no_preflight: args.launch.no_preflight,
+                        verbose: false,
+                    },
+                    local: args.local,
+                    quiet: options.quiet,
+                    format: args.format,
                 },
-                args.backend.into_runtime_backend(),
-                runtime::ResourceCliOptions {
-                    resources: args.resources.resources,
-                    time: args.resources.time,
-                    mem: args.resources.mem,
-                    cpus_per_task: args.resources.cpus_per_task,
-                    gpus: args.resources.gpus,
-                    partition: args.resources.partition,
-                    env: args.resources.env,
-                },
-                args.script_out,
-                std::time::Duration::from_secs(ready_timeout_seconds),
-                args.follow,
-                args.dry_run,
-                runtime::PrepareFlags {
-                    keep_failed_prep: args.launch.keep_failed_prep,
-                    skip_prepare: args.launch.skip_prepare,
-                    force_rebuild: args.launch.force_rebuild,
-                    no_preflight: args.launch.no_preflight,
-                    verbose: false,
-                },
-                args.local,
-                options.quiet,
-                args.format,
             )
         }
     }

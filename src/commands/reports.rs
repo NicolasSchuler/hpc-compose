@@ -24,40 +24,42 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
             } else {
                 runtime::stats(
                     context,
-                    args.target.job_id,
-                    args.target.archive_root,
-                    args.format,
-                    args.accounting,
-                    args.summary,
-                    args.by_phase,
-                    args.window,
-                    runtime::StatsRenderOptions {
-                        html_out: args.html,
-                        svg_out: args.svg,
-                        open: args.open,
-                        receipt: args.receipt,
-                        receipt_svg_out: args.receipt_svg,
-                        receipt_options: crate::report::ReceiptOptions {
-                            co2_g_per_kwh: args.co2_g_per_kwh,
-                            layout: match args.receipt_layout {
-                                StatsReceiptLayout::Full => crate::report::ReceiptLayout::Full,
-                                StatsReceiptLayout::Summary => {
-                                    crate::report::ReceiptLayout::Summary
-                                }
+                    runtime::StatsCommandOptions {
+                        job_id: args.target.job_id,
+                        archive_root: args.target.archive_root,
+                        format: args.format,
+                        accounting: args.accounting,
+                        summary: args.summary,
+                        by_phase: args.by_phase,
+                        window: args.window,
+                        render: runtime::StatsRenderOptions {
+                            html_out: args.html,
+                            svg_out: args.svg,
+                            open: args.open,
+                            receipt: args.receipt,
+                            receipt_svg_out: args.receipt_svg,
+                            receipt_options: crate::report::ReceiptOptions {
+                                co2_g_per_kwh: args.co2_g_per_kwh,
+                                layout: match args.receipt_layout {
+                                    StatsReceiptLayout::Full => crate::report::ReceiptLayout::Full,
+                                    StatsReceiptLayout::Summary => {
+                                        crate::report::ReceiptLayout::Summary
+                                    }
+                                },
+                                backdrop: match args.receipt_backdrop {
+                                    StatsReceiptBackdrop::Tinted => {
+                                        crate::report::ReceiptBackdrop::Tinted
+                                    }
+                                    StatsReceiptBackdrop::Transparent => {
+                                        crate::report::ReceiptBackdrop::Transparent
+                                    }
+                                },
                             },
-                            backdrop: match args.receipt_backdrop {
-                                StatsReceiptBackdrop::Tinted => {
-                                    crate::report::ReceiptBackdrop::Tinted
-                                }
-                                StatsReceiptBackdrop::Transparent => {
-                                    crate::report::ReceiptBackdrop::Transparent
-                                }
-                            },
+                            badge_out: args.badge,
+                            include_annotations: args.include_annotations,
+                            offline: options.offline,
+                            details: detail_enabled(options),
                         },
-                        badge_out: args.badge,
-                        include_annotations: args.include_annotations,
-                        offline: options.offline,
-                        details: detail_enabled(options),
                     },
                 )
             }
@@ -98,14 +100,16 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
             if !jobs.is_empty() {
                 return runtime::diff_matrix(
                     context,
-                    jobs,
-                    args.archive_root,
-                    args.by_phase,
-                    args.factor,
-                    args.html,
-                    args.svg,
-                    args.open,
-                    format,
+                    runtime::DiffMatrixOptions {
+                        jobs,
+                        archive_root: args.archive_root,
+                        by_phase: args.by_phase,
+                        factor: args.factor,
+                        html_out: args.html,
+                        svg_out: args.svg,
+                        open: args.open,
+                        format,
+                    },
                 );
             }
             let format = pairwise_diff_format(format, args.against_spec)?;
@@ -120,14 +124,16 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
             } else {
                 runtime::diff(
                     context,
-                    args.job_id_1,
-                    args.job_id_2,
-                    args.archive_root,
-                    args.factor,
-                    args.html,
-                    args.svg,
-                    args.open,
-                    format,
+                    runtime::DiffOptions {
+                        job_id_1: args.job_id_1,
+                        job_id_2: args.job_id_2,
+                        archive_root: args.archive_root,
+                        factor: args.factor,
+                        html_out: args.html,
+                        svg_out: args.svg,
+                        open: args.open,
+                        format,
+                    },
                 )
             }
         }
@@ -220,45 +226,47 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                         archive_root: args.archive_root,
                         format: args.format,
                     };
-                    if export_options.verify.is_some() {
-                        if args.remote.remote.is_some() {
-                            return usage_error(
-                                "jobs export --verify cannot be combined with --remote",
-                            );
+                    match export_options.into_action(args.remote.remote.is_some())? {
+                        action @ runtime::JobsExportAction::Verify(_) => {
+                            // Best-effort settings lookup so `[defaults.trust]` /
+                            // `HPC_COMPOSE_ALLOWED_SIGNERS` applies when CLI flags are omitted.
+                            let maybe_ctx = resolve_command_context(
+                                options,
+                                file,
+                                BinaryOverrides::default(),
+                                None,
+                            )
+                            .ok();
+                            runtime::jobs_export(maybe_ctx, action)
                         }
-                        // Best-effort settings lookup so `[defaults.trust]` /
-                        // `HPC_COMPOSE_ALLOWED_SIGNERS` applies when CLI flags are omitted.
-                        let maybe_ctx = resolve_command_context(
-                            options,
-                            file,
-                            BinaryOverrides::default(),
-                            None,
-                        )
-                        .ok();
-                        return runtime::jobs_export(maybe_ctx, export_options);
-                    }
-                    if export_options.archive_root.is_some() && args.remote.remote.is_some() {
-                        return usage_error(
-                            "jobs export --archive-root cannot be combined with --remote",
-                        );
-                    }
-                    let context = if export_options.archive_root.is_some() {
-                        resolve_command_context(options, file, BinaryOverrides::default(), None)
-                            .ok()
-                    } else {
-                        Some(resolve_command_context(
-                            options,
-                            file,
-                            BinaryOverrides::default(),
-                            None,
-                        )?)
-                    };
-                    if let Some(ctx) = context.as_ref()
-                        && let Some(remote_flag) = args.remote.remote.as_deref()
-                    {
-                        runtime::remote_jobs_export(ctx, remote_flag, export_options, options.quiet)
-                    } else {
-                        runtime::jobs_export(context, export_options)
+                        runtime::JobsExportAction::Export(run) => {
+                            let context = if run.archive_root.is_some() {
+                                resolve_command_context(
+                                    options,
+                                    file,
+                                    BinaryOverrides::default(),
+                                    None,
+                                )
+                                .ok()
+                            } else {
+                                Some(resolve_command_context(
+                                    options,
+                                    file,
+                                    BinaryOverrides::default(),
+                                    None,
+                                )?)
+                            };
+                            if let Some(ctx) = context.as_ref()
+                                && let Some(remote_flag) = args.remote.remote.as_deref()
+                            {
+                                runtime::remote_jobs_export(ctx, remote_flag, run, options.quiet)
+                            } else {
+                                runtime::jobs_export(
+                                    context,
+                                    runtime::JobsExportAction::Export(run),
+                                )
+                            }
+                        }
                     }
                 }
                 JobsCommands::Trends(args) => {
