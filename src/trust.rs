@@ -9,7 +9,7 @@
 //!   strictly additive under `OUTPUT_SCHEMA_VERSION = 1`.
 //! - Pure-Rust `SSHSIG` verification (`ssh-key`) and strict OpenSSH
 //!   `allowed_signers` parsing (failing closed on unsupported directives).
-//! - OCI reference canonicalization across Enroot `#`, Apptainer, and Cosign.
+//! - OCI reference canonicalization across Enroot `#` and Cosign.
 
 use anyhow::{Context, Result, bail};
 use schemars::JsonSchema;
@@ -18,15 +18,15 @@ use sha2::{Digest, Sha256, Sha512};
 use ssh_key::{HashAlg, PublicKey, SshSig};
 
 /// Maximum permitted byte size of a single detached signature file (`64 KiB`).
-pub const MAX_SIGNATURE_FILE_BYTES: u64 = 64 * 1024;
+pub(crate) const MAX_SIGNATURE_FILE_BYTES: u64 = 64 * 1024;
 
 /// Maximum permitted number of signature files in one `SIGNATURES/` directory.
-pub const MAX_SIGNATURES_PER_TARGET: usize = 64;
+pub(crate) const MAX_SIGNATURES_PER_TARGET: usize = 64;
 
 /// Canonical OpenSSH `SSHSIG` namespaces enforcing role separation.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum SignatureNamespace {
+pub(crate) enum SignatureNamespace {
     /// Container image sidecars (`<image>.sqsh.sshsig` / `<image>.sif.sshsig`).
     ContainerV1,
     /// Sealed run-evidence bundle (`<bundle>/SHA256SUMS`).
@@ -42,7 +42,7 @@ pub enum SignatureNamespace {
 impl SignatureNamespace {
     /// Returns the exact OpenSSH `SSHSIG` namespace string.
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::ContainerV1 => "hpc-compose:container:v1",
             Self::BundleV1 => "hpc-compose:bundle:v1",
@@ -203,31 +203,31 @@ pub struct BundleTrustReport {
 
 /// Parsed entry from an OpenSSH `allowed_signers` file or plain `.pub` key.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AllowedSigner {
+pub(crate) struct AllowedSigner {
     /// Signer principal identifier (e.g. `alice@inst.edu` or `cli-verify-key`).
-    pub principal: String,
+    pub(crate) principal: String,
     /// Permitted `SSHSIG` namespaces (`empty` means unrestricted).
-    pub namespaces: Vec<String>,
+    pub(crate) namespaces: Vec<String>,
     /// Optional inclusive start of key validity window (UTC Unix seconds).
-    pub valid_after: Option<u64>,
+    pub(crate) valid_after: Option<u64>,
     /// Optional inclusive end of key validity window (UTC Unix seconds).
-    pub valid_before: Option<u64>,
+    pub(crate) valid_before: Option<u64>,
     /// Parsed SSH public key.
-    pub public_key: PublicKey,
+    pub(crate) public_key: PublicKey,
     /// Canonical `SHA256:...` fingerprint of `public_key`.
-    pub key_fingerprint: String,
+    pub(crate) key_fingerprint: String,
 }
 
 impl AllowedSigner {
     /// Returns `true` when this signer permits `namespace`.
     #[must_use]
-    pub fn permits_namespace(&self, namespace: &str) -> bool {
+    pub(crate) fn permits_namespace(&self, namespace: &str) -> bool {
         self.namespaces.is_empty() || self.namespaces.iter().any(|ns| ns == namespace)
     }
 
     /// Returns `true` when `verify_time_unix` falls inside `[valid_after, valid_before]`.
     #[must_use]
-    pub fn is_valid_at(&self, verify_time_unix: Option<u64>) -> bool {
+    pub(crate) fn is_valid_at(&self, verify_time_unix: Option<u64>) -> bool {
         let Some(ts) = verify_time_unix else {
             return true;
         };
@@ -247,7 +247,7 @@ impl AllowedSigner {
 
 /// Computes the canonical OpenSSH `SHA256:...` fingerprint of a public key.
 #[must_use]
-pub fn public_key_fingerprint(key: &PublicKey) -> String {
+pub(crate) fn public_key_fingerprint(key: &PublicKey) -> String {
     key.fingerprint(HashAlg::Sha256).to_string()
 }
 
@@ -255,7 +255,7 @@ pub fn public_key_fingerprint(key: &PublicKey) -> String {
 /// key's wire bytes (used for detached signature filenames such as
 /// `01-author-<fp16>.sshsig`).
 #[must_use]
-pub fn short_key_id(key: &PublicKey) -> String {
+pub(crate) fn short_key_id(key: &PublicKey) -> String {
     let mut hasher = Sha256::new();
     hasher.update(public_key_fingerprint(key).as_bytes());
     let digest = hex::encode(hasher.finalize());
@@ -265,7 +265,7 @@ pub fn short_key_id(key: &PublicKey) -> String {
 /// Computes lowercase hex SHA-256 of raw bytes (used for `trust_root_sha256` and
 /// `bundle_root_sha256`).
 #[must_use]
-pub fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
@@ -275,7 +275,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// # Errors
 ///
 /// Returns an error if `pubkey_str` is not a valid OpenSSH public key.
-pub fn allowed_signer_from_pubkey(
+pub(crate) fn allowed_signer_from_pubkey(
     default_principal: &str,
     pubkey_str: &str,
     namespaces: &[SignatureNamespace],
@@ -314,7 +314,7 @@ pub fn allowed_signer_from_pubkey(
 ///
 /// Returns an error on malformed lines, unsupported options, invalid
 /// timestamps, or invalid public keys.
-pub fn parse_allowed_signers(content: &str) -> Result<Vec<AllowedSigner>> {
+pub(crate) fn parse_allowed_signers(content: &str) -> Result<Vec<AllowedSigner>> {
     let mut signers = Vec::new();
     for (idx, raw_line) in content.lines().enumerate() {
         let line_no = idx + 1;
@@ -469,7 +469,7 @@ fn parse_allowed_signers_options(
 }
 
 /// Parses an OpenSSH `YYYYMMDD[HHMMSS][Z]` UTC timestamp into Unix seconds.
-pub fn parse_openssh_timestamp(raw: &str) -> Result<u64> {
+fn parse_openssh_timestamp(raw: &str) -> Result<u64> {
     let s = raw.trim().strip_suffix('Z').unwrap_or(raw.trim());
     if !(s.len() == 8 || s.len() == 14) || !s.bytes().all(|b| b.is_ascii_digit()) {
         bail!("expected YYYYMMDD or YYYYMMDDHHMMSS[Z], got '{raw}'");
@@ -510,7 +510,7 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 /// # Errors
 ///
 /// Returns an error if `pem` is not a well-formed `SSHSIG` PEM document.
-pub fn inspect_sshsig_envelope(pem: &str) -> Result<(String, String)> {
+pub(crate) fn inspect_sshsig_envelope(pem: &str) -> Result<(String, String)> {
     let sig = SshSig::from_pem(pem)
         .map_err(|err| anyhow::anyhow!("malformed SSHSIG signature: {err}"))?;
     let pubkey = PublicKey::new(sig.public_key().clone(), "");
@@ -524,7 +524,7 @@ pub fn inspect_sshsig_envelope(pem: &str) -> Result<(String, String)> {
 /// Returns an error if the PEM is malformed. Cryptographic/policy mismatches
 /// return `Ok(VerifiedSignatureRecord { valid: false, detail: Some(...), .. })`
 /// so callers can surface structured failure diagnostics.
-pub fn verify_sshsig_bytes(
+pub(crate) fn verify_sshsig_bytes(
     filename: &str,
     sig_pem: &str,
     expected_namespace: SignatureNamespace,
@@ -550,7 +550,7 @@ pub fn verify_sshsig_bytes(
 /// # Errors
 ///
 /// Returns an error if `sig_pem` cannot be decoded as an `SSHSIG` PEM document.
-pub fn verify_sshsig_prehash(
+pub(crate) fn verify_sshsig_prehash(
     filename: &str,
     sig_pem: &str,
     expected_namespace: SignatureNamespace,
@@ -667,7 +667,7 @@ pub fn verify_sshsig_prehash(
 /// dotfiles, uppercase characters, path traversal (`..`), and unrecognized
 /// extensions.
 #[must_use]
-pub fn validate_signature_filename(name: &str) -> bool {
+pub(crate) fn validate_signature_filename(name: &str) -> bool {
     if name.contains("..") || name.contains('/') || name.contains('\\') {
         return false;
     }
@@ -694,7 +694,7 @@ pub fn validate_signature_filename(name: &str) -> bool {
 /// digest pin (supporting Enroot `#` separator syntax such as
 /// `docker://nvcr.io#nvidia/pytorch@sha256:...`).
 #[must_use]
-pub fn has_sha256_digest_pin(remote: &str) -> bool {
+pub(crate) fn has_sha256_digest_pin(remote: &str) -> bool {
     let Some((_, digest)) = remote.rsplit_once("@sha256:") else {
         return false;
     };
@@ -709,7 +709,7 @@ pub fn has_sha256_digest_pin(remote: &str) -> bool {
 ///
 /// Returns an error if the scheme is not `docker://` (e.g. `dockerd://` or
 /// `podman://` local daemon references cannot be verified via `cosign verify`).
-pub fn canonicalize_oci_ref_for_cosign(remote: &str) -> Result<String> {
+pub(crate) fn canonicalize_oci_ref_for_cosign(remote: &str) -> Result<String> {
     let rest = if let Some(stripped) = remote.strip_prefix("docker://") {
         stripped
     } else if remote.contains("://") {
@@ -718,17 +718,6 @@ pub fn canonicalize_oci_ref_for_cosign(remote: &str) -> Result<String> {
         remote
     };
     Ok(rest.replace('#', "/"))
-}
-
-/// Canonicalizes an Enroot `#` OCI reference (`docker://reg#repo:tag`) to
-/// `docker://reg/repo:tag` for Apptainer/Singularity.
-#[must_use]
-pub fn canonicalize_oci_ref_for_apptainer(remote: &str) -> String {
-    if let Some(rest) = remote.strip_prefix("docker://") {
-        format!("docker://{}", rest.replace('#', "/"))
-    } else {
-        remote.to_string()
-    }
 }
 
 #[cfg(test)]
@@ -848,10 +837,6 @@ mod tests {
             "nvcr.io/nvidia/pytorch@sha256:abc"
         );
         assert!(canonicalize_oci_ref_for_cosign("dockerd://local:latest").is_err());
-        assert_eq!(
-            canonicalize_oci_ref_for_apptainer("docker://nvcr.io#nvidia/pytorch:24.08"),
-            "docker://nvcr.io/nvidia/pytorch:24.08"
-        );
     }
 
     #[test]
@@ -1169,10 +1154,6 @@ mod tests {
         assert_eq!(
             canonicalize_oci_ref_for_cosign("ghcr.io/org/app@sha256:abc").unwrap(),
             "ghcr.io/org/app@sha256:abc"
-        );
-        assert_eq!(
-            canonicalize_oci_ref_for_apptainer("/local/image.sif"),
-            "/local/image.sif"
         );
     }
 }

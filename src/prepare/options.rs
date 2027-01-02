@@ -9,38 +9,38 @@ use crate::runtime_plan::RuntimePlan;
 
 /// Options that control image import and prepare behavior.
 #[derive(Debug, Clone)]
-pub struct PrepareOptions {
+pub(crate) struct PrepareOptions {
     /// Path or binary name for `enroot`.
-    pub enroot_bin: String,
+    pub(crate) enroot_bin: String,
     /// Path or binary name for `apptainer`.
-    pub apptainer_bin: String,
+    pub(crate) apptainer_bin: String,
     /// Path or binary name for `singularity`.
-    pub singularity_bin: String,
+    pub(crate) singularity_bin: String,
     /// Path or binary name for `cosign` (used when `runtime.verify` runs OCI
     /// verification).
-    pub cosign_bin: String,
+    pub(crate) cosign_bin: String,
     /// Optional default container verification public key / `allowed_signers`
     /// path from settings (`[defaults.trust].container_verify_key`).
-    pub container_verify_key: Option<String>,
+    pub(crate) container_verify_key: Option<String>,
     /// Default container verification policy from settings
     /// (`[defaults.trust].containers`) used when the compose spec omits
     /// `runtime.verify`.
-    pub default_verify_policy: crate::trust::ContainerTrustPolicy,
+    pub(crate) default_verify_policy: crate::trust::ContainerTrustPolicy,
     /// Keep failed temporary prepare containers/artifacts for debugging instead of cleaning up.
-    pub keep_failed_prep: bool,
+    pub(crate) keep_failed_prep: bool,
     /// Rebuild base and prepared artifacts even when matching cache entries already exist.
-    pub force_rebuild: bool,
+    pub(crate) force_rebuild: bool,
     /// Override for enroot's temporary extraction scratch directory
     /// (`ENROOT_TEMP_PATH`) sourced from settings (`cache.enroot_temp_dir`).
     /// Lower precedence than the compose `slurm.enroot_temp_dir` and the
     /// `HPC_COMPOSE_ENROOT_TEMP_DIR` env override. `None` keeps the default.
-    pub enroot_temp_dir: Option<String>,
+    pub(crate) enroot_temp_dir: Option<String>,
     /// Explicit override for streaming subprocess output verbatim instead of
     /// reading [`PREPARE_VERBOSE_ENV`]. `None` reads the environment.
-    pub verbose: Option<bool>,
+    pub(crate) verbose: Option<bool>,
     /// Explicit override for enabling Enroot's NVIDIA GPU hook during prepare
     /// instead of reading `HPC_COMPOSE_PREPARE_GPU`. `None` reads the environment.
-    pub gpu_hook: Option<bool>,
+    pub(crate) gpu_hook: Option<bool>,
 }
 
 impl Default for PrepareOptions {
@@ -75,7 +75,7 @@ impl PrepareOptions {
 /// extraction scratch directory. Highest precedence (above the compose spec and
 /// settings). Useful when running prepare directly on a login node whose shared
 /// filesystem is prone to `Stale file handle` errors during squashfs creation.
-pub const ENROOT_TEMP_DIR_ENV: &str = "HPC_COMPOSE_ENROOT_TEMP_DIR";
+pub(crate) const ENROOT_TEMP_DIR_ENV: &str = "HPC_COMPOSE_ENROOT_TEMP_DIR";
 
 /// Environment variable that opts prepare-time image building back into the
 /// enroot NVIDIA GPU hook. By default the hook is disabled during prepare
@@ -99,7 +99,7 @@ pub(super) const NVIDIA_HOOK_DISABLED: &str = "void";
 /// stale-file-handle auto-retry and its remediation hint are skipped — the raw
 /// error is shown directly instead. Use the default (non-verbose) mode to keep
 /// the automatic ESTALE retry.
-pub const PREPARE_VERBOSE_ENV: &str = "HPC_COMPOSE_PREPARE_VERBOSE";
+pub(crate) const PREPARE_VERBOSE_ENV: &str = "HPC_COMPOSE_PREPARE_VERBOSE";
 
 /// Whether the enroot NVIDIA hook should run during prepare. Default `false`
 /// (hook disabled) unless [`PREPARE_GPU_ENV`] opts in.
@@ -122,7 +122,7 @@ fn parse_truthy_flag(value: Option<&str>) -> bool {
 
 /// Whether to pass subprocess output through verbatim (see [`PREPARE_VERBOSE_ENV`]).
 #[must_use]
-pub fn prepare_verbose_enabled() -> bool {
+pub(crate) fn prepare_verbose_enabled() -> bool {
     parse_truthy_flag(std::env::var(PREPARE_VERBOSE_ENV).ok().as_deref())
 }
 
@@ -132,7 +132,7 @@ pub fn prepare_verbose_enabled() -> bool {
 /// non-interactive callers need no implementation. Reporters are invoked on the
 /// calling thread, so implementors need not be `Send`/`Sync`.
 #[allow(unused_variables)]
-pub trait PrepareReporter {
+pub(crate) trait PrepareReporter {
     /// A new prepare phase started for `service` (e.g. `importing docker://...`).
     fn step_started(&self, service: &str, phase: &str) {}
     /// A live output line from the underlying tool (enroot/apptainer) for
@@ -158,16 +158,18 @@ pub trait PrepareReporter {
 }
 
 /// A [`PrepareReporter`] that ignores every event. Use for non-interactive
-/// callers (smoke tests, `--format json`, CI).
+/// test callers that do not render live progress.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct NoopPrepareReporter;
 
+#[cfg(test)]
 impl PrepareReporter for NoopPrepareReporter {}
 
 /// How a runtime artifact was obtained during preparation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum ArtifactAction {
+pub(crate) enum ArtifactAction {
     /// The artifact already existed and was used as-is.
     Present,
     /// The artifact existed in cache and was refreshed for tracking purposes.
@@ -179,44 +181,44 @@ pub enum ArtifactAction {
 /// Status for one concrete artifact path produced or reused during prepare.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-pub struct ArtifactStatus {
-    pub path: PathBuf,
-    pub action: ArtifactAction,
-    pub note: Option<String>,
+pub(crate) struct ArtifactStatus {
+    pub(crate) path: PathBuf,
+    pub(crate) action: ArtifactAction,
+    pub(crate) note: Option<String>,
     /// Lowercase hex SHA-256 of the materialized artifact file on disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub artifact_sha256: Option<String>,
+    pub(crate) artifact_sha256: Option<String>,
     /// Upstream OCI registry manifest digest (`sha256:...`) when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub registry_digest: Option<String>,
+    pub(crate) registry_digest: Option<String>,
     /// Lowercase hex SHA-256 of the base image artifact from which a
     /// `prepare`-built runtime image was derived, when applicable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_artifact_sha256: Option<String>,
+    pub(crate) base_artifact_sha256: Option<String>,
     /// Lowercase hex SHA-256 of the canonical `services.<svc>.prepare` recipe when
     /// this artifact was customized during `prepare`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prepare_recipe_sha256: Option<String>,
+    pub(crate) prepare_recipe_sha256: Option<String>,
     /// Cryptographic container verification receipt recorded under
     /// `runtime.verify`, when verification ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verification: Option<crate::trust::ContainerVerificationReceipt>,
+    pub(crate) verification: Option<crate::trust::ContainerVerificationReceipt>,
 }
 
 /// Preparation results for one service.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-pub struct ServicePrepareResult {
-    pub service_name: String,
-    pub base_image: Option<ArtifactStatus>,
-    pub runtime_image: ArtifactStatus,
+pub(crate) struct ServicePrepareResult {
+    pub(crate) service_name: String,
+    pub(crate) base_image: Option<ArtifactStatus>,
+    pub(crate) runtime_image: ArtifactStatus,
 }
 
 /// Summary of all service preparations in a runtime plan.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, schemars::JsonSchema)]
-pub struct PrepareSummary {
-    pub services: Vec<ServicePrepareResult>,
+pub(crate) struct PrepareSummary {
+    pub(crate) services: Vec<ServicePrepareResult>,
 }
 
 /// Resolves enroot's prepare-time temporary scratch directory.
@@ -226,7 +228,7 @@ pub struct PrepareSummary {
 /// the historical default `<cache_dir>/enroot/tmp`. Picked values may contain
 /// `~` and `$VAR` references, which are expanded.
 #[must_use]
-pub fn resolve_enroot_temp_dir(
+pub(crate) fn resolve_enroot_temp_dir(
     env_value: Option<&str>,
     spec_value: Option<&str>,
     settings_value: Option<&str>,

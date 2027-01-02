@@ -10,6 +10,7 @@ use crate::exit::{ExitCode, ExitCodeError};
 use crate::spec_error::SpecError;
 use crate::term::{self, StyleContext};
 
+#[cfg(test)]
 pub(super) fn cli_error_report(error: anyhow::Error) -> miette::Report {
     miette::Report::new(CliError {
         error,

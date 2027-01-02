@@ -7,10 +7,10 @@
 //! 3. [`runtime_plan`] derives the runtime-ready service model and cache paths.
 //! 4. [`render`] generates the batch or local script executed by Slurm or host runs.
 //!
-//! Internal CLI and runtime support modules (`context`, `prepare`, `job`,
-//! `cache`, `trust`, `exit`, `cli`, `commands`, `manpages`) are kept
-//! accessible only for the binary entrypoint, benches, and integration tests
-//! and are hidden from public rustdoc.
+//! Internal CLI and runtime support modules (`context`, `job`, `cache`,
+//! `trust`, `exit`, `cli`, `commands`, `manpages`) are kept accessible only
+//! for the binary entrypoint, benches, and integration tests and are hidden
+//! from public rustdoc.
 //!
 //! This crate is primarily an implementation detail of the CLI. Public items
 //! are exposed so the binary and integration tests can share the same logic;
@@ -71,8 +71,7 @@ pub(crate) mod path_util;
 pub mod planner;
 pub(crate) mod platform;
 pub(crate) mod preflight;
-#[doc(hidden)]
-pub mod prepare;
+pub(crate) mod prepare;
 pub(crate) mod process_probe;
 pub(crate) mod progress;
 pub(crate) mod readiness_analysis;
@@ -101,7 +100,8 @@ pub(crate) mod workspace;
 
 /// Converts a CLI failure into a rendered diagnostic report while preserving
 /// structured spec diagnostics when they are present inside an `anyhow::Error`.
-pub fn cli_error_report(error: anyhow::Error) -> miette::Report {
+#[cfg(test)]
+pub(crate) fn cli_error_report(error: anyhow::Error) -> miette::Report {
     diagnostics::cli_error_report(error)
 }
 
@@ -111,22 +111,6 @@ pub fn cli_error_report(error: anyhow::Error) -> miette::Report {
 /// `error:`/`caused by:` lines otherwise.
 pub fn report_cli_error(error: anyhow::Error, exit_code: i32) {
     diagnostics::report_cli_error(error, exit_code);
-}
-
-/// The concise stderr line for a command stopped by Ctrl-C, or `None` when
-/// `error` is not an interruption. The binary prints this instead of a full
-/// diagnostic report: an interruption is a user decision, not a failure, and
-/// the interrupted command has already said what is still running.
-#[must_use]
-pub fn interrupted_message(error: &anyhow::Error) -> Option<String> {
-    let interrupted = error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<interrupt::InterruptedError>())?;
-    let style = term::StyleContext::stderr();
-    Some(format!(
-        "{} {interrupted}",
-        style.warning(style.glyph_warn())
-    ))
 }
 
 /// Test-only shared synchronization primitives.

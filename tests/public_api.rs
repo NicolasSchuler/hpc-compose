@@ -352,3 +352,26 @@ fn public_cleanup_api_paths_and_schema_remain_compatible() {
         "hpc_compose::job::cleanup::build_deep_cleanup_report"
     );
 }
+
+#[test]
+fn public_cli_exit_trust_and_context_boundary_exports_remain_compatible() {
+    let _: fn(anyhow::Error, i32) = hpc_compose::report_cli_error;
+    let _: fn(&anyhow::Error) -> i32 = hpc_compose::exit::exit_code_for;
+    let _: fn(&hpc_compose::cli::Commands) -> bool =
+        hpc_compose::cli::Commands::allows_default_sigpipe;
+    let _: fn(
+        &hpc_compose::context::ResolvedBinaries,
+        hpc_compose::spec::RuntimeBackend,
+    ) -> Option<&str> = hpc_compose::context::ResolvedBinaries::container_runtime;
+
+    assert_eq!(hpc_compose::exit::ExitCode::Success.code(), 0);
+    assert_eq!(
+        hpc_compose::exit::exit_code_for(&anyhow::anyhow!("generic failure")),
+        hpc_compose::exit::ExitCode::General.code()
+    );
+    assert_eq!(
+        hpc_compose::trust::ContainerTrustPolicy::Off.as_str(),
+        "off"
+    );
+    assert!(hpc_compose::trust::ContainerTrustPolicy::BlessedBase.is_enforcing());
+}

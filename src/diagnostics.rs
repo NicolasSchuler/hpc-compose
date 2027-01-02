@@ -340,6 +340,7 @@ pub(crate) fn install_miette_handler() {
 
 /// Converts a CLI failure into a Miette report while preserving structured
 /// spec diagnostics and assigning a stable code to generic failures.
+#[cfg(test)]
 pub(crate) fn cli_error_report(error: anyhow::Error) -> miette::Report {
     presentation::cli_error_report(error)
 }

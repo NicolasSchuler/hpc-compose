@@ -45,7 +45,7 @@ const DEFAULT_SSH_KEYGEN_BIN: &str = "ssh-keygen";
 const DEFAULT_COSIGN_BIN: &str = "cosign";
 
 /// Environment variable overriding the default OpenSSH `allowed_signers` path.
-pub const ALLOWED_SIGNERS_ENV: &str = "HPC_COMPOSE_ALLOWED_SIGNERS";
+pub(crate) const ALLOWED_SIGNERS_ENV: &str = "HPC_COMPOSE_ALLOWED_SIGNERS";
 
 pub use crate::domain::is_sensitive_name;
 
@@ -653,7 +653,7 @@ impl ResolvedContext {
     /// Returns the full ordered Compose file stack (always non-empty; falls
     /// back to `[self.compose_file.value]` when `compose_files` is empty).
     #[must_use]
-    pub fn effective_compose_files(&self) -> Vec<PathBuf> {
+    pub(crate) fn effective_compose_files(&self) -> Vec<PathBuf> {
         if self.compose_files.value.is_empty() {
             vec![self.compose_file.value.clone()]
         } else {
@@ -743,7 +743,7 @@ fn nearest_project_boundary(cwd: &Path) -> PathBuf {
 /// escaping outside that project boundary), falling back to
 /// `<cwd>/compose.yaml` when no candidate exists.
 #[must_use]
-pub fn default_discovered_compose_file(cwd: &Path) -> PathBuf {
+pub(crate) fn default_discovered_compose_file(cwd: &Path) -> PathBuf {
     let boundary = nearest_project_boundary(cwd);
     discover_compose_file_within(cwd, &boundary)
 }
@@ -854,7 +854,7 @@ pub fn resolve(request: &ResolveRequest) -> Result<ResolvedContext> {
 ///
 /// Returns an error when settings parsing fails, a requested profile is
 /// missing, or a referenced env file cannot be read.
-pub fn resolve_with_compose_files(
+pub(crate) fn resolve_with_compose_files(
     request: &ResolveRequest,
     compose_files_override: &[PathBuf],
 ) -> Result<ResolvedContext> {
@@ -1120,17 +1120,17 @@ fn resolve_inner(
 /// Lightweight settings/profile resolution for `doctor cluster-report`,
 /// avoiding compose parsing, `.env` loading, and workload secret resolution.
 #[derive(Debug, Clone)]
-pub struct ClusterReportContext {
+pub(crate) struct ClusterReportContext {
     /// Effective tool paths.
-    pub binaries: ResolvedBinaries,
+    pub(crate) binaries: ResolvedBinaries,
     /// Optional cluster profile path configured on the active profile or defaults.
-    pub cluster_profile: Option<PathBuf>,
+    pub(crate) cluster_profile: Option<PathBuf>,
     /// Optional SSH login host configured on the active profile or defaults.
-    pub login_host: Option<String>,
+    pub(crate) login_host: Option<String>,
     /// Optional SSH login user configured on the active profile or defaults.
-    pub login_user: Option<String>,
+    pub(crate) login_user: Option<String>,
     /// Extra SSH flags configured on the active profile or defaults.
-    pub ssh_opts: Vec<String>,
+    pub(crate) ssh_opts: Vec<String>,
 }
 
 /// Resolves only the settings/profile fields needed by `doctor cluster-report`
@@ -1141,7 +1141,9 @@ pub struct ClusterReportContext {
 ///
 /// Returns an error when settings parsing fails, a requested profile is
 /// missing, or a requested settings file path does not exist.
-pub fn resolve_cluster_report_context(request: &ResolveRequest) -> Result<ClusterReportContext> {
+pub(crate) fn resolve_cluster_report_context(
+    request: &ResolveRequest,
+) -> Result<ClusterReportContext> {
     let selected = select_settings(request)?;
     let profile_cfg = selected.profile();
     let defaults_cfg = selected.defaults();
@@ -1189,7 +1191,7 @@ pub fn resolve_cluster_report_context(request: &ResolveRequest) -> Result<Cluste
 ///
 /// Returns an error when settings parsing fails, a requested profile is
 /// missing, or a requested settings file path does not exist.
-pub fn resolve_binaries_only(request: &ResolveRequest) -> Result<ResolvedBinaries> {
+pub(crate) fn resolve_binaries_only(request: &ResolveRequest) -> Result<ResolvedBinaries> {
     let selected = select_settings(request)?;
     let profile_cfg = selected.profile();
     let defaults_cfg = selected.defaults();
@@ -1627,7 +1629,7 @@ fn resolve_secret_specs(
 /// explicit settings file outside `.hpc-compose/` this returns its parent
 /// directory.
 #[must_use]
-pub fn settings_base_dir(path: &Path) -> PathBuf {
+pub(crate) fn settings_base_dir(path: &Path) -> PathBuf {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     if parent.file_name() == Some(OsStr::new(".hpc-compose")) {
         return parent

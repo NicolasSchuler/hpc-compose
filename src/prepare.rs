@@ -32,8 +32,9 @@ use transaction::{
     PreparedArtifactTransaction, run_base_artifact_transaction, run_prepared_artifact_transaction,
 };
 
+#[cfg(test)]
 use options::NoopPrepareReporter;
-pub use options::{
+pub(crate) use options::{
     ArtifactAction, ArtifactStatus, ENROOT_TEMP_DIR_ENV, PREPARE_VERBOSE_ENV, PrepareOptions,
     PrepareReporter, PrepareSummary, ServicePrepareResult, prepare_verbose_enabled,
     resolve_enroot_temp_dir,
@@ -42,17 +43,15 @@ pub use options::{
 /// Imports and prepares any missing runtime artifacts for the given plan.
 ///
 /// Equivalent to [`prepare_runtime_plan_with_reporter`] with a no-op reporter;
-/// kept for callers that do not render sub-progress.
-pub fn prepare_runtime_plan(
-    plan: &RuntimePlan,
-    options: &PrepareOptions,
-) -> Result<PrepareSummary> {
+/// kept for unit tests that do not render sub-progress.
+#[cfg(test)]
+fn prepare_runtime_plan(plan: &RuntimePlan, options: &PrepareOptions) -> Result<PrepareSummary> {
     prepare_runtime_plan_with_reporter(plan, options, &NoopPrepareReporter)
 }
 
 /// Imports and prepares any missing runtime artifacts, forwarding live
 /// sub-progress (image import phases, tool output, byte counts) to `reporter`.
-pub fn prepare_runtime_plan_with_reporter(
+pub(crate) fn prepare_runtime_plan_with_reporter(
     plan: &RuntimePlan,
     options: &PrepareOptions,
     reporter: &dyn PrepareReporter,

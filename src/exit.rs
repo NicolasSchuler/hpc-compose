@@ -21,7 +21,7 @@
 //! Direct-execution
 //! commands (`run`, `alloc`, `shell`, `notebook`, and `reach`) instead execute a
 //! child on the user's behalf; that child's exit status is surfaced verbatim via
-//! [`crate::exit::ExitCodeError`] and may coincide with a reserved code, exactly as `env(1)`,
+//! `crate::exit::ExitCodeError` and may coincide with a reserved code, exactly as `env(1)`,
 //! `timeout(1)`, and shells behave.
 //!
 //! ## How a failure gets its code
@@ -30,20 +30,20 @@
 //! failing command returns an [`anyhow::Error`], and `main.rs` calls
 //! [`crate::exit::exit_code_for`] to derive the code by inspecting the error chain:
 //!
-//! - an [`crate::exit::ExitCodeError`] carries a child's status (pass-through);
+//! - an `crate::exit::ExitCodeError` carries a child's status (pass-through);
 //! - a `crate::spec_error::SpecError` or generic spec-validation carrier
 //!   means the spec is invalid (code 2);
-//! - a [`crate::exit::UsageError`] means a command-level flag or argument combination is invalid → code 2;
-//! - a [`crate::exit::LintFindingsError`] means lint findings failed the gate → code 4;
-//! - an [`crate::exit::EnvironmentError`] means a preflight, `doctor`, or
+//! - a `crate::exit::UsageError` means a command-level flag or argument combination is invalid → code 2;
+//! - a `crate::exit::LintFindingsError` means lint findings failed the gate → code 4;
+//! - an `crate::exit::EnvironmentError` means a preflight, `doctor`, or
 //!   reachability check found blockers → code 3;
 //! - a `crate::interrupt::InterruptedError` means the user pressed Ctrl-C → code 130;
 //! - anything else is an uncategorized failure → code 1.
 //!
 //! A command that has already printed its own detailed report (the lint gate,
 //! a preflight or `doctor` report with blockers, a declined confirmation)
-//! wraps its error with [`crate::exit::already_reported`]. The
-//! [`crate::exit::AlreadyReportedError`] marker keeps the typed error above
+//! wraps its error with `crate::exit::already_reported`. The internal
+//! `AlreadyReportedError` marker keeps the typed error above
 //! intact for the exit code, and tells `main.rs` to print one short
 //! `error: <summary>` line instead of repeating the details.
 //!
@@ -55,7 +55,7 @@ use thiserror::Error;
 
 /// The first-party exit-code catalog: the codes `hpc-compose` returns for its
 /// own failures. Child pass-through statuses are carried separately by
-/// [`ExitCodeError`]; see the module docs for the full contract.
+/// `ExitCodeError`; see the module docs for the full contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitCode {
     /// The command completed successfully (`0`).
@@ -95,12 +95,12 @@ impl ExitCode {
 /// status is surfaced verbatim rather than remapped onto a reserved code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("command exited with status {0}")]
-pub struct ExitCodeError(pub i32);
+pub(crate) struct ExitCodeError(pub(crate) i32);
 
 impl ExitCodeError {
     /// Returns the carried exit code.
     #[must_use]
-    pub fn code(self) -> i32 {
+    pub(crate) fn code(self) -> i32 {
         self.0
     }
 }
@@ -111,11 +111,11 @@ impl ExitCodeError {
 /// `bail!` at the site that determines the environment is not usable.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{0}")]
-pub struct EnvironmentError(pub String);
+pub(crate) struct EnvironmentError(pub(crate) String);
 
 impl EnvironmentError {
     /// Builds an environment-readiness error from a message.
-    pub fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
 }
@@ -126,11 +126,11 @@ impl EnvironmentError {
 /// argument combinations that cannot be expressed cleanly in Clap metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{0}")]
-pub struct UsageError(pub String);
+pub(crate) struct UsageError(pub(crate) String);
 
 impl UsageError {
     /// Builds a command usage error from a message.
-    pub fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
 }
@@ -140,17 +140,17 @@ impl UsageError {
 /// (code 4). The message names only the nonzero counts and mentions
 /// `--allow-warnings` only when warnings alone failed the gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub struct LintFindingsError {
+pub(crate) struct LintFindingsError {
     /// The number of warning-level findings.
-    pub warning_count: usize,
+    pub(crate) warning_count: usize,
     /// The number of error-level findings.
-    pub error_count: usize,
+    pub(crate) error_count: usize,
 }
 
 impl LintFindingsError {
     /// Builds a lint-findings error from the failing counts.
     #[must_use]
-    pub fn new(warning_count: usize, error_count: usize) -> Self {
+    pub(crate) fn new(warning_count: usize, error_count: usize) -> Self {
         Self {
             warning_count,
             error_count,
@@ -191,13 +191,13 @@ fn count_noun(count: usize, noun: &str) -> String {
 /// typed error in the chain so the exit code is unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{0}")]
-pub struct AlreadyReportedError(String);
+struct AlreadyReportedError(String);
 
 /// Wraps `error` as [`AlreadyReportedError`] context carrying the same summary
 /// line. `downcast_ref` still finds the original error (for example a
 /// [`LintFindingsError`] or [`EnvironmentError`]), so [`exit_code_for`] keeps
 /// returning its code.
-pub fn already_reported(error: impl Into<anyhow::Error>) -> anyhow::Error {
+pub(crate) fn already_reported(error: impl Into<anyhow::Error>) -> anyhow::Error {
     let error = error.into();
     let summary = error.to_string();
     error.context(AlreadyReportedError(summary))
@@ -205,7 +205,7 @@ pub fn already_reported(error: impl Into<anyhow::Error>) -> anyhow::Error {
 
 /// Returns `true` when the failure's details were already shown to the user.
 #[must_use]
-pub fn is_already_reported(error: &anyhow::Error) -> bool {
+pub(crate) fn is_already_reported(error: &anyhow::Error) -> bool {
     error.downcast_ref::<AlreadyReportedError>().is_some()
 }
 
@@ -213,7 +213,7 @@ pub fn is_already_reported(error: &anyhow::Error) -> bool {
 /// the error chain. This ignores [`ExitCodeError`] child pass-through, which
 /// [`exit_code_for`] handles first; call [`exit_code_for`] for the final code.
 #[must_use]
-pub fn classify(error: &anyhow::Error) -> ExitCode {
+pub(crate) fn classify(error: &anyhow::Error) -> ExitCode {
     // Ctrl-C wins over whatever partial failure the unwinding phase reported.
     if error
         .downcast_ref::<crate::interrupt::InterruptedError>()
@@ -247,9 +247,9 @@ pub fn classify(error: &anyhow::Error) -> ExitCode {
 }
 
 /// Derives the process exit code for a failed command. A child process's status
-/// ([`ExitCodeError`]) takes precedence and is surfaced verbatim (remapping a
+/// (`ExitCodeError`) takes precedence and is surfaced verbatim (remapping a
 /// child's `0` to `1` so a "failure" never exits `0`); otherwise the error is
-/// [`classify`]ed into the catalog.
+/// classified into the [`ExitCode`] catalog.
 #[must_use]
 pub fn exit_code_for(error: &anyhow::Error) -> i32 {
     if let Some(child) = error.downcast_ref::<ExitCodeError>() {
