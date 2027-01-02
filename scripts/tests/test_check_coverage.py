@@ -259,7 +259,7 @@ mod tests {
 """
         self.assertEqual(check_coverage.find_cfg_test_ranges(source), [(10, 16)])
 
-        series_rs = (REPO_ROOT / "src/report/series.rs").read_text(encoding="utf-8")
+        series_rs = (REPO_ROOT / "src/report/series/mod.rs").read_text(encoding="utf-8")
         series_ranges = check_coverage.find_cfg_test_ranges(series_rs)
         mod_tests_line = next(
             idx
@@ -270,7 +270,7 @@ mod tests {
         total_lines = len(series_rs.splitlines())
         self.assertTrue(
             any(start <= cfg_test_line and end == total_lines for start, end in series_ranges),
-            f"src/report/series.rs #[cfg(test)] mod tests at line {cfg_test_line}..={total_lines} not covered: {series_ranges}",
+            f"src/report/series/mod.rs #[cfg(test)] mod tests at line {cfg_test_line}..={total_lines} not covered: {series_ranges}",
         )
 
 
