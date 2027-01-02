@@ -14,14 +14,16 @@ use hpc_compose_bar::launcher::{
     HandOffTarget, copy_to_clipboard, format_shell_command_in_dir, launch_in_terminal,
 };
 use hpc_compose_bar::notify::{
-    SinkBinaries, dispatch_and_record_poll_alerts_with_lock, local_minute_of_day,
+    PollAlertContext, SinkBinaries, dispatch_and_record_poll_alerts_with_lock, local_minute_of_day,
     record_snooze_annotation,
 };
-use hpc_compose_bar::render_text::{render_swiftbar, render_tmux, render_waybar_json};
+use hpc_compose_bar::render_text::{
+    RenderOptions, render_swiftbar, render_tmux, render_waybar_json,
+};
 use hpc_compose_bar::sanitize::{validate_job_id, validate_remote_host, validate_safe_ident};
 use hpc_compose_bar::snapshot::{
-    BarSnapshot, Freshness, StateLock, VisualAttention, demo_snapshot, empty_offline_snapshot,
-    job_card_key_for, job_cluster_key, load_seen_state, read_snapshot, reduce_fleet,
+    BarSnapshot, Freshness, JobCardKey, StateLock, VisualAttention, demo_snapshot,
+    empty_offline_snapshot, job_cluster_key, load_seen_state, read_snapshot, reduce_fleet,
     retain_transitions, save_seen_state, write_demo_snapshot, write_snapshot_atomic,
 };
 
@@ -478,13 +480,16 @@ fn main() -> Result<()> {
                 // After every poll, also one without new transitions: that
                 // is when alerts held back earlier are delivered. The alerts
                 // released are added to the snapshot as `banner_alerts`.
+                let bins = SinkBinaries::system_defaults();
                 if let Err(err) = dispatch_and_record_poll_alerts_with_lock(
-                    &config,
-                    &state_dir,
+                    &PollAlertContext {
+                        config: &config,
+                        state_dir: &state_dir,
+                        local_minute: local_minute_of_day(),
+                        desktop: !no_desktop_notify,
+                        bins: &bins,
+                    },
                     &mut outcome,
-                    local_minute_of_day(),
-                    !no_desktop_notify,
-                    &SinkBinaries::system_defaults(),
                     &lock,
                 ) {
                     // snapshot.json is already written; report without failing the poll.
@@ -549,7 +554,17 @@ fn main() -> Result<()> {
             let mode = glance.map(Into::into).unwrap_or(config.glance_mode);
             let use_pet = pet || config.pet_enabled;
             let out = match target {
-                RenderTarget::Tmux => render_tmux(&snap, now, mode, styled, light, use_pet, ascii),
+                RenderTarget::Tmux => render_tmux(
+                    &snap,
+                    now,
+                    RenderOptions {
+                        mode,
+                        styled,
+                        light_theme: light,
+                        pet: use_pet,
+                        ascii,
+                    },
+                ),
                 RenderTarget::Swiftbar => {
                     let self_bin = std::env::current_exe()
                         .map(|p| p.display().to_string())
@@ -649,10 +664,11 @@ fn main() -> Result<()> {
                     card.scheduler_state.to_lowercase()
                 );
             }
+            let target_key = JobCardKey::new(profile.as_deref(), remote.as_deref(), &job);
             let mut seen = load_seen_state(&state_dir);
-            seen.mark_job_seen(profile.as_deref(), remote.as_deref(), &job);
+            seen.mark_job_seen(target_key);
             save_seen_state(&state_dir, &seen)?;
-            let card_key = job_card_key_for(profile.as_deref(), remote.as_deref(), &job);
+            let card_key = target_key.encode();
             if let Some(mut snap) = snapshot {
                 let mut changed = false;
                 for card in &mut snap.jobs {
@@ -709,11 +725,12 @@ fn main() -> Result<()> {
                     card.scheduler_state.to_lowercase()
                 );
             }
+            let target_key = JobCardKey::new(profile.as_deref(), remote.as_deref(), &job);
             let mut seen = load_seen_state(&state_dir);
-            seen.set_job_snooze(profile.as_deref(), remote.as_deref(), &job, until);
+            seen.set_job_snooze(target_key, until);
             seen.prune_expired_snoozes(now);
             save_seen_state(&state_dir, &seen)?;
-            let card_key = job_card_key_for(profile.as_deref(), remote.as_deref(), &job);
+            let card_key = target_key.encode();
             if let Some(mut snap) = snapshot {
                 for card in &mut snap.jobs {
                     if card.job_id == job && card.cluster_key() == target_cluster {

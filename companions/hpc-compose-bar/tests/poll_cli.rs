@@ -1106,15 +1106,37 @@ fn shared_profile_never_transfers_an_ack_or_snooze_to_another_host() {
     assert!(saved.jobs[2].snoozed_until_unix.is_some());
     assert_eq!(saved.jobs[3], snapshot.jobs[3]);
     let persisted = load_seen_state(&state_dir);
-    assert!(persisted.is_job_seen(Some("gpu"), Some("u@cluster-a"), "501"));
-    assert!(!persisted.is_job_seen(Some("gpu"), Some("u@cluster-b"), "501"));
+    assert!(
+        persisted.is_job_seen(hpc_compose_bar::snapshot::JobCardKey::new(
+            Some("gpu"),
+            Some("u@cluster-a"),
+            "501",
+        ))
+    );
+    assert!(
+        !persisted.is_job_seen(hpc_compose_bar::snapshot::JobCardKey::new(
+            Some("gpu"),
+            Some("u@cluster-b"),
+            "501",
+        ))
+    );
     assert!(
         persisted
-            .snooze_until(Some("gpu"), Some("u@cluster-a"), "502", 0)
+            .snooze_until(
+                hpc_compose_bar::snapshot::JobCardKey::new(
+                    Some("gpu"),
+                    Some("u@cluster-a"),
+                    "502",
+                ),
+                0,
+            )
             .is_some()
     );
     assert_eq!(
-        persisted.snooze_until(Some("gpu"), Some("u@cluster-b"), "502", 0),
+        persisted.snooze_until(
+            hpc_compose_bar::snapshot::JobCardKey::new(Some("gpu"), Some("u@cluster-b"), "502"),
+            0,
+        ),
         None
     );
 }

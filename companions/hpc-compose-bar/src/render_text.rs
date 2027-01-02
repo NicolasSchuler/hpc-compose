@@ -421,20 +421,34 @@ pub fn render_glance_text(
     body
 }
 
+/// Display and styling options for [`render_tmux`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RenderOptions {
+    /// Status-line density preset (`icon`, `worst`, or `counts`).
+    pub mode: GlanceMode,
+    /// Emit tmux foreground color directives (`#[fg=...]`).
+    pub styled: bool,
+    /// Use the light-theme color palette when `styled` is set.
+    pub light_theme: bool,
+    /// Prefix the status line with Batch the lynx's five-character face.
+    pub pet: bool,
+    /// Use plain ASCII status glyphs instead of Unicode symbols.
+    pub ascii: bool,
+}
+
 /// Renders a single-line `tmux` status string (never emits a trailing newline
 /// diagnostic; uses `#[fg=default]` rather than `#[default]` when styled).
 /// It carries only glyphs and counts, never remote text; remote text bound
 /// for tmux must go through [`crate::sanitize::escape_tmux_text`].
 #[must_use]
-pub fn render_tmux(
-    snapshot: &BarSnapshot,
-    now_unix: u64,
-    mode: GlanceMode,
-    styled: bool,
-    light_theme: bool,
-    pet: bool,
-    ascii: bool,
-) -> String {
+pub fn render_tmux(snapshot: &BarSnapshot, now_unix: u64, options: RenderOptions) -> String {
+    let RenderOptions {
+        mode,
+        styled,
+        light_theme,
+        pet,
+        ascii,
+    } = options;
     if !styled {
         return render_glance_text(snapshot, now_unix, mode, pet, ascii);
     }
@@ -968,11 +982,11 @@ mod tests {
         let tmux_plain = render_tmux(
             &snap,
             1_765_100_005,
-            GlanceMode::Counts,
-            false,
-            false,
-            true,
-            false,
+            RenderOptions {
+                mode: GlanceMode::Counts,
+                pet: true,
+                ..RenderOptions::default()
+            },
         );
         assert!(!tmux_plain.contains('\n'));
         assert!(tmux_plain.starts_with("(O⚿O) "));
@@ -980,11 +994,11 @@ mod tests {
         let tmux_styled_auth = render_tmux(
             &snap,
             1_765_100_005,
-            GlanceMode::Counts,
-            true,
-            false,
-            false,
-            false,
+            RenderOptions {
+                mode: GlanceMode::Counts,
+                styled: true,
+                ..RenderOptions::default()
+            },
         );
         // Hollow/auth_required snapshots dim attention glyphs to text_muted rather than live fill.
         assert!(tmux_styled_auth.contains("#[fg=#98989D]"));
@@ -996,21 +1010,21 @@ mod tests {
         let tmux_styled_live = render_tmux(
             &live_snap,
             1_765_100_005,
-            GlanceMode::Counts,
-            true,
-            false,
-            false,
-            false,
+            RenderOptions {
+                mode: GlanceMode::Counts,
+                styled: true,
+                ..RenderOptions::default()
+            },
         );
         assert!(tmux_styled_live.contains("#[fg=#D55E00]"));
         let tmux_icon = render_tmux(
             &live_snap,
             1_765_100_005,
-            GlanceMode::Icon,
-            true,
-            false,
-            false,
-            false,
+            RenderOptions {
+                mode: GlanceMode::Icon,
+                styled: true,
+                ..RenderOptions::default()
+            },
         );
         assert_eq!(tmux_icon, "#[fg=#D55E00]✗#[fg=default]");
 
@@ -1090,7 +1104,16 @@ mod tests {
         assert!(!text.contains("insight"), "nothing in the bar text");
         assert!(tooltip.contains("\n  insight: dips to 45% about every 6m (last 15 min)\n"));
         for styled in [false, true] {
-            let tmux = render_tmux(&snap, now, GlanceMode::Counts, styled, false, true, false);
+            let tmux = render_tmux(
+                &snap,
+                now,
+                RenderOptions {
+                    mode: GlanceMode::Counts,
+                    styled,
+                    pet: true,
+                    ..RenderOptions::default()
+                },
+            );
             assert!(!tmux.contains("insight") && !tmux.contains("dips"));
         }
 
@@ -1311,7 +1334,16 @@ mod tests {
         assert!(tooltip.contains("&lt;i&gt;9&lt;/i&gt;&amp;"));
 
         for styled in [false, true] {
-            let tmux = render_tmux(&snap, now, GlanceMode::Counts, styled, false, true, false);
+            let tmux = render_tmux(
+                &snap,
+                now,
+                RenderOptions {
+                    mode: GlanceMode::Counts,
+                    styled,
+                    pet: true,
+                    ..RenderOptions::default()
+                },
+            );
             assert!(!tmux.contains("evil") && !tmux.contains("<b>"));
             assert!(!tmux.contains('\x1b') && !tmux.contains('\n'));
             // Outside the bar's own `#[fg=…]` style directives no `#` remains.
@@ -1391,11 +1423,11 @@ mod tests {
         let styled = render_tmux(
             &stale_snap,
             T + 300,
-            GlanceMode::Counts,
-            true,
-            false,
-            false,
-            false,
+            RenderOptions {
+                mode: GlanceMode::Counts,
+                styled: true,
+                ..RenderOptions::default()
+            },
         );
         assert!(
             styled.ends_with("#[fg=#98989D] 5m old#[fg=default]"),
@@ -1527,20 +1559,21 @@ mod tests {
         let styled_idle = render_tmux(
             &idle,
             1_765_100_005,
-            GlanceMode::Counts,
-            true,
-            false,
-            true,
-            false,
+            RenderOptions {
+                mode: GlanceMode::Counts,
+                styled: true,
+                pet: true,
+                ..RenderOptions::default()
+            },
         );
         let plain_idle = render_tmux(
             &idle,
             1_765_100_005,
-            GlanceMode::Counts,
-            false,
-            false,
-            true,
-            false,
+            RenderOptions {
+                mode: GlanceMode::Counts,
+                pet: true,
+                ..RenderOptions::default()
+            },
         );
         // No poll has run yet: the idle dot says `waiting`, dimmed when styled.
         assert_eq!(plain_idle, "(-?-) · waiting");
@@ -1979,10 +2012,29 @@ mod tests {
             // Pet + Icon promotes to Worst in both plain and styled tmux renderers.
             let pet_icon = render_glance_text(&snap, T + 5, GlanceMode::Icon, true, true);
             assert!(pet_icon.contains(expected_count), "{pet_icon:?}");
-            let styled_light = render_tmux(&snap, T + 5, GlanceMode::Worst, true, true, true, true);
+            let styled_light = render_tmux(
+                &snap,
+                T + 5,
+                RenderOptions {
+                    mode: GlanceMode::Worst,
+                    styled: true,
+                    light_theme: true,
+                    pet: true,
+                    ascii: true,
+                },
+            );
             assert!(styled_light.contains("#[fg="), "{styled_light:?}");
-            let styled_pet_icon =
-                render_tmux(&snap, T + 5, GlanceMode::Icon, true, true, true, true);
+            let styled_pet_icon = render_tmux(
+                &snap,
+                T + 5,
+                RenderOptions {
+                    mode: GlanceMode::Icon,
+                    styled: true,
+                    light_theme: true,
+                    pet: true,
+                    ascii: true,
+                },
+            );
             assert!(styled_pet_icon.contains("#[fg="), "{styled_pet_icon:?}");
         }
 
@@ -1997,8 +2049,16 @@ mod tests {
         assert!(icon_auth.contains(&auth_glyph(true)), "{icon_auth:?}");
         let worst_auth = render_glance_text(&snap, T + 5, GlanceMode::Worst, false, true);
         assert!(worst_auth.contains(&auth_glyph(true)), "{worst_auth:?}");
-        let styled_icon_auth =
-            render_tmux(&snap, T + 5, GlanceMode::Icon, true, false, false, true);
+        let styled_icon_auth = render_tmux(
+            &snap,
+            T + 5,
+            RenderOptions {
+                mode: GlanceMode::Icon,
+                styled: true,
+                ascii: true,
+                ..RenderOptions::default()
+            },
+        );
         assert!(
             styled_icon_auth.contains(&auth_glyph(true)),
             "{styled_icon_auth:?}"

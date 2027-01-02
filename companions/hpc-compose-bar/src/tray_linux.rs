@@ -15,7 +15,7 @@ use ksni::{Icon, MenuItem, Status, ToolTip, Tray, menu::StandardItem};
 
 use crate::config::BarConfig;
 use crate::icons::{rasterize_argb32_24, rasterize_pet_state_argb32_24, upscale_argb32_24_to_48};
-use crate::launcher::{build_handoff_argv, launch_in_terminal};
+use crate::launcher::{HandOffSpec, build_handoff_argv, launch_in_terminal};
 use crate::sanitize::escape_pango_markup;
 use crate::snapshot::{
     BarSnapshot, Freshness, VisualAttention, demo_snapshot, derive_pet_state, effective_freshness,
@@ -220,10 +220,12 @@ fn launch_handoff(tray: &HpcComposeTray, handoff: &TrayHandOff) {
     match build_handoff_argv(
         &tray.config.hpc_compose_bin,
         handoff.action,
-        handoff.job_id.as_deref(),
-        handoff.profile.as_deref(),
-        handoff.remote.as_deref(),
-        None,
+        HandOffSpec {
+            job_id: handoff.job_id.as_deref(),
+            profile: handoff.profile.as_deref(),
+            remote: handoff.remote.as_deref(),
+            service: None,
+        },
     ) {
         Ok(argv) => {
             if let Err(err) = launch_in_terminal(

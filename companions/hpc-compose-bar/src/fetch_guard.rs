@@ -15,7 +15,7 @@ use serde_json::Value as JsonValue;
 
 use crate::config::{BarConfig, KeepalivePolicy, ProjectsRegistry, TrackedProject};
 use crate::fs_lock::StateLock;
-use crate::keys::session_key;
+use crate::keys::{JobCardKey, session_key};
 pub use crate::process::{AuditLogEntry, redact_ssh_argv};
 use crate::process::{
     append_audit_entry, now_unix, run_command_with_timeout, run_hpc_compose_json_with_timeout,
@@ -390,6 +390,38 @@ pub fn poll_all_projects(
     poll_all_projects_with_lock(config, registry, state_dir, manual_trigger, &lock)
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PollBudget {
+    overall: Duration,
+    per_project: Duration,
+}
+
+impl Default for PollBudget {
+    fn default() -> Self {
+        Self {
+            overall: OVERALL_POLL_BUDGET,
+            per_project: HPC_COMPOSE_POLL_TIMEOUT,
+        }
+    }
+}
+
+struct PollContext<'a> {
+    config: &'a BarConfig,
+    previous: Option<&'a BarSnapshot>,
+    baselined: &'a BTreeSet<String>,
+    state_dir: &'a Path,
+    existing_ssh_opts: Option<&'a str>,
+    manual_trigger: bool,
+    now: u64,
+}
+
+struct PollRunState {
+    seen: SeenState,
+    mux_checks: MuxChecks,
+    jobs: Vec<JobCardSnapshot>,
+    sessions: Vec<ClusterSessionSnapshot>,
+}
+
 /// Same as [`poll_all_projects`], reusing an already-held [`StateLock`] so a
 /// caller (such as `hpc-compose-bar poll`) can hold the lock continuously
 /// across both polling and alert recording.
@@ -411,22 +443,19 @@ pub fn poll_all_projects_with_lock(
         state_dir,
         manual_trigger,
         lock,
-        OVERALL_POLL_BUDGET,
-        HPC_COMPOSE_POLL_TIMEOUT,
+        PollBudget::default(),
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn poll_all_projects_with_lock_and_budget(
     config: &BarConfig,
     registry: &ProjectsRegistry,
     state_dir: &Path,
     manual_trigger: bool,
     _lock: &StateLock,
-    overall_budget: Duration,
-    per_project_timeout: Duration,
+    budget: PollBudget,
 ) -> Result<PollOutcome> {
-    let poll_deadline = Instant::now() + overall_budget;
+    let poll_deadline = Instant::now() + budget.overall;
     let now = now_unix();
     // Compare against real monitoring state, never against `poll --demo`.
     let previous = read_previous_real_snapshot(state_dir);
@@ -449,13 +478,25 @@ fn poll_all_projects_with_lock_and_budget(
         .map(TrackedProject::identity_key)
         .collect();
 
-    let mut jobs = Vec::new();
-    let mut sessions = Vec::new();
-    let mut mux_checks = MuxChecks::default();
+    let mut run_state = PollRunState {
+        seen,
+        mux_checks: MuxChecks::default(),
+        jobs: Vec::new(),
+        sessions: Vec::new(),
+    };
     let mut polled_projects = BTreeSet::new();
     let mut project_statuses = Vec::with_capacity(registry.projects.len());
     let existing_ssh_opts = std::env::var("HPC_COMPOSE_REMOTE_SSH_OPTS").ok();
-    let min_slice = (overall_budget / 7).min(Duration::from_secs(5));
+    let min_slice = (budget.overall / 7).min(Duration::from_secs(5));
+    let poll_ctx = PollContext {
+        config,
+        previous: previous.as_ref(),
+        baselined: &baselined,
+        state_dir,
+        existing_ssh_opts: existing_ssh_opts.as_deref(),
+        manual_trigger,
+        now,
+    };
 
     for (idx, project) in registry.projects.iter().enumerate() {
         let identity = project.identity_key();
@@ -478,7 +519,7 @@ fn poll_all_projects_with_lock_and_budget(
         if remaining.is_zero() {
             let note = format!(
                 "overall poll budget ({}s) exhausted; carried forward",
-                overall_budget.as_secs().max(1)
+                budget.overall.as_secs().max(1)
             );
             let has_prev_jobs = previous
                 .as_ref()
@@ -490,31 +531,17 @@ fn poll_all_projects_with_lock_and_budget(
             };
             if let Some(remote_host) = project.remote.as_deref() {
                 push_session_row(
-                    &mut sessions,
-                    ClusterSessionSnapshot {
-                        profile: project
-                            .profile
-                            .clone()
-                            .unwrap_or_else(|| remote_host.to_string()),
-                        settings_profile: project.profile.clone(),
-                        login_host: remote_host.to_string(),
-                        freshness: carried_freshness,
-                        deadline_unix: None,
-                        deadline_basis: None,
-                        notify_email_configured: project.notify_email_configured,
-                        note: Some(note.clone()),
-                        project_root: Some(project.project_root.display().to_string()),
-                        deadline_is_estimate: false,
-                    },
+                    &mut run_state.sessions,
+                    session_row(project, remote_host, carried_freshness, Some(note.clone())),
                 );
             }
             carry_forward_jobs(
                 previous.as_ref(),
                 project,
                 carried_freshness,
-                &seen,
+                &run_state.seen,
                 now,
-                &mut jobs,
+                &mut run_state.jobs,
             );
             status.state = ProjectPollState::Unreachable;
             status.note = Some(note);
@@ -527,26 +554,12 @@ fn poll_all_projects_with_lock_and_budget(
         } else {
             remaining
         };
-        let project_timeout = fair_share.min(per_project_timeout).min(remaining);
+        let project_timeout = fair_share.min(budget.per_project).min(remaining);
         let outcome = validate_project(project)
             .map_err(|err| (ProjectPollState::Misconfigured, err))
             .and_then(|()| {
-                poll_one_project(
-                    config,
-                    project,
-                    previous.as_ref(),
-                    &baselined,
-                    state_dir,
-                    existing_ssh_opts.as_deref(),
-                    manual_trigger,
-                    now,
-                    project_timeout,
-                    &mut seen,
-                    &mut mux_checks,
-                    &mut jobs,
-                    &mut sessions,
-                )
-                .map_err(|err| (classify_poll_failure(&err), err))
+                poll_one_project(&poll_ctx, project, project_timeout, &mut run_state)
+                    .map_err(|err| (classify_poll_failure(&err), err))
             });
         match outcome {
             Ok(ProjectPoll::Polled) => {
@@ -560,7 +573,14 @@ fn poll_all_projects_with_lock_and_budget(
             }) => {
                 status.state = state;
                 status.note = Some(note);
-                carry_forward_jobs(previous.as_ref(), project, freshness, &seen, now, &mut jobs);
+                carry_forward_jobs(
+                    previous.as_ref(),
+                    project,
+                    freshness,
+                    &run_state.seen,
+                    now,
+                    &mut run_state.jobs,
+                );
             }
             Err((state, err)) => {
                 let clean_note =
@@ -581,31 +601,22 @@ fn poll_all_projects_with_lock_and_budget(
                     && let Some(remote_host) = project.remote.as_deref()
                 {
                     push_session_row(
-                        &mut sessions,
-                        ClusterSessionSnapshot {
-                            profile: project
-                                .profile
-                                .clone()
-                                .unwrap_or_else(|| remote_host.to_string()),
-                            settings_profile: project.profile.clone(),
-                            login_host: remote_host.to_string(),
-                            freshness: carried_freshness,
-                            deadline_unix: None,
-                            deadline_basis: None,
-                            notify_email_configured: project.notify_email_configured,
-                            note: Some(clean_note.clone()),
-                            project_root: Some(project.project_root.display().to_string()),
-                            deadline_is_estimate: false,
-                        },
+                        &mut run_state.sessions,
+                        session_row(
+                            project,
+                            remote_host,
+                            carried_freshness,
+                            Some(clean_note.clone()),
+                        ),
                     );
                 }
                 carry_forward_jobs(
                     previous.as_ref(),
                     project,
                     carried_freshness,
-                    &seen,
+                    &run_state.seen,
                     now,
-                    &mut jobs,
+                    &mut run_state.jobs,
                 );
                 status.state = state;
                 status.note = Some(clean_note);
@@ -613,6 +624,13 @@ fn poll_all_projects_with_lock_and_budget(
         }
         project_statuses.push(status);
     }
+
+    let PollRunState {
+        mut seen,
+        mut jobs,
+        sessions,
+        ..
+    } = run_state;
 
     // Preserve `finished_at_unix` across polls (and stamp `now` when a previously
     // active job is first observed terminal) so bounded terminal ranking/aging
@@ -639,8 +657,8 @@ fn poll_all_projects_with_lock_and_budget(
         .iter_mut()
         .filter(|j| !j.terminal && !j.carried_forward)
     {
-        seen.forget_job_seen(job.profile.as_deref(), job.remote.as_deref(), &job.job_id);
-        seen.forget_known_terminal_job(job.profile.as_deref(), job.remote.as_deref(), &job.job_id);
+        seen.forget_job_seen(job.key());
+        seen.forget_known_terminal_job(job.key());
         job.seen = false;
     }
     let mut jobs = deduplicate_job_cards(jobs);
@@ -666,7 +684,7 @@ fn poll_all_projects_with_lock_and_budget(
     // by `bound_snapshot_jobs`) so later acks or transient sibling poll failures
     // never raise phantom alerts for previously dropped historical jobs.
     for job in jobs.iter().filter(|j| j.terminal) {
-        seen.mark_known_terminal_job(job.profile.as_deref(), job.remote.as_deref(), &job.job_id);
+        seen.mark_known_terminal_job(job.key());
     }
     let new_session_transitions = detect_session_transitions_with_history(
         previous.as_ref(),
@@ -896,20 +914,12 @@ fn carry_forward_jobs(
         let mut job = job.clone();
         job.freshness = freshness;
         job.carried_forward = true;
-        job.seen = job.terminal
-            && seen.is_job_seen(job.profile.as_deref(), job.remote.as_deref(), &job.job_id);
+        job.seen = job.terminal && seen.is_job_seen(job.key());
         if job.seen {
             job.attention = VisualAttention::None;
         }
         job.snoozed_until_unix = (!job.terminal)
-            .then(|| {
-                seen.snooze_until(
-                    job.profile.as_deref(),
-                    job.remote.as_deref(),
-                    &job.job_id,
-                    now,
-                )
-            })
+            .then(|| seen.snooze_until(job.key(), now))
             .flatten();
         jobs_out.push(job);
     }
@@ -943,22 +953,27 @@ fn session_row(
 /// (`ControlPersist`); the bar cannot read the real value.
 const ASSUMED_CONTROL_PERSIST_SECONDS: u64 = 600;
 
-#[allow(clippy::too_many_arguments)]
 fn poll_one_project(
-    config: &BarConfig,
+    ctx: &PollContext<'_>,
     project: &TrackedProject,
-    previous: Option<&BarSnapshot>,
-    baselined: &BTreeSet<String>,
-    state_dir: &Path,
-    existing_ssh_opts: Option<&str>,
-    manual_trigger: bool,
-    now: u64,
     project_timeout: Duration,
-    seen: &mut SeenState,
-    mux_checks: &mut MuxChecks,
-    jobs_out: &mut Vec<JobCardSnapshot>,
-    sessions_out: &mut Vec<ClusterSessionSnapshot>,
+    state: &mut PollRunState,
 ) -> Result<ProjectPoll> {
+    let PollContext {
+        config,
+        previous,
+        baselined,
+        state_dir,
+        existing_ssh_opts,
+        manual_trigger,
+        now,
+    } = *ctx;
+    let PollRunState {
+        seen,
+        mux_checks,
+        jobs: jobs_out,
+        sessions: sessions_out,
+    } = state;
     if let Some(remote_host) = project.remote.as_deref() {
         // Distinct from `project.alias`: profile-less projects sharing one
         // `login_host` share one session row and one keepalive cap clock.
@@ -1834,20 +1849,14 @@ pub fn parse_jobs_list_payload(
             .get("scheduler_terminal")
             .and_then(JsonValue::as_bool)
             .unwrap_or(false);
-        let is_seen = seen.is_job_seen(
+        let key = JobCardKey::new(
             project.profile.as_deref(),
             project.remote.as_deref(),
             &job_id,
         );
+        let is_seen = seen.is_job_seen(key);
         let snoozed_until_unix = (!terminal)
-            .then(|| {
-                seen.snooze_until(
-                    project.profile.as_deref(),
-                    project.remote.as_deref(),
-                    &job_id,
-                    observed_at_unix,
-                )
-            })
+            .then(|| seen.snooze_until(key, observed_at_unix))
             .flatten();
         let wire_attn = item
             .pointer("/attention/level")
@@ -3139,17 +3148,13 @@ mod tests {
 
         // Cluster-qualified ack marks only the matching cluster's job seen, and
         // a terminal job never carries snoozed_until_unix even if snoozed earlier.
-        seen.mark_job_seen(
+        let key = JobCardKey::new(
             Some("haicore"),
             Some("researcher@haicore.example"),
             "4242137",
         );
-        seen.set_job_snooze(
-            Some("haicore"),
-            Some("researcher@haicore.example"),
-            "4242137",
-            9_999,
-        );
+        seen.mark_job_seen(key);
+        seen.set_job_snooze(key, 9_999);
         out.clear();
         carry_forward_jobs(
             Some(&previous),
@@ -4593,8 +4598,10 @@ mod tests {
             &state_dir,
             false,
             &lock,
-            Duration::from_millis(450),
-            Duration::from_secs(30),
+            PollBudget {
+                overall: Duration::from_millis(450),
+                per_project: Duration::from_secs(30),
+            },
         )
         .unwrap();
         let elapsed = t0.elapsed();
@@ -4697,7 +4704,7 @@ mod tests {
         // Acknowledge the failed task so a previously dropped historical task re-enters
         // the top 100 on the next poll: ZERO phantom alerts may be raised.
         let mut seen = load_seen_state(&state_dir);
-        seen.mark_job_seen(None, None, "500_999");
+        seen.mark_job_seen(JobCardKey::new(None, None, "500_999"));
         save_seen_state(&state_dir, &seen).unwrap();
 
         let second = poll_all_projects(&config, &registry, &state_dir, false).unwrap();
@@ -5297,8 +5304,10 @@ echo '{"schema_version":1,"jobs":[{"job_id":"77","scheduler_state":"RUNNING","sc
             &state_dir,
             true,
             &lock,
-            Duration::ZERO,
-            Duration::from_secs(1),
+            PollBudget {
+                overall: Duration::ZERO,
+                per_project: Duration::from_secs(1),
+            },
         )
         .unwrap();
         assert_eq!(exhausted.snapshot.projects.len(), 2);

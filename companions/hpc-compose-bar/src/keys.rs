@@ -1,6 +1,41 @@
 //! Pure stable identity keys for jobs, cluster sessions, and tracked projects
 //! shared across `config`, `snapshot`, `fetch_guard`, `notify`, and the macOS app.
 
+/// Cluster-qualified job identifier (`profile|remote/job_id`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct JobCardKey<'a> {
+    /// Optional cluster settings profile (`--profile`).
+    pub profile: Option<&'a str>,
+    /// Optional SSH remote destination (`--remote`).
+    pub remote: Option<&'a str>,
+    /// Slurm or local job ID.
+    pub job_id: &'a str,
+}
+
+impl<'a> JobCardKey<'a> {
+    /// Creates a [`JobCardKey`] from explicit cluster target fields and job ID.
+    #[must_use]
+    pub const fn new(profile: Option<&'a str>, remote: Option<&'a str>, job_id: &'a str) -> Self {
+        Self {
+            profile,
+            remote,
+            job_id,
+        }
+    }
+
+    /// Encodes the cluster scope (`profile|remote`).
+    #[must_use]
+    pub fn cluster_key(self) -> String {
+        job_cluster_key(self.profile, self.remote)
+    }
+
+    /// Encodes the canonical string key (`profile|remote/job_id`).
+    #[must_use]
+    pub fn encode(self) -> String {
+        job_card_key_for(self.profile, self.remote, self.job_id)
+    }
+}
+
 /// Both fields are part of job identity. A literal separator (forbidden
 /// in either validated component) keeps new keys distinct from old keys
 /// that omitted the remote host whenever a profile was present.

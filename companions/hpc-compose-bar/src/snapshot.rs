@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::fs_lock::write_private_atomic;
 pub use crate::fs_lock::{STATE_LOCK_FILE, StateLock};
 pub use crate::keys::{
-    job_card_key, job_card_key_for, job_cluster_key, project_identity_key, session_key,
+    JobCardKey, job_card_key, job_card_key_for, job_cluster_key, project_identity_key, session_key,
 };
 use crate::sanitize::validate_safe_ident;
 use crate::shell::resolved_fix_command;
@@ -489,14 +489,20 @@ impl AlertTransition {
         job_cluster_key(self.profile.as_deref(), self.remote.as_deref())
     }
 
-    /// Cluster-qualified job card key (`<cluster_key>/<job_id>`).
+    /// Typed cluster-qualified key referencing this job card.
     #[must_use]
-    pub fn card_key(&self) -> String {
-        job_card_key_for(
+    pub fn key(&self) -> JobCardKey<'_> {
+        JobCardKey::new(
             self.profile.as_deref(),
             self.remote.as_deref(),
             &self.job_id,
         )
+    }
+
+    /// Cluster-qualified job card key (`<cluster_key>/<job_id>`).
+    #[must_use]
+    pub fn card_key(&self) -> String {
+        self.key().encode()
     }
 }
 
@@ -743,14 +749,20 @@ impl JobCardSnapshot {
         cluster_label(self.profile.as_deref(), self.remote.as_deref())
     }
 
-    /// Cluster-qualified job card key (`<cluster_key>/<job_id>`).
+    /// Typed cluster-qualified key referencing this job card.
     #[must_use]
-    pub fn card_key(&self) -> String {
-        job_card_key_for(
+    pub fn key(&self) -> JobCardKey<'_> {
+        JobCardKey::new(
             self.profile.as_deref(),
             self.remote.as_deref(),
             &self.job_id,
         )
+    }
+
+    /// Cluster-qualified job card key (`<cluster_key>/<job_id>`).
+    #[must_use]
+    pub fn card_key(&self) -> String {
+        self.key().encode()
     }
 
     /// The job waits in the queue: nothing of it has run yet.
@@ -2610,45 +2622,30 @@ pub struct SeenState {
 impl SeenState {
     /// Returns `true` when the identified terminal job has been acknowledged.
     #[must_use]
-    pub fn is_job_seen(&self, profile: Option<&str>, remote: Option<&str>, job_id: &str) -> bool {
-        let key = job_card_key_for(profile, remote, job_id);
-        self.seen_terminal_jobs.contains(&key)
+    pub fn is_job_seen(&self, key: JobCardKey<'_>) -> bool {
+        self.seen_terminal_jobs.contains(&key.encode())
     }
 
     /// Marks the identified terminal job as acknowledged (`ack`).
-    pub fn mark_job_seen(&mut self, profile: Option<&str>, remote: Option<&str>, job_id: &str) {
-        self.seen_terminal_jobs
-            .insert(job_card_key_for(profile, remote, job_id));
+    pub fn mark_job_seen(&mut self, key: JobCardKey<'_>) {
+        self.seen_terminal_jobs.insert(key.encode());
     }
 
     /// Drops the acknowledgment of a job, e.g. once it runs again: it was
     /// for the attempt that ended, not for the next one.
-    pub fn forget_job_seen(&mut self, profile: Option<&str>, remote: Option<&str>, job_id: &str) {
-        self.seen_terminal_jobs
-            .remove(&job_card_key_for(profile, remote, job_id));
+    pub fn forget_job_seen(&mut self, key: JobCardKey<'_>) {
+        self.seen_terminal_jobs.remove(&key.encode());
     }
 
     /// Records a terminal job as already observed so historical retention
     /// eviction never triggers duplicate alerts.
-    pub fn mark_known_terminal_job(
-        &mut self,
-        profile: Option<&str>,
-        remote: Option<&str>,
-        job_id: &str,
-    ) {
-        self.known_terminal_jobs
-            .insert(job_card_key_for(profile, remote, job_id));
+    pub fn mark_known_terminal_job(&mut self, key: JobCardKey<'_>) {
+        self.known_terminal_jobs.insert(key.encode());
     }
 
     /// Removes a job from `known_terminal_jobs` when a requeued job runs again.
-    pub fn forget_known_terminal_job(
-        &mut self,
-        profile: Option<&str>,
-        remote: Option<&str>,
-        job_id: &str,
-    ) {
-        self.known_terminal_jobs
-            .remove(&job_card_key_for(profile, remote, job_id));
+    pub fn forget_known_terminal_job(&mut self, key: JobCardKey<'_>) {
+        self.known_terminal_jobs.remove(&key.encode());
     }
 
     /// Records a definite (`Live` or `AuthRequired`) freshness observation for
@@ -2667,30 +2664,17 @@ impl SeenState {
 
     /// Returns the active snooze deadline for a job if it expires after `now_unix`.
     #[must_use]
-    pub fn snooze_until(
-        &self,
-        profile: Option<&str>,
-        remote: Option<&str>,
-        job_id: &str,
-        now_unix: u64,
-    ) -> Option<u64> {
-        let key = job_card_key_for(profile, remote, job_id);
+    pub fn snooze_until(&self, key: JobCardKey<'_>, now_unix: u64) -> Option<u64> {
         self.snoozed_jobs_until_unix
-            .get(&key)
+            .get(&key.encode())
             .copied()
             .filter(|&until| until > now_unix)
     }
 
     /// Sets or updates the non-urgent alert snooze expiry for a job.
-    pub fn set_job_snooze(
-        &mut self,
-        profile: Option<&str>,
-        remote: Option<&str>,
-        job_id: &str,
-        until_unix: u64,
-    ) {
+    pub fn set_job_snooze(&mut self, key: JobCardKey<'_>, until_unix: u64) {
         self.snoozed_jobs_until_unix
-            .insert(job_card_key_for(profile, remote, job_id), until_unix);
+            .insert(key.encode(), until_unix);
     }
 
     /// Removes snooze entries whose expiry timestamp is at or before `now_unix`.
@@ -2737,27 +2721,28 @@ pub fn save_seen_state(state_dir: &Path, state: &SeenState) -> Result<()> {
     write_private_atomic(state_dir, "brain-state.json", &bytes)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn demo_service(
-    name: &str,
-    status: &str,
+struct DemoServiceSpec<'a> {
+    name: &'a str,
+    status: &'a str,
     ready: bool,
-    readiness_label: Option<&str>,
-    node: &str,
-    depends_on: &[&str],
+    readiness_label: Option<&'a str>,
+    node: &'a str,
+    depends_on: &'a [&'a str],
     exit_code: Option<i32>,
     completes_job: bool,
-) -> ServiceBrief {
+}
+
+fn demo_service(spec: DemoServiceSpec<'_>) -> ServiceBrief {
     ServiceBrief {
-        name: name.to_string(),
-        status: status.to_string(),
-        ready,
-        readiness_label: readiness_label.map(str::to_string),
-        node: Some(node.to_string()),
-        depends_on: depends_on.iter().map(|d| (*d).to_string()).collect(),
+        name: spec.name.to_string(),
+        status: spec.status.to_string(),
+        ready: spec.ready,
+        readiness_label: spec.readiness_label.map(str::to_string),
+        node: Some(spec.node.to_string()),
+        depends_on: spec.depends_on.iter().map(|d| (*d).to_string()).collect(),
         restarts: 0,
-        exit_code,
-        completes_job,
+        exit_code: spec.exit_code,
+        completes_job: spec.completes_job,
         gpu_util_pct: None,
         gpu_count: None,
         waiting_on: Vec::new(),
@@ -2889,36 +2874,36 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
         snoozed_until_unix: None,
         telemetry: None,
         services: vec![
-            demo_service(
-                "redis-cache",
-                "ready",
-                true,
-                Some("tcp:6379"),
-                "node-01",
-                &[],
-                None,
-                false,
-            ),
-            demo_service(
-                "vllm-server",
-                "failed",
-                false,
-                Some("http:8000"),
-                "node-01",
-                &["redis-cache"],
-                Some(137),
-                false,
-            ),
-            demo_service(
-                "lm-eval-client",
-                "stopped",
-                false,
-                None,
-                "node-02",
-                &["vllm-server"],
-                Some(143),
-                true,
-            ),
+            demo_service(DemoServiceSpec {
+                name: "redis-cache",
+                status: "ready",
+                ready: true,
+                readiness_label: Some("tcp:6379"),
+                node: "node-01",
+                depends_on: &[],
+                exit_code: None,
+                completes_job: false,
+            }),
+            demo_service(DemoServiceSpec {
+                name: "vllm-server",
+                status: "failed",
+                ready: false,
+                readiness_label: Some("http:8000"),
+                node: "node-01",
+                depends_on: &["redis-cache"],
+                exit_code: Some(137),
+                completes_job: false,
+            }),
+            demo_service(DemoServiceSpec {
+                name: "lm-eval-client",
+                status: "stopped",
+                ready: false,
+                readiness_label: None,
+                node: "node-02",
+                depends_on: &["vllm-server"],
+                exit_code: Some(143),
+                completes_job: true,
+            }),
         ],
         ..Default::default()
     };
@@ -2997,41 +2982,41 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
             ..Default::default()
         }),
         services: vec![
-            demo_service(
-                "weight-stage",
-                "exited",
-                true,
-                None,
-                "node-01",
-                &[],
-                Some(0),
-                false,
-            ),
+            demo_service(DemoServiceSpec {
+                name: "weight-stage",
+                status: "exited",
+                ready: true,
+                readiness_label: None,
+                node: "node-01",
+                depends_on: &[],
+                exit_code: Some(0),
+                completes_job: false,
+            }),
             with_gpu_share(
-                demo_service(
-                    "trainer-head",
-                    "ready",
-                    true,
-                    Some("tcp:29500"),
-                    "node-01",
-                    &["weight-stage"],
-                    None,
-                    true,
-                ),
+                demo_service(DemoServiceSpec {
+                    name: "trainer-head",
+                    status: "ready",
+                    ready: true,
+                    readiness_label: Some("tcp:29500"),
+                    node: "node-01",
+                    depends_on: &["weight-stage"],
+                    exit_code: None,
+                    completes_job: true,
+                }),
                 98.0,
                 2,
             ),
             with_gpu_share(
-                demo_service(
-                    "trainer-worker",
-                    "running",
-                    true,
-                    None,
-                    "node-02",
-                    &["trainer-head"],
-                    None,
-                    false,
-                ),
+                demo_service(DemoServiceSpec {
+                    name: "trainer-worker",
+                    status: "running",
+                    ready: true,
+                    readiness_label: None,
+                    node: "node-02",
+                    depends_on: &["trainer-head"],
+                    exit_code: None,
+                    completes_job: false,
+                }),
                 86.0,
                 2,
             ),
@@ -3100,29 +3085,29 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
         }),
         services: vec![
             with_gpu_share(
-                demo_service(
-                    "triton-server",
-                    "ready",
-                    true,
-                    Some("http:8000"),
-                    "node-01",
-                    &[],
-                    None,
-                    false,
-                ),
+                demo_service(DemoServiceSpec {
+                    name: "triton-server",
+                    status: "ready",
+                    ready: true,
+                    readiness_label: Some("http:8000"),
+                    node: "node-01",
+                    depends_on: &[],
+                    exit_code: None,
+                    completes_job: false,
+                }),
                 64.0,
                 1,
             ),
-            demo_service(
-                "bench-driver",
-                "running",
-                true,
-                None,
-                "node-02",
-                &["triton-server"],
-                None,
-                true,
-            ),
+            demo_service(DemoServiceSpec {
+                name: "bench-driver",
+                status: "running",
+                ready: true,
+                readiness_label: None,
+                node: "node-02",
+                depends_on: &["triton-server"],
+                exit_code: None,
+                completes_job: true,
+            }),
         ],
         ..Default::default()
     };
@@ -3154,16 +3139,16 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
         seen: false,
         snoozed_until_unix: None,
         telemetry: None,
-        services: vec![demo_service(
-            "tokenizer",
-            "exited",
-            true,
-            None,
-            "node-01",
-            &[],
-            Some(0),
-            true,
-        )],
+        services: vec![demo_service(DemoServiceSpec {
+            name: "tokenizer",
+            status: "exited",
+            ready: true,
+            readiness_label: None,
+            node: "node-01",
+            depends_on: &[],
+            exit_code: Some(0),
+            completes_job: true,
+        })],
         ..Default::default()
     };
     // A service crashed while the job keeps running: action is needed, but
@@ -3221,36 +3206,36 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
             ..TelemetryBrief::default()
         }),
         services: vec![
-            demo_service(
-                "qdrant",
-                "ready",
-                true,
-                Some("http:6333"),
-                "node-01",
-                &[],
-                None,
-                false,
-            ),
-            demo_service(
-                "embedder",
-                "failed",
-                false,
-                Some("http:8080"),
-                "node-02",
-                &["qdrant"],
-                Some(139),
-                false,
-            ),
-            demo_service(
-                "api-gateway",
-                "ready",
-                true,
-                Some("http:8000"),
-                "node-01",
-                &["qdrant", "embedder"],
-                None,
-                true,
-            ),
+            demo_service(DemoServiceSpec {
+                name: "qdrant",
+                status: "ready",
+                ready: true,
+                readiness_label: Some("http:6333"),
+                node: "node-01",
+                depends_on: &[],
+                exit_code: None,
+                completes_job: false,
+            }),
+            demo_service(DemoServiceSpec {
+                name: "embedder",
+                status: "failed",
+                ready: false,
+                readiness_label: Some("http:8080"),
+                node: "node-02",
+                depends_on: &["qdrant"],
+                exit_code: Some(139),
+                completes_job: false,
+            }),
+            demo_service(DemoServiceSpec {
+                name: "api-gateway",
+                status: "ready",
+                ready: true,
+                readiness_label: Some("http:8000"),
+                node: "node-01",
+                depends_on: &["qdrant", "embedder"],
+                exit_code: None,
+                completes_job: true,
+            }),
         ],
         ..running.clone()
     };
@@ -3293,29 +3278,29 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
         }),
         services: vec![
             with_gpu_share(
-                demo_service(
-                    "embed-worker",
-                    "running",
-                    true,
-                    None,
-                    "node-01",
-                    &[],
-                    None,
-                    true,
-                ),
+                demo_service(DemoServiceSpec {
+                    name: "embed-worker",
+                    status: "running",
+                    ready: true,
+                    readiness_label: None,
+                    node: "node-01",
+                    depends_on: &[],
+                    exit_code: None,
+                    completes_job: true,
+                }),
                 100.0,
                 8,
             ),
-            demo_service(
-                "shard-writer",
-                "running",
-                true,
-                None,
-                "node-02",
-                &["embed-worker"],
-                None,
-                false,
-            ),
+            demo_service(DemoServiceSpec {
+                name: "shard-writer",
+                status: "running",
+                ready: true,
+                readiness_label: None,
+                node: "node-02",
+                depends_on: &["embed-worker"],
+                exit_code: None,
+                completes_job: false,
+            }),
         ],
         ..running.clone()
     };
@@ -3355,26 +3340,26 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
             ..TelemetryBrief::default()
         }),
         services: vec![
-            demo_service(
-                "reference-index",
-                "exited",
-                true,
-                None,
-                "node-01",
-                &[],
-                Some(0),
-                false,
-            ),
-            demo_service(
-                "aligner",
-                "running",
-                true,
-                None,
-                "node-01",
-                &["reference-index"],
-                None,
-                true,
-            ),
+            demo_service(DemoServiceSpec {
+                name: "reference-index",
+                status: "exited",
+                ready: true,
+                readiness_label: None,
+                node: "node-01",
+                depends_on: &[],
+                exit_code: Some(0),
+                completes_job: false,
+            }),
+            demo_service(DemoServiceSpec {
+                name: "aligner",
+                status: "running",
+                ready: true,
+                readiness_label: None,
+                node: "node-01",
+                depends_on: &["reference-index"],
+                exit_code: None,
+                completes_job: true,
+            }),
         ],
         ..running.clone()
     };
@@ -3431,29 +3416,29 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
         }),
         services: vec![
             with_gpu_share(
-                demo_service(
-                    "adapter-trainer",
-                    "running",
-                    true,
-                    None,
-                    "hkn0712",
-                    &[],
-                    None,
-                    true,
-                ),
+                demo_service(DemoServiceSpec {
+                    name: "adapter-trainer",
+                    status: "running",
+                    ready: true,
+                    readiness_label: None,
+                    node: "hkn0712",
+                    depends_on: &[],
+                    exit_code: None,
+                    completes_job: true,
+                }),
                 88.0,
                 2,
             ),
-            demo_service(
-                "eval-sidecar",
-                "ready",
-                true,
-                Some("http:9000"),
-                "hkn0712",
-                &["adapter-trainer"],
-                None,
-                false,
-            ),
+            demo_service(DemoServiceSpec {
+                name: "eval-sidecar",
+                status: "ready",
+                ready: true,
+                readiness_label: Some("http:9000"),
+                node: "hkn0712",
+                depends_on: &["adapter-trainer"],
+                exit_code: None,
+                completes_job: false,
+            }),
         ],
         ..running.clone()
     };
@@ -3500,43 +3485,43 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
             ..TelemetryBrief::default()
         }),
         services: vec![
-            demo_service(
-                "model-cache",
-                "exited",
-                true,
-                None,
-                "hkn0518",
-                &[],
-                Some(0),
-                false,
-            ),
+            demo_service(DemoServiceSpec {
+                name: "model-cache",
+                status: "exited",
+                ready: true,
+                readiness_label: None,
+                node: "hkn0518",
+                depends_on: &[],
+                exit_code: Some(0),
+                completes_job: false,
+            }),
             with_gpu_share(
-                demo_service(
-                    "asr-server",
-                    "starting",
-                    false,
-                    Some("http:8000"),
-                    "hkn0518",
-                    &["model-cache"],
-                    None,
-                    false,
-                ),
+                demo_service(DemoServiceSpec {
+                    name: "asr-server",
+                    status: "starting",
+                    ready: false,
+                    readiness_label: Some("http:8000"),
+                    node: "hkn0518",
+                    depends_on: &["model-cache"],
+                    exit_code: None,
+                    completes_job: false,
+                }),
                 4.0,
                 1,
             ),
             // Not started: it waits for `asr-server` to report healthy.
             ServiceBrief {
                 waiting_on: vec!["asr-server".to_string()],
-                ..demo_service(
-                    "batch-client",
-                    "unknown",
-                    false,
-                    None,
-                    "hkn0518",
-                    &["asr-server"],
-                    None,
-                    true,
-                )
+                ..demo_service(DemoServiceSpec {
+                    name: "batch-client",
+                    status: "unknown",
+                    ready: false,
+                    readiness_label: None,
+                    node: "hkn0518",
+                    depends_on: &["asr-server"],
+                    exit_code: None,
+                    completes_job: true,
+                })
             },
         ],
         ..running.clone()
@@ -4910,24 +4895,18 @@ mod tests {
         assert_eq!(found[0].card_key(), "|u@cluster-a/100");
 
         let mut seen = SeenState::default();
-        seen.mark_job_seen(None, Some("u@cluster-a"), "100");
-        assert!(seen.is_job_seen(None, Some("u@cluster-a"), "100"));
-        assert!(!seen.is_job_seen(None, Some("u@cluster-b"), "100"));
-        assert!(!seen.is_job_seen(None, None, "100"));
+        let key_a = JobCardKey::new(None, Some("u@cluster-a"), "100");
+        let key_b = JobCardKey::new(None, Some("u@cluster-b"), "100");
+        let key_local = JobCardKey::new(None, None, "100");
+        seen.mark_job_seen(key_a);
+        assert!(seen.is_job_seen(key_a));
+        assert!(!seen.is_job_seen(key_b));
+        assert!(!seen.is_job_seen(key_local));
 
-        seen.set_job_snooze(None, Some("u@cluster-a"), "100", 5_000);
-        assert_eq!(
-            seen.snooze_until(None, Some("u@cluster-a"), "100", 4_000),
-            Some(5_000)
-        );
-        assert_eq!(
-            seen.snooze_until(None, Some("u@cluster-b"), "100", 4_000),
-            None
-        );
-        assert_eq!(
-            seen.snooze_until(None, Some("u@cluster-a"), "100", 5_000),
-            None
-        );
+        seen.set_job_snooze(key_a, 5_000);
+        assert_eq!(seen.snooze_until(key_a, 4_000), Some(5_000));
+        assert_eq!(seen.snooze_until(key_b, 4_000), None);
+        assert_eq!(seen.snooze_until(key_a, 5_000), None);
         seen.prune_expired_snoozes(5_000);
         assert!(seen.snoozed_jobs_until_unix.is_empty());
     }

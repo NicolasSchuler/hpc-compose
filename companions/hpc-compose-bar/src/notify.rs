@@ -1062,6 +1062,58 @@ fn coalesce(mut burst: Vec<(String, AlertEvent)>) -> Vec<(String, AlertEvent)> {
     vec![(key, ev)]
 }
 
+/// Execution context for one [`dispatch_alerts`] invocation.
+#[derive(Debug, Clone, Copy)]
+pub struct DispatchContext<'a> {
+    /// Directory storing the alert ledger and companion state files.
+    pub state_dir: &'a Path,
+    /// Enabled outbound notification sinks for this dispatch.
+    pub sinks: &'a NotificationSinksConfig,
+    /// Quiet-hours suppression window for non-urgent alerts.
+    pub quiet: &'a QuietHoursConfig,
+    /// Local wall-clock minute of day (`0..1440`).
+    pub minute_of_day: u16,
+    /// Current Unix timestamp in seconds.
+    pub now_unix: u64,
+    /// Whether wake-after-sleep coalescing is active for this poll.
+    pub wake_coalesce: bool,
+    /// External sink binary overrides.
+    pub bins: &'a SinkBinaries,
+}
+
+/// Hard execution timeouts applied to outbound alert sink subprocesses.
+#[derive(Debug, Clone, Copy)]
+pub struct SinkTimeouts {
+    /// Timeout for local desktop/tmux/hook sinks.
+    pub sink: Duration,
+    /// Hard wall-clock timeout for `curl` ntfy delivery.
+    pub ntfy: Duration,
+}
+
+impl Default for SinkTimeouts {
+    fn default() -> Self {
+        Self {
+            sink: SINK_TIMEOUT,
+            ntfy: NTFY_HARD_TIMEOUT,
+        }
+    }
+}
+
+/// Configuration and environment context for dispatching a poll's alerts.
+#[derive(Debug, Clone, Copy)]
+pub struct PollAlertContext<'a> {
+    /// Loaded `hpc-compose-bar` configuration.
+    pub config: &'a BarConfig,
+    /// Directory storing `snapshot.json`, `brain-state.json`, and the ledger.
+    pub state_dir: &'a Path,
+    /// Local minute of day (`None` disables quiet-hours suppression).
+    pub local_minute: Option<u16>,
+    /// Whether local desktop sinks (`macos`, `linux_notify`) are enabled.
+    pub desktop: bool,
+    /// External sink binary overrides.
+    pub bins: &'a SinkBinaries,
+}
+
 /// Records every new event in `notifications-ledger.jsonl` **before**
 /// dispatching to the configured sinks, and delivers alerts that earlier
 /// dispatches held back. The ledger is read, changed, and replaced under an
@@ -1107,31 +1159,12 @@ fn coalesce(mut burst: Vec<(String, AlertEvent)>) -> Vec<(String, AlertEvent)> {
 ///
 /// Alerts not already delivered directly by the macOS desktop sink are
 /// returned in [`DispatchReport::released_alerts`] for the macOS app.
-#[allow(clippy::too_many_arguments)]
 pub fn dispatch_alerts(
-    state_dir: &Path,
-    sinks: &NotificationSinksConfig,
-    quiet: &QuietHoursConfig,
-    minute_of_day: u16,
-    now_unix: u64,
-    wake_coalesce: bool,
+    ctx: &DispatchContext<'_>,
     events: &[AlertEvent],
     observed: &ObservedStates,
-    bins: &SinkBinaries,
 ) -> Result<DispatchReport> {
-    let (report, _) = dispatch_alerts_inner(
-        state_dir,
-        sinks,
-        quiet,
-        minute_of_day,
-        now_unix,
-        wake_coalesce,
-        events,
-        observed,
-        bins,
-        SINK_TIMEOUT,
-        NTFY_HARD_TIMEOUT,
-    )?;
+    let (report, _) = dispatch_alerts_inner(ctx, events, observed, SinkTimeouts::default())?;
     Ok(report)
 }
 
@@ -1141,16 +1174,19 @@ struct PreparedDispatch {
     next_deferred_release_unix: Option<u64>,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn prepare_dispatch_batch(
-    state_dir: &Path,
-    quiet: &QuietHoursConfig,
-    minute_of_day: u16,
-    now_unix: u64,
-    wake_coalesce: bool,
+    ctx: &DispatchContext<'_>,
     events: &[AlertEvent],
     observed: &ObservedStates,
 ) -> Result<PreparedDispatch> {
+    let DispatchContext {
+        state_dir,
+        quiet,
+        minute_of_day,
+        now_unix,
+        wake_coalesce,
+        ..
+    } = *ctx;
     ensure_private_dir(state_dir)?;
     let ledger_path = state_dir.join(LEDGER_FILE);
     let mut snoozed = observed.snoozed_until.clone();
@@ -1218,13 +1254,20 @@ fn pre_sink_banner_alerts(
 
 fn deliver_dispatch_batch(
     dispatch_batch: Vec<(String, AlertEvent)>,
-    sinks: &NotificationSinksConfig,
-    now_unix: u64,
-    bins: &SinkBinaries,
-    sink_timeout: Duration,
-    ntfy_timeout: Duration,
+    ctx: &DispatchContext<'_>,
+    timeouts: SinkTimeouts,
     report: &mut DispatchReport,
 ) -> Result<()> {
+    let DispatchContext {
+        sinks,
+        now_unix,
+        bins,
+        ..
+    } = *ctx;
+    let SinkTimeouts {
+        sink: sink_timeout,
+        ntfy: ntfy_timeout,
+    } = timeouts;
     for (raw_key, raw_ev) in dispatch_batch {
         report.dispatched_events += 1;
         // Neutral text for every sink and every field: no control or bidi
@@ -1393,81 +1436,55 @@ fn deliver_dispatch_batch(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn dispatch_alerts_inner(
-    state_dir: &Path,
-    sinks: &NotificationSinksConfig,
-    quiet: &QuietHoursConfig,
-    minute_of_day: u16,
-    now_unix: u64,
-    wake_coalesce: bool,
+    ctx: &DispatchContext<'_>,
     events: &[AlertEvent],
     observed: &ObservedStates,
-    bins: &SinkBinaries,
-    sink_timeout: Duration,
-    ntfy_timeout: Duration,
+    timeouts: SinkTimeouts,
 ) -> Result<(DispatchReport, Option<u64>)> {
     let PreparedDispatch {
         batch: dispatch_batch,
         mut report,
         next_deferred_release_unix,
-    } = prepare_dispatch_batch(
-        state_dir,
-        quiet,
-        minute_of_day,
-        now_unix,
-        wake_coalesce,
-        events,
-        observed,
-    )?;
-    deliver_dispatch_batch(
-        dispatch_batch,
-        sinks,
-        now_unix,
-        bins,
-        sink_timeout,
-        ntfy_timeout,
-        &mut report,
-    )?;
+    } = prepare_dispatch_batch(ctx, events, observed)?;
+    deliver_dispatch_batch(dispatch_batch, ctx, timeouts, &mut report)?;
     Ok((report, next_deferred_release_unix))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn dispatch_poll_alerts_with_schedule(
-    config: &BarConfig,
-    state_dir: &Path,
-    snapshot: &BarSnapshot,
-    transitions: &[AlertTransition],
-    session_transitions: &[SessionTransition],
-    local_minute: Option<u16>,
-    desktop: bool,
-    bins: &SinkBinaries,
+    ctx: &PollAlertContext<'_>,
+    outcome: &PollOutcome,
 ) -> Result<(DispatchReport, Option<u64>)> {
-    let events: Vec<AlertEvent> = transitions
+    let events: Vec<AlertEvent> = outcome
+        .new_transitions
         .iter()
         .map(alert_event_from_transition)
         .chain(
-            session_transitions
+            outcome
+                .new_session_transitions
                 .iter()
                 .map(alert_event_from_session_transition),
         )
         .collect();
     let quiet = QuietHoursConfig {
-        enabled: config.quiet_hours.enabled && local_minute.is_some(),
-        ..config.quiet_hours.clone()
+        enabled: ctx.config.quiet_hours.enabled && ctx.local_minute.is_some(),
+        ..ctx.config.quiet_hours.clone()
+    };
+    let effective_sinks = sinks_for_poll(&ctx.config.notifications, ctx.desktop);
+    let dispatch_ctx = DispatchContext {
+        state_dir: ctx.state_dir,
+        sinks: &effective_sinks,
+        quiet: &quiet,
+        minute_of_day: ctx.local_minute.unwrap_or(0),
+        now_unix: outcome.snapshot.generated_at_unix,
+        wake_coalesce: outcome.snapshot.coalesced_wake_events > 0,
+        bins: ctx.bins,
     };
     dispatch_alerts_inner(
-        state_dir,
-        &sinks_for_poll(&config.notifications, desktop),
-        &quiet,
-        local_minute.unwrap_or(0),
-        snapshot.generated_at_unix,
-        snapshot.coalesced_wake_events > 0,
+        &dispatch_ctx,
         &events,
-        &ObservedStates::from_snapshot(snapshot),
-        bins,
-        SINK_TIMEOUT,
-        NTFY_HARD_TIMEOUT,
+        &ObservedStates::from_snapshot(&outcome.snapshot),
+        SinkTimeouts::default(),
     )
 }
 
@@ -1477,28 +1494,15 @@ fn dispatch_poll_alerts_with_schedule(
 /// poll, including one without new transitions, because that is when
 /// held-back alerts are settled.
 ///
-/// `local_minute` is the local minute of day (see [`local_minute_of_day`]).
+/// `ctx.local_minute` is the local minute of day (see [`local_minute_of_day`]).
 /// Without a clock reading quiet hours cannot be evaluated, so alerts are
-/// delivered rather than held back. With `desktop = false` the desktop sinks
-/// are skipped (see [`sinks_for_poll`]).
+/// delivered rather than held back. With `ctx.desktop = false` the desktop
+/// sinks are skipped (see [`sinks_for_poll`]).
 pub fn dispatch_poll_alerts(
-    config: &BarConfig,
-    state_dir: &Path,
+    ctx: &PollAlertContext<'_>,
     outcome: &PollOutcome,
-    local_minute: Option<u16>,
-    desktop: bool,
-    bins: &SinkBinaries,
 ) -> Result<DispatchReport> {
-    let (report, _) = dispatch_poll_alerts_with_schedule(
-        config,
-        state_dir,
-        &outcome.snapshot,
-        &outcome.new_transitions,
-        &outcome.new_session_transitions,
-        local_minute,
-        desktop,
-        bins,
-    )?;
+    let (report, _) = dispatch_poll_alerts_with_schedule(ctx, outcome)?;
     Ok(report)
 }
 
@@ -1566,23 +1570,11 @@ fn merge_pending_session_transitions(
 /// preserved in `brain-state.json` so the next poll replays them cleanly on
 /// recovery without losing alerts, while leaving `snapshot.json` intact.
 pub fn dispatch_and_record_poll_alerts(
-    config: &BarConfig,
-    state_dir: &Path,
+    ctx: &PollAlertContext<'_>,
     outcome: &mut PollOutcome,
-    local_minute: Option<u16>,
-    desktop: bool,
-    bins: &SinkBinaries,
 ) -> Result<DispatchReport> {
-    let lock = StateLock::acquire(state_dir)?;
-    dispatch_and_record_poll_alerts_with_lock(
-        config,
-        state_dir,
-        outcome,
-        local_minute,
-        desktop,
-        bins,
-        &lock,
-    )
+    let lock = StateLock::acquire(ctx.state_dir)?;
+    dispatch_and_record_poll_alerts_with_lock(ctx, outcome, &lock)
 }
 
 /// Same as [`dispatch_and_record_poll_alerts`], reusing an already-held
@@ -1593,16 +1585,18 @@ pub fn dispatch_and_record_poll_alerts(
 /// (`tmux`, `notify-send`, `ntfy`, `shell_hook`) whenever the macOS desktop
 /// sink is not taking the alert directly, so a process kill mid-sink can never
 /// permanently drop banner alerts after their ledger keys were recorded.
-#[allow(clippy::too_many_arguments)]
 pub fn dispatch_and_record_poll_alerts_with_lock(
-    config: &BarConfig,
-    state_dir: &Path,
+    ctx: &PollAlertContext<'_>,
     outcome: &mut PollOutcome,
-    local_minute: Option<u16>,
-    desktop: bool,
-    bins: &SinkBinaries,
     _lock: &StateLock,
 ) -> Result<DispatchReport> {
+    let PollAlertContext {
+        config,
+        state_dir,
+        local_minute,
+        desktop,
+        bins,
+    } = *ctx;
     let now_unix = outcome.snapshot.generated_at_unix;
     let mut seen = load_seen_state(state_dir);
     let combined_jobs = merge_pending_job_transitions(
@@ -1630,20 +1624,21 @@ pub fn dispatch_and_record_poll_alerts_with_lock(
     };
     let effective_sinks = sinks_for_poll(&config.notifications, desktop);
     let observed = ObservedStates::from_snapshot(&outcome.snapshot);
+    let dispatch_ctx = DispatchContext {
+        state_dir,
+        sinks: &effective_sinks,
+        quiet: &quiet,
+        minute_of_day: local_minute.unwrap_or(0),
+        now_unix,
+        wake_coalesce: outcome.snapshot.coalesced_wake_events > 0,
+        bins,
+    };
 
     let PreparedDispatch {
         batch: dispatch_batch,
         mut report,
         next_deferred_release_unix: next_deferred,
-    } = match prepare_dispatch_batch(
-        state_dir,
-        &quiet,
-        local_minute.unwrap_or(0),
-        now_unix,
-        outcome.snapshot.coalesced_wake_events > 0,
-        &events,
-        &observed,
-    ) {
+    } = match prepare_dispatch_batch(&dispatch_ctx, &events, &observed) {
         Ok(res) => res,
         Err(err) => {
             if !combined_jobs.is_empty() || !combined_sessions.is_empty() {
@@ -1693,11 +1688,8 @@ pub fn dispatch_and_record_poll_alerts_with_lock(
 
     deliver_dispatch_batch(
         dispatch_batch,
-        &effective_sinks,
-        now_unix,
-        bins,
-        SINK_TIMEOUT,
-        NTFY_HARD_TIMEOUT,
+        &dispatch_ctx,
+        SinkTimeouts::default(),
         &mut report,
     )?;
 
@@ -2090,7 +2082,17 @@ mod tests {
         let quiet = QuietHoursConfig::default();
         let observed = holding(&events.iter().collect::<Vec<_>>());
         dispatch_alerts(
-            state, sinks, &quiet, minute, now, false, events, &observed, bins,
+            &DispatchContext {
+                state_dir: state,
+                sinks,
+                quiet: &quiet,
+                minute_of_day: minute,
+                now_unix: now,
+                wake_coalesce: false,
+                bins,
+            },
+            events,
+            &observed,
         )
         .unwrap()
     }
@@ -2132,16 +2134,19 @@ mod tests {
             events: &[AlertEvent],
             observed: &ObservedStates,
         ) -> DispatchReport {
+            let quiet = QuietHoursConfig::default();
             dispatch_alerts(
-                &self.state,
-                &self.sinks,
-                &QuietHoursConfig::default(),
-                minute,
-                now,
-                wake_coalesce,
+                &DispatchContext {
+                    state_dir: &self.state,
+                    sinks: &self.sinks,
+                    quiet: &quiet,
+                    minute_of_day: minute,
+                    now_unix: now,
+                    wake_coalesce,
+                    bins: &self.bins,
+                },
                 events,
                 observed,
-                &self.bins,
             )
             .unwrap()
         }
@@ -3837,9 +3842,17 @@ mod tests {
 
         // Quiet hours: both alerts are held back, so the snapshot lists none.
         let mut held = polled(&state, night, vec![degraded], vec![sign_in.clone()]);
-        let report =
-            dispatch_and_record_poll_alerts(&config, &state, &mut held, Some(NIGHT), false, &bins)
-                .unwrap();
+        let report = dispatch_and_record_poll_alerts(
+            &PollAlertContext {
+                config: &config,
+                state_dir: &state,
+                local_minute: Some(NIGHT),
+                desktop: false,
+                bins: &bins,
+            },
+            &mut held,
+        )
+        .unwrap();
         assert_eq!(report.quiet_suppressed_events, 2);
         assert!(report.released_alerts.is_empty() && held.snapshot.banner_alerts.is_empty());
         assert_eq!(
@@ -3852,12 +3865,14 @@ mod tests {
         let morning_at = night + 9 * 3_600;
         let mut morning = polled(&state, morning_at, Vec::new(), Vec::new());
         let report = dispatch_and_record_poll_alerts(
-            &config,
-            &state,
+            &PollAlertContext {
+                config: &config,
+                state_dir: &state,
+                local_minute: Some(8 * 60),
+                desktop: false,
+                bins: &bins,
+            },
             &mut morning,
-            Some(8 * 60),
-            false,
-            &bins,
         )
         .unwrap();
         assert_eq!(
@@ -3905,8 +3920,17 @@ mod tests {
             vec![sign_in_alert],
             "carried over by the poll itself"
         );
-        dispatch_and_record_poll_alerts(&config, &state, &mut later, Some(8 * 60), true, &bins)
-            .unwrap();
+        dispatch_and_record_poll_alerts(
+            &PollAlertContext {
+                config: &config,
+                state_dir: &state,
+                local_minute: Some(8 * 60),
+                desktop: true,
+                bins: &bins,
+            },
+            &mut later,
+        )
+        .unwrap();
         let listed = |snapshot: &BarSnapshot| -> Vec<(String, Option<String>)> {
             snapshot
                 .banner_alerts
@@ -3937,12 +3961,14 @@ mod tests {
         );
         let written_by_the_poll = fs::read(state.join("snapshot.json")).unwrap();
         let report = dispatch_and_record_poll_alerts(
-            &config,
-            &state,
+            &PollAlertContext {
+                config: &config,
+                state_dir: &state,
+                local_minute: Some(8 * 60 + 10),
+                desktop: false,
+                bins: &bins,
+            },
             &mut expired,
-            Some(8 * 60 + 10),
-            false,
-            &bins,
         )
         .unwrap();
         assert_eq!(report, DispatchReport::default());
@@ -3978,13 +4004,17 @@ mod tests {
         let mut outcome = polled(&state, 1_700_000_000, vec![failed], Vec::new());
         let written_by_the_poll = fs::read(state.join("snapshot.json")).unwrap();
 
+        let cfg = BarConfig::default();
+        let bins = SinkBinaries::default();
         let result = dispatch_and_record_poll_alerts(
-            &BarConfig::default(),
-            &state,
+            &PollAlertContext {
+                config: &cfg,
+                state_dir: &state,
+                local_minute: Some(DAYTIME),
+                desktop: false,
+                bins: &bins,
+            },
             &mut outcome,
-            Some(DAYTIME),
-            false,
-            &SinkBinaries::default(),
         );
         assert!(result.is_err(), "the dispatch reports its failure");
         assert!(outcome.snapshot.banner_alerts.is_empty());
@@ -4341,12 +4371,14 @@ mod tests {
         // itself), so only the shell hook is a sink.
         let state = tmp.path().join("state");
         let held = dispatch_poll_alerts(
-            &config,
-            &state,
+            &PollAlertContext {
+                config: &config,
+                state_dir: &state,
+                local_minute: Some(NIGHT),
+                desktop: false,
+                bins: &bins,
+            },
             &detected(demo_snapshot(night)),
-            Some(NIGHT),
-            false,
-            &bins,
         )
         .unwrap();
         assert_eq!(
@@ -4357,12 +4389,14 @@ mod tests {
 
         // The morning poll detects nothing new, and still delivers them.
         let morning = dispatch_poll_alerts(
-            &config,
-            &state,
+            &PollAlertContext {
+                config: &config,
+                state_dir: &state,
+                local_minute: Some(8 * 60),
+                desktop: false,
+                bins: &bins,
+            },
             &nothing_new(demo_snapshot(night + 9 * 3_600)),
-            Some(8 * 60),
-            false,
-            &bins,
         )
         .unwrap();
         assert_eq!(
@@ -4387,12 +4421,14 @@ mod tests {
         // alerts go out at once, here through the desktop sink as well.
         let no_clock_state = tmp.path().join("no-clock");
         let at_once = dispatch_poll_alerts(
-            &config,
-            &no_clock_state,
+            &PollAlertContext {
+                config: &config,
+                state_dir: &no_clock_state,
+                local_minute: None,
+                desktop: true,
+                bins: &bins,
+            },
             &detected(demo_snapshot(night)),
-            None,
-            true,
-            &bins,
         )
         .unwrap();
         assert_eq!(
@@ -4722,7 +4758,10 @@ mod tests {
     fn snooze_suppresses_non_urgent_alerts_but_never_urgent_alerts() {
         let fx = Fixture::new();
         let mut seen = load_seen_state(&fx.state);
-        seen.set_job_snooze(Some("haicore"), None, "4242140", 2_000);
+        seen.set_job_snooze(
+            crate::snapshot::JobCardKey::new(Some("haicore"), None, "4242140"),
+            2_000,
+        );
         save_seen_state(&fx.state, &seen).unwrap();
 
         let scoped_alert = |kind, urgent, at| AlertEvent {
@@ -4776,9 +4815,17 @@ mod tests {
             urgent: false,
         };
         let mut held = polled(&state, night, vec![degraded], Vec::new());
-        let report =
-            dispatch_and_record_poll_alerts(&config, &state, &mut held, Some(NIGHT), false, &bins)
-                .unwrap();
+        let report = dispatch_and_record_poll_alerts(
+            &PollAlertContext {
+                config: &config,
+                state_dir: &state,
+                local_minute: Some(NIGHT),
+                desktop: false,
+                bins: &bins,
+            },
+            &mut held,
+        )
+        .unwrap();
         assert_eq!(report.quiet_suppressed_events, 1);
         let wake = held
             .snapshot
@@ -4798,12 +4845,14 @@ mod tests {
         let mut morning = polled(&state, morning_at, Vec::new(), Vec::new());
         morning.snapshot.next_deferred_release_unix = Some(wake);
         let r2 = dispatch_and_record_poll_alerts(
-            &config,
-            &state,
+            &PollAlertContext {
+                config: &config,
+                state_dir: &state,
+                local_minute: Some(MORNING),
+                desktop: false,
+                bins: &bins,
+            },
             &mut morning,
-            Some(MORNING),
-            false,
-            &bins,
         )
         .unwrap();
         assert_eq!(r2.deferred_delivered_events, 1);
@@ -4817,49 +4866,52 @@ mod tests {
         let fx = Fixture::new();
         let quiet = QuietHoursConfig::default();
         let (_, s1) = dispatch_alerts_inner(
-            &fx.state,
-            &fx.sinks,
-            &quiet,
-            DAYTIME,
-            1_000,
-            false,
+            &DispatchContext {
+                state_dir: &fx.state,
+                sinks: &fx.sinks,
+                quiet: &quiet,
+                minute_of_day: DAYTIME,
+                now_unix: 1_000,
+                wake_coalesce: false,
+                bins: &fx.bins,
+            },
             &[job_event("job.degraded", false, 1_000)],
             &holding(&[&job_event("job.degraded", false, 1_000)]),
-            &fx.bins,
-            SINK_TIMEOUT,
-            NTFY_HARD_TIMEOUT,
+            SinkTimeouts::default(),
         )
         .unwrap();
         assert_eq!(s1, None);
         fx.send(DAYTIME, 1_200, &[job_event("job.recovered", false, 1_200)]);
         let again = job_event("job.degraded", false, 1_400);
         let (_, s2) = dispatch_alerts_inner(
-            &fx.state,
-            &fx.sinks,
-            &quiet,
-            DAYTIME,
-            1_400,
-            false,
+            &DispatchContext {
+                state_dir: &fx.state,
+                sinks: &fx.sinks,
+                quiet: &quiet,
+                minute_of_day: DAYTIME,
+                now_unix: 1_400,
+                wake_coalesce: false,
+                bins: &fx.bins,
+            },
             std::slice::from_ref(&again),
             &holding(&[&again]),
-            &fx.bins,
-            SINK_TIMEOUT,
-            NTFY_HARD_TIMEOUT,
+            SinkTimeouts::default(),
         )
         .unwrap();
         assert_eq!(s2, Some(1_000 + FLAP_COOLDOWN_SECONDS));
         let (r3, s3) = dispatch_alerts_inner(
-            &fx.state,
-            &fx.sinks,
-            &quiet,
-            DAYTIME,
-            1_000 + FLAP_COOLDOWN_SECONDS,
-            false,
+            &DispatchContext {
+                state_dir: &fx.state,
+                sinks: &fx.sinks,
+                quiet: &quiet,
+                minute_of_day: DAYTIME,
+                now_unix: 1_000 + FLAP_COOLDOWN_SECONDS,
+                wake_coalesce: false,
+                bins: &fx.bins,
+            },
             &[],
             &holding(&[&again]),
-            &fx.bins,
-            SINK_TIMEOUT,
-            NTFY_HARD_TIMEOUT,
+            SinkTimeouts::default(),
         )
         .unwrap();
         assert_eq!(r3.deferred_delivered_events, 1);
@@ -4883,13 +4935,17 @@ mod tests {
             urgent: true,
         };
         let mut first = polled(&state, 1_700_000_000, vec![failed], Vec::new());
+        let default_cfg = BarConfig::default();
+        let default_bins = SinkBinaries::default();
         let err = dispatch_and_record_poll_alerts(
-            &BarConfig::default(),
-            &state,
+            &PollAlertContext {
+                config: &default_cfg,
+                state_dir: &state,
+                local_minute: Some(DAYTIME),
+                desktop: false,
+                bins: &default_bins,
+            },
             &mut first,
-            Some(DAYTIME),
-            false,
-            &SinkBinaries::default(),
         );
         assert!(err.is_err());
         assert_eq!(load_seen_state(&state).pending_transitions.len(), 1);
@@ -4899,12 +4955,14 @@ mod tests {
         fs::remove_dir_all(state.join(LEDGER_FILE)).unwrap();
         let mut recovered = polled(&state, 1_700_000_030, Vec::new(), Vec::new());
         let report = dispatch_and_record_poll_alerts(
-            &BarConfig::default(),
-            &state,
+            &PollAlertContext {
+                config: &default_cfg,
+                state_dir: &state,
+                local_minute: Some(DAYTIME),
+                desktop: false,
+                bins: &default_bins,
+            },
             &mut recovered,
-            Some(DAYTIME),
-            false,
-            &SinkBinaries::default(),
         )
         .unwrap();
         assert_eq!(report.dispatched_events, 1);
@@ -5052,18 +5110,25 @@ mod tests {
             ..NotificationSinksConfig::default()
         };
         let t0 = Instant::now();
+        let hung_state = tmp.path().join("state-hung");
+        let default_quiet = QuietHoursConfig::default();
+        let default_bins = SinkBinaries::default();
         let (r_hung, _) = dispatch_alerts_inner(
-            &tmp.path().join("state-hung"),
-            &hung_sinks,
-            &QuietHoursConfig::default(),
-            DAYTIME,
-            2_000,
-            false,
+            &DispatchContext {
+                state_dir: &hung_state,
+                sinks: &hung_sinks,
+                quiet: &default_quiet,
+                minute_of_day: DAYTIME,
+                now_unix: 2_000,
+                wake_coalesce: false,
+                bins: &default_bins,
+            },
             &[named_job_event("500", "hung", "job.failed", 2_000)],
             &ObservedStates::default(),
-            &SinkBinaries::default(),
-            Duration::from_millis(120),
-            Duration::from_millis(120),
+            SinkTimeouts {
+                sink: Duration::from_millis(120),
+                ntfy: Duration::from_millis(120),
+            },
         )
         .unwrap();
         assert_eq!(r_hung.sink_invocations, 1);
@@ -5103,13 +5168,16 @@ mod tests {
         config.quiet_hours.enabled = false;
         config.notifications.shell_hook = Some(vec![hook.display().to_string()]);
 
+        let default_bins = SinkBinaries::default();
         let report = dispatch_and_record_poll_alerts(
-            &config,
-            &state,
+            &PollAlertContext {
+                config: &config,
+                state_dir: &state,
+                local_minute: Some(DAYTIME),
+                desktop: false,
+                bins: &default_bins,
+            },
             &mut outcome,
-            Some(DAYTIME),
-            false,
-            &SinkBinaries::default(),
         )
         .unwrap();
 

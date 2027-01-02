@@ -199,10 +199,12 @@ impl HandOffTarget {
             return build_handoff_argv(
                 bin,
                 self.action,
-                job,
-                profile,
-                remote,
-                self.service.as_deref(),
+                HandOffSpec {
+                    job_id: job,
+                    profile,
+                    remote,
+                    service: self.service.as_deref(),
+                },
             );
         }
 
@@ -234,8 +236,16 @@ impl HandOffTarget {
             Ok(canonical)
         };
         let canonical_file = check_file(file)?;
-        let mut status =
-            build_handoff_argv(bin, HandOffAction::Status, job, profile, remote, None)?;
+        let mut status = build_handoff_argv(
+            bin,
+            HandOffAction::Status,
+            HandOffSpec {
+                job_id: job,
+                profile,
+                remote,
+                service: None,
+            },
+        )?;
         status.extend([
             "-f".into(),
             file.to_str().context("invalid Compose path")?.into(),
@@ -311,9 +321,23 @@ impl HandOffTarget {
     }
 }
 
+/// Validated target fields for building an argv-only `hpc-compose` hand-off
+/// command via [`build_handoff_argv`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HandOffSpec<'a> {
+    /// Tracked Slurm or local job ID (`--job-id`).
+    pub job_id: Option<&'a str>,
+    /// Cluster settings profile (`--profile`).
+    pub profile: Option<&'a str>,
+    /// SSH login destination (`--remote=<host>`, or `Some("")` for bare `--remote`).
+    pub remote: Option<&'a str>,
+    /// Service name within the job (`logs`, `shell`, or `restart`).
+    pub service: Option<&'a str>,
+}
+
 /// Constructs an argv array for `hpc-compose` without ever passing `--yes`.
 ///
-/// `profile` and `remote` are carried separately:
+/// `profile` and `remote` in `spec` are carried separately:
 /// - `--profile <p>` is emitted only when `profile` is `Some`.
 /// - `--remote=<host>` is emitted when `remote` is `Some(host)` (non-empty), or
 ///   bare `--remote` when `remote` is `Some("")` (explicitly remote using the
@@ -322,11 +346,14 @@ impl HandOffTarget {
 pub fn build_handoff_argv(
     hpc_compose_bin: &str,
     action: HandOffAction,
-    job_id: Option<&str>,
-    profile: Option<&str>,
-    remote: Option<&str>,
-    service: Option<&str>,
+    spec: HandOffSpec<'_>,
 ) -> Result<Vec<String>> {
+    let HandOffSpec {
+        job_id,
+        profile,
+        remote,
+        service,
+    } = spec;
     if let Some(jid) = job_id {
         validate_job_id(jid)?;
     }
@@ -643,10 +670,12 @@ mod tests {
             let argv = build_handoff_argv(
                 "hpc-compose",
                 act,
-                Some("4242137"),
-                Some("haicore"),
-                Some("researcher@haicore.example"),
-                Some("server"),
+                HandOffSpec {
+                    job_id: Some("4242137"),
+                    profile: Some("haicore"),
+                    remote: Some("researcher@haicore.example"),
+                    service: Some("server"),
+                },
             )
             .unwrap();
             assert!(!argv.iter().any(|a| a == "--yes" || a == "-y"), "{argv:?}");
@@ -656,10 +685,10 @@ mod tests {
             build_handoff_argv(
                 "hpc-compose",
                 HandOffAction::Watch,
-                Some("12;evil"),
-                None,
-                None,
-                None,
+                HandOffSpec {
+                    job_id: Some("12;evil"),
+                    ..HandOffSpec::default()
+                },
             )
             .is_err()
         );
@@ -667,10 +696,11 @@ mod tests {
             build_handoff_argv(
                 "hpc-compose",
                 HandOffAction::Restart,
-                Some("4242137"),
-                None,
-                None,
-                Some("--all"),
+                HandOffSpec {
+                    job_id: Some("4242137"),
+                    service: Some("--all"),
+                    ..HandOffSpec::default()
+                },
             )
             .is_err()
         );
@@ -678,10 +708,11 @@ mod tests {
             build_handoff_argv(
                 "hpc-compose",
                 HandOffAction::Watch,
-                Some("4242137"),
-                None,
-                Some("-oProxyCommand=evil"),
-                None,
+                HandOffSpec {
+                    job_id: Some("4242137"),
+                    remote: Some("-oProxyCommand=evil"),
+                    ..HandOffSpec::default()
+                },
             )
             .is_err()
         );
@@ -692,10 +723,12 @@ mod tests {
         let logs = build_handoff_argv(
             "hpc-compose",
             HandOffAction::Logs,
-            Some("4242155"),
-            Some("haicore"),
-            Some("researcher@haicore.example"),
-            Some("trainer-head"),
+            HandOffSpec {
+                job_id: Some("4242155"),
+                profile: Some("haicore"),
+                remote: Some("researcher@haicore.example"),
+                service: Some("trainer-head"),
+            },
         )
         .unwrap();
         assert_eq!(
@@ -707,10 +740,12 @@ mod tests {
         let local_prof = build_handoff_argv(
             "hpc-compose",
             HandOffAction::Logs,
-            Some("4242155"),
-            Some("local_gpu"),
-            None,
-            Some("trainer-head"),
+            HandOffSpec {
+                job_id: Some("4242155"),
+                profile: Some("local_gpu"),
+                remote: None,
+                service: Some("trainer-head"),
+            },
         )
         .unwrap();
         assert_eq!(
@@ -722,10 +757,12 @@ mod tests {
         let bare_remote = build_handoff_argv(
             "hpc-compose",
             HandOffAction::Status,
-            Some("4242155"),
-            Some("haicore"),
-            Some(""),
-            None,
+            HandOffSpec {
+                job_id: Some("4242155"),
+                profile: Some("haicore"),
+                remote: Some(""),
+                service: None,
+            },
         )
         .unwrap();
         assert_eq!(
@@ -737,10 +774,12 @@ mod tests {
         let restart = build_handoff_argv(
             "hpc-compose",
             HandOffAction::Restart,
-            Some("4242155"),
-            Some("haicore"),
-            Some("u@host"),
-            Some("vllm"),
+            HandOffSpec {
+                job_id: Some("4242155"),
+                profile: Some("haicore"),
+                remote: Some("u@host"),
+                service: Some("vllm"),
+            },
         )
         .unwrap();
         assert_eq!(
@@ -760,10 +799,10 @@ mod tests {
         let restart_all = build_handoff_argv(
             "hpc-compose",
             HandOffAction::Restart,
-            Some("4242155"),
-            None,
-            None,
-            None,
+            HandOffSpec {
+                job_id: Some("4242155"),
+                ..HandOffSpec::default()
+            },
         )
         .unwrap();
         assert_eq!(
@@ -778,10 +817,12 @@ mod tests {
                 build_handoff_argv(
                     "hpc-compose",
                     HandOffAction::Rerun,
-                    id,
-                    Some("haicore"),
-                    Some("u@host"),
-                    None,
+                    HandOffSpec {
+                        job_id: id,
+                        profile: Some("haicore"),
+                        remote: Some("u@host"),
+                        service: None,
+                    },
                 )
                 .is_err()
             );
@@ -791,10 +832,10 @@ mod tests {
         let login_remote_only = build_handoff_argv(
             "hpc-compose",
             HandOffAction::RemoteLogin,
-            None,
-            None,
-            Some("u@login.example"),
-            None,
+            HandOffSpec {
+                remote: Some("u@login.example"),
+                ..HandOffSpec::default()
+            },
         )
         .unwrap();
         assert_eq!(
@@ -805,10 +846,11 @@ mod tests {
         let shell = build_handoff_argv(
             "hpc-compose",
             HandOffAction::Shell,
-            Some("4242155"),
-            None,
-            None,
-            Some("trainer-head"),
+            HandOffSpec {
+                job_id: Some("4242155"),
+                service: Some("trainer-head"),
+                ..HandOffSpec::default()
+            },
         )
         .unwrap();
         assert_eq!(
@@ -820,10 +862,10 @@ mod tests {
             build_handoff_argv(
                 "hpc-compose",
                 HandOffAction::Shell,
-                Some("1"),
-                None,
-                None,
-                None,
+                HandOffSpec {
+                    job_id: Some("1"),
+                    ..HandOffSpec::default()
+                },
             )
             .is_err()
         );
@@ -831,10 +873,10 @@ mod tests {
             build_handoff_argv(
                 "hpc-compose",
                 HandOffAction::Logs,
-                None,
-                None,
-                None,
-                Some("a;rm"),
+                HandOffSpec {
+                    service: Some("a;rm"),
+                    ..HandOffSpec::default()
+                },
             )
             .is_err()
         );
