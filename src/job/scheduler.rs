@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::time_util::system_time_to_unix;
 
-use super::model::{SchedulerSource, SubmissionBackend, SubmissionRecord};
+pub use super::model::JobState;
+use super::model::{
+    SchedulerSource, SubmissionBackend, SubmissionRecord, normalize_scheduler_state,
+};
 use super::runtime_state::{
     FailurePolicyMode, LifecycleStage, ServiceRuntimeAssertionState, ServiceRuntimeStateEntry,
     ServiceRuntimeStateFile, ServiceStatus, StopReason,
@@ -1658,289 +1661,6 @@ fn attributed_state_field(raw: &str) -> Option<String> {
         .then(|| trimmed.to_string())
 }
 
-fn normalize_scheduler_state(raw: &str) -> String {
-    raw.split_whitespace()
-        .next()
-        .unwrap_or(raw)
-        .trim_end_matches('+')
-        .to_ascii_uppercase()
-}
-
-/// A Slurm scheduler job state, parsed from raw squeue/sacct output or an
-/// internal tracker sentinel.
-///
-/// Slurm reports job state as a free-form string; this enum models every state
-/// the tracker's logic branches on: the terminal states (mirroring the historic
-/// `is_terminal_state` list), the live states we name, and the internal
-/// `WAITING_FOR_*` / `unknown` sentinels the tracker synthesizes when the
-/// scheduler cannot answer. Any state Slurm emits that we do not model is
-/// preserved verbatim — uppercased, exactly as [`JobState::parse`] normalizes —
-/// in [`JobState::Other`], so it round-trips through serialization unchanged.
-///
-/// The serialized structs ([`SchedulerStatus`], [`ArrayTaskStatus`], the array
-/// `state_counts` map) keep storing `state` as a `String`; `JobState` is the
-/// typed lens used at comparison boundaries. [`JobState::as_str`] returns the
-/// byte-identical wire string for every variant so converting in either
-/// direction never perturbs on-disk state files or `--format json` output.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum JobState {
-    /// Node boot failure reported by Slurm (`BOOT_FAIL`).
-    BootFail,
-    /// Job cancelled explicitly or by admin (`CANCELLED`).
-    Cancelled,
-    /// Job exited cleanly across all allocated nodes (`COMPLETED`).
-    Completed,
-    /// Job terminated after hitting its deadline (`DEADLINE`).
-    Deadline,
-    /// Job terminated with a non-zero exit code (`FAILED`).
-    Failed,
-    /// Job launch failure reported by Slurm (`LAUNCH_FAILED`).
-    LaunchFailed,
-    /// Hardware or node failure during the run (`NODE_FAIL`).
-    NodeFail,
-    /// Killed due to exceeding memory limits (`OUT_OF_MEMORY` / `OOM`).
-    OutOfMemory,
-    /// Preempted by a higher-priority workload (`PREEMPTED`).
-    Preempted,
-    /// Node reconfiguration failure (`RECONFIG_FAIL`).
-    ReconfigFail,
-    /// Allocation license or reservation revoked (`REVOKED`).
-    Revoked,
-    /// Reached its requested walltime limit (`TIMEOUT`).
-    Timeout,
-    /// Waiting in the scheduler queue (`PENDING`).
-    Pending,
-    /// Currently executing (`RUNNING`).
-    Running,
-    /// Preparing nodes to launch the job (`CONFIGURING`).
-    Configuring,
-    /// Tearing down steps and epilog (`COMPLETING`).
-    Completing,
-    /// Execution suspended by the scheduler (`SUSPENDED`).
-    Suspended,
-    /// Job was requeued and is awaiting restart (`REQUEUED`).
-    Requeued,
-    /// Requeued and held by scheduler or admin (`REQUEUE_HOLD`).
-    RequeueHold,
-    /// Requeued in a federated cluster (`REQUEUE_FED`).
-    RequeueFed,
-    /// Held pending deletion of a reservation (`RESV_DEL_HOLD`).
-    ResvDelHold,
-    /// Allocation size is being changed (`RESIZING`).
-    Resizing,
-    /// Outgoing signal is being delivered (`SIGNALING`).
-    Signaling,
-    /// Requeued in a special exit state (`SPECIAL_EXIT`).
-    SpecialExit,
-    /// Staging out files/burst buffers (`STAGE_OUT`).
-    StageOut,
-    /// Execution stopped with resources retained (`STOPPED`).
-    Stopped,
-    /// Local synthetic state while newly submitted job is not yet visible in `squeue`/`sacct`.
-    WaitingForScheduler,
-    /// Local synthetic state after leaving `squeue` before `sacct` records appear.
-    WaitingForAccounting,
-    /// Local host-backend job has not initialized runtime state yet.
-    WaitingForLocalRuntime,
-    /// Scheduler state could not be determined (`UNKNOWN`).
-    Unknown,
-    /// Any state we do not model, preserved uppercased (as today's normalize).
-    Other(String),
-}
-
-impl JobState {
-    /// Parses a raw scheduler state, absorbing the historic
-    /// `normalize_scheduler_state` behaviour: take the first whitespace-delimited
-    /// token (so sacct suffixes like `CANCELLED by 43` collapse to `CANCELLED`),
-    /// trim a trailing `+`, and uppercase.
-    pub fn parse(raw: &str) -> Self {
-        Self::from_normalized(normalize_scheduler_state(raw))
-    }
-
-    fn from_normalized(normalized: String) -> Self {
-        match normalized.as_str() {
-            "BOOT_FAIL" => Self::BootFail,
-            "CANCELLED" => Self::Cancelled,
-            "COMPLETED" => Self::Completed,
-            "DEADLINE" => Self::Deadline,
-            "FAILED" => Self::Failed,
-            "LAUNCH_FAILED" => Self::LaunchFailed,
-            "NODE_FAIL" => Self::NodeFail,
-            "OUT_OF_MEMORY" | "OOM" => Self::OutOfMemory,
-            "PREEMPTED" => Self::Preempted,
-            "RECONFIG_FAIL" => Self::ReconfigFail,
-            "REVOKED" => Self::Revoked,
-            "TIMEOUT" => Self::Timeout,
-            "PENDING" => Self::Pending,
-            "RUNNING" => Self::Running,
-            "CONFIGURING" => Self::Configuring,
-            "COMPLETING" => Self::Completing,
-            "SUSPENDED" => Self::Suspended,
-            "REQUEUED" => Self::Requeued,
-            "REQUEUE_HOLD" => Self::RequeueHold,
-            "REQUEUE_FED" => Self::RequeueFed,
-            "RESV_DEL_HOLD" => Self::ResvDelHold,
-            "RESIZING" => Self::Resizing,
-            "SIGNALING" => Self::Signaling,
-            "SPECIAL_EXIT" => Self::SpecialExit,
-            "STAGE_OUT" => Self::StageOut,
-            "STOPPED" => Self::Stopped,
-            "WAITING_FOR_SCHEDULER" => Self::WaitingForScheduler,
-            "WAITING_FOR_ACCOUNTING" => Self::WaitingForAccounting,
-            "WAITING_FOR_LOCAL_RUNTIME" => Self::WaitingForLocalRuntime,
-            "UNKNOWN" => Self::Unknown,
-            _ => Self::Other(normalized),
-        }
-    }
-
-    /// Returns the exact wire string for this state — byte-identical to the
-    /// strings the tracker has always stored and serialized. The `unknown`
-    /// sentinel deliberately keeps its historic lowercase spelling.
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::BootFail => "BOOT_FAIL",
-            Self::Cancelled => "CANCELLED",
-            Self::Completed => "COMPLETED",
-            Self::Deadline => "DEADLINE",
-            Self::Failed => "FAILED",
-            Self::LaunchFailed => "LAUNCH_FAILED",
-            Self::NodeFail => "NODE_FAIL",
-            Self::OutOfMemory => "OUT_OF_MEMORY",
-            Self::Preempted => "PREEMPTED",
-            Self::ReconfigFail => "RECONFIG_FAIL",
-            Self::Revoked => "REVOKED",
-            Self::Timeout => "TIMEOUT",
-            Self::Pending => "PENDING",
-            Self::Running => "RUNNING",
-            Self::Configuring => "CONFIGURING",
-            Self::Completing => "COMPLETING",
-            Self::Suspended => "SUSPENDED",
-            Self::Requeued => "REQUEUED",
-            Self::RequeueHold => "REQUEUE_HOLD",
-            Self::RequeueFed => "REQUEUE_FED",
-            Self::ResvDelHold => "RESV_DEL_HOLD",
-            Self::Resizing => "RESIZING",
-            Self::Signaling => "SIGNALING",
-            Self::SpecialExit => "SPECIAL_EXIT",
-            Self::StageOut => "STAGE_OUT",
-            Self::Stopped => "STOPPED",
-            Self::WaitingForScheduler => "WAITING_FOR_SCHEDULER",
-            Self::WaitingForAccounting => "WAITING_FOR_ACCOUNTING",
-            Self::WaitingForLocalRuntime => "WAITING_FOR_LOCAL_RUNTIME",
-            Self::Unknown => "unknown",
-            Self::Other(state) => state,
-        }
-    }
-
-    /// Returns `true` for terminal Slurm states (the job has stopped).
-    pub fn is_terminal(&self) -> bool {
-        matches!(
-            self,
-            Self::BootFail
-                | Self::Cancelled
-                | Self::Completed
-                | Self::Deadline
-                | Self::Failed
-                | Self::LaunchFailed
-                | Self::NodeFail
-                | Self::OutOfMemory
-                | Self::Preempted
-                | Self::ReconfigFail
-                | Self::Revoked
-                | Self::Timeout
-        )
-    }
-
-    /// Returns `true` for live Slurm states (the job is queued, executing,
-    /// suspended, requeued, or in a non-terminal scheduler transition).
-    pub fn is_live(&self) -> bool {
-        matches!(
-            self,
-            Self::Pending
-                | Self::Running
-                | Self::Configuring
-                | Self::Completing
-                | Self::Suspended
-                | Self::Requeued
-                | Self::RequeueHold
-                | Self::RequeueFed
-                | Self::ResvDelHold
-                | Self::Resizing
-                | Self::Signaling
-                | Self::SpecialExit
-                | Self::StageOut
-                | Self::Stopped
-        )
-    }
-
-    /// Returns `true` while the job waits for its allocation to start
-    /// (`PENDING`, `CONFIGURING`, or requeue/hold states): nothing of this
-    /// attempt has started yet.
-    pub fn is_queued(&self) -> bool {
-        matches!(
-            self,
-            Self::Pending
-                | Self::Configuring
-                | Self::Requeued
-                | Self::RequeueHold
-                | Self::RequeueFed
-                | Self::ResvDelHold
-                | Self::SpecialExit
-        )
-    }
-
-    /// Returns `true` for non-terminal, non-running Slurm states (queued,
-    /// suspended, held, requeued, completing, resizing, signaling, staging out,
-    /// or stopped).
-    pub fn is_waiting(&self) -> bool {
-        self.is_live() && !matches!(self, Self::Running)
-    }
-
-    /// Returns `true` only for the successful terminal state (`COMPLETED`).
-    pub fn is_success(&self) -> bool {
-        matches!(self, Self::Completed)
-    }
-
-    /// Returns the canonical presentation tone for this scheduler state,
-    /// matching [`crate::term::classify_scheduler_state`] (`TST-09`).
-    #[allow(dead_code)] // Cross-checked against term::classify_scheduler_state and ready for Wave 2.2 consumers.
-    pub(crate) fn scheduler_tone(&self) -> crate::term::SchedulerTone {
-        use crate::term::SchedulerTone;
-        match self {
-            Self::Running => SchedulerTone::Running,
-            Self::Completed => SchedulerTone::Completed,
-            Self::Pending
-            | Self::Configuring
-            | Self::Completing
-            | Self::Suspended
-            | Self::Requeued
-            | Self::RequeueHold
-            | Self::RequeueFed
-            | Self::ResvDelHold
-            | Self::Resizing
-            | Self::Signaling
-            | Self::SpecialExit
-            | Self::StageOut
-            | Self::Stopped => SchedulerTone::Waiting,
-            Self::Cancelled | Self::Preempted => SchedulerTone::Interrupted,
-            Self::BootFail
-            | Self::Deadline
-            | Self::Failed
-            | Self::LaunchFailed
-            | Self::NodeFail
-            | Self::OutOfMemory
-            | Self::ReconfigFail
-            | Self::Revoked
-            | Self::Timeout => SchedulerTone::Failed,
-            Self::WaitingForScheduler
-            | Self::WaitingForAccounting
-            | Self::WaitingForLocalRuntime
-            | Self::Unknown
-            | Self::Other(_) => SchedulerTone::Other,
-        }
-    }
-}
-
 pub(crate) fn is_terminal_state(state: &str) -> bool {
     JobState::parse(state).is_terminal()
 }
@@ -3082,10 +2802,17 @@ done
         for state in documented_states {
             let parsed = JobState::parse(state);
             let tone = classify_scheduler_state(state);
+            let expected_tone = match parsed {
+                JobState::Running => SchedulerTone::Running,
+                JobState::Completed => SchedulerTone::Completed,
+                ref s if s.is_waiting() => SchedulerTone::Waiting,
+                JobState::Cancelled | JobState::Preempted => SchedulerTone::Interrupted,
+                ref s if s.is_terminal() => SchedulerTone::Failed,
+                _ => SchedulerTone::Other,
+            };
             assert_eq!(
-                parsed.scheduler_tone(),
-                tone,
-                "JobState::scheduler_tone and term::classify_scheduler_state disagreed for {state:?}"
+                expected_tone, tone,
+                "JobState predicates and term::classify_scheduler_state disagreed for {state:?}"
             );
             assert_eq!(is_terminal_state(state), parsed.is_terminal());
 

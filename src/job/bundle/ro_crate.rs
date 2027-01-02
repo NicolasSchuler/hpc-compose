@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::job::model::SubmissionRecord;
+use crate::job::model::{JobState, SubmissionRecord};
 use crate::time_util::format_unix_rfc3339_utc;
 use crate::tracked_paths;
 
@@ -38,14 +38,13 @@ fn ro_crate_action_status(job_status: Option<&str>) -> &'static str {
     let Some(raw) = job_status else {
         return "http://schema.org/CompletedActionStatus";
     };
-    let head = raw.split_whitespace().next().unwrap_or(raw);
-    match head.to_ascii_uppercase().as_str() {
-        "FAILED" | "TIMEOUT" | "OUT_OF_MEMORY" | "NODE_FAIL" | "BOOT_FAIL" | "CANCELLED"
-        | "DEADLINE" | "PREEMPTED" => "http://schema.org/FailedActionStatus",
-        "RUNNING" | "PENDING" | "COMPLETING" | "CONFIGURING" | "REQUEUED" | "SUSPENDED" => {
-            "http://schema.org/ActiveActionStatus"
-        }
-        _ => "http://schema.org/CompletedActionStatus",
+    let state = JobState::parse(raw);
+    if state.is_terminal() && !state.is_success() {
+        "http://schema.org/FailedActionStatus"
+    } else if state.is_live() {
+        "http://schema.org/ActiveActionStatus"
+    } else {
+        "http://schema.org/CompletedActionStatus"
     }
 }
 
@@ -329,4 +328,77 @@ pub(super) fn build_ro_crate_metadata(
         ],
         "@graph": graph
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ro_crate_action_status_classifies_all_slurm_states_via_job_state() {
+        for failed in [
+            "BOOT_FAIL",
+            "CANCELLED",
+            "CANCELLED by 1000",
+            "CANCELLED+",
+            "DEADLINE",
+            "FAILED",
+            "FAILED+",
+            "LAUNCH_FAILED",
+            "NODE_FAIL",
+            "OOM",
+            "OUT_OF_MEMORY",
+            "PREEMPTED",
+            "RECONFIG_FAIL",
+            "REVOKED",
+            "TIMEOUT",
+            "launch_failed",
+            "oom",
+        ] {
+            assert_eq!(
+                ro_crate_action_status(Some(failed)),
+                "http://schema.org/FailedActionStatus",
+                "expected FailedActionStatus for {failed:?}"
+            );
+        }
+
+        for active in [
+            "PENDING",
+            "RUNNING",
+            "RUNNING+",
+            "CONFIGURING",
+            "COMPLETING",
+            "SUSPENDED",
+            "REQUEUED",
+            "REQUEUE_HOLD",
+            "REQUEUE_FED",
+            "RESV_DEL_HOLD",
+            "RESIZING",
+            "SIGNALING",
+            "SPECIAL_EXIT",
+            "STAGE_OUT",
+            "STOPPED",
+        ] {
+            assert_eq!(
+                ro_crate_action_status(Some(active)),
+                "http://schema.org/ActiveActionStatus",
+                "expected ActiveActionStatus for {active:?}"
+            );
+        }
+
+        for completed in [
+            None,
+            Some("COMPLETED"),
+            Some("completed+"),
+            Some("unknown"),
+            Some("WAITING_FOR_SCHEDULER"),
+            Some("CUSTOM_STATE"),
+        ] {
+            assert_eq!(
+                ro_crate_action_status(completed),
+                "http://schema.org/CompletedActionStatus",
+                "expected CompletedActionStatus for {completed:?}"
+            );
+        }
+    }
 }

@@ -19,7 +19,7 @@ use super::attention::{AttentionSummary, FreshnessSummary};
 use super::batch_log::batch_log_path_for_backend;
 use super::metadata_io::{read_json, write_json};
 use super::model::{
-    SUBMISSION_SCHEMA_VERSION, SubmissionBackend, SubmissionKind, SubmissionRecord,
+    JobState, SUBMISSION_SCHEMA_VERSION, SubmissionBackend, SubmissionKind, SubmissionRecord,
     SubmissionRecordBuildOptions,
 };
 
@@ -2742,24 +2742,6 @@ struct LocalStateBrief {
     job_finished_at: Option<u64>,
 }
 
-fn is_terminal_state_token(state: &str) -> bool {
-    matches!(
-        state,
-        "BOOT_FAIL"
-            | "CANCELLED"
-            | "COMPLETED"
-            | "DEADLINE"
-            | "FAILED"
-            | "LAUNCH_FAILED"
-            | "NODE_FAIL"
-            | "OUT_OF_MEMORY"
-            | "PREEMPTED"
-            | "RECONFIG_FAIL"
-            | "REVOKED"
-            | "TIMEOUT"
-    )
-}
-
 fn read_local_state_brief(
     record: &SubmissionRecord,
     archive_boundary: Option<&Path>,
@@ -2800,7 +2782,7 @@ fn derive_local_inventory_status(
         || state.job_exit_code.is_some()
         || scheduler_state
             .as_deref()
-            .is_some_and(is_terminal_state_token);
+            .is_some_and(|token| JobState::parse(token).is_terminal());
     let scheduler_terminal = scheduler_state.as_ref().map(|_| terminal);
     let wall_elapsed_seconds = match (state.job_started_at, state.job_finished_at) {
         (Some(started), Some(finished)) => Some(finished.saturating_sub(started)),
@@ -4787,6 +4769,26 @@ mod tests {
             derive_local_inventory_status(Some(&running)),
             (Some("RUNNING".into()), Some(false), None)
         );
+        for (raw, expected_token) in [
+            ("OOM", "OOM"),
+            ("LAUNCH_FAILED", "LAUNCH_FAILED"),
+            ("RECONFIG_FAIL", "RECONFIG_FAIL"),
+            ("REVOKED", "REVOKED"),
+            ("CANCELLED+ by 42", "CANCELLED"),
+        ] {
+            let terminal_brief = LocalStateBrief {
+                job_status: Some(raw.into()),
+                lifecycle: None,
+                job_exit_code: None,
+                job_started_at: None,
+                job_finished_at: None,
+            };
+            assert_eq!(
+                derive_local_inventory_status(Some(&terminal_brief)),
+                (Some(expected_token.into()), Some(true), None),
+                "expected {raw:?} to classify as terminal via JobState::parse"
+            );
+        }
 
         // compare_records: orders by submitted_at then job_id
         let mk_inv = |job_id: &str, submitted_at: u64| JobInventoryEntry {

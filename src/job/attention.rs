@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::time_util::format_duration_human;
 
+use super::model::JobState;
+
 /// Threshold (seconds) after which a non-terminal live job's `state.json`
 /// `updated_at_unix` is considered stale when no recent scheduler heartbeat
 /// refreshes it.
@@ -240,16 +242,6 @@ pub(crate) struct AttentionInput<'a> {
     pub(crate) phase_too_short: Vec<(String, u64, u64)>,
 }
 
-/// Matches `JobState::parse(raw) == JobState::Running` without importing
-/// `super::scheduler` (which depends on `runtime_state -> record -> attention`).
-fn scheduler_state_is_running(raw: &str) -> bool {
-    raw.split_whitespace()
-        .next()
-        .unwrap_or(raw)
-        .trim_end_matches('+')
-        .eq_ignore_ascii_case("RUNNING")
-}
-
 /// Deterministic severity priority used to select the attention headline from
 /// the highest-priority reason driving `AttentionLevel`.
 fn reason_priority(kind: &str) -> u8 {
@@ -274,6 +266,7 @@ fn reason_priority(kind: &str) -> u8 {
 pub(crate) fn derive_attention_and_freshness(
     input: &AttentionInput<'_>,
 ) -> (AttentionSummary, FreshnessSummary) {
+    let parsed_state = JobState::parse(input.scheduler_state);
     let mut reasons: Vec<AttentionReason> = Vec::new();
 
     let mut has_failed_service = false;
@@ -343,7 +336,7 @@ pub(crate) fn derive_attention_and_freshness(
 
     // Walltime >= 90% elapsed strictly on an actively RUNNING live job.
     let mut walltime_imminent = false;
-    if scheduler_state_is_running(input.scheduler_state)
+    if parsed_state == JobState::Running
         && !input.scheduler_terminal
         && !input.archive_mode
         && let (Some(limit_s), Some(started_at)) =
@@ -458,7 +451,7 @@ pub(crate) fn derive_attention_and_freshness(
     // Queue hold / blocked pending reason.
     let mut queue_blocked = false;
     if !input.scheduler_terminal
-        && input.scheduler_state.eq_ignore_ascii_case("PENDING")
+        && parsed_state == JobState::Pending
         && let Some(reason) = input.queue_reason
     {
         let upper = reason.to_ascii_uppercase();
@@ -581,7 +574,7 @@ pub(crate) fn derive_attention_and_freshness(
                 if input.services.len() == 1 { "" } else { "s" }
             ),
             AttentionLevel::Running => {
-                if input.scheduler_state.eq_ignore_ascii_case("PENDING") {
+                if parsed_state == JobState::Pending {
                     if let Some(reason) = input.queue_reason {
                         format!("PENDING ({reason})")
                     } else {
@@ -1010,23 +1003,42 @@ mod tests {
 
     #[test]
     fn walltime_imminent_requires_running_state_and_priority_headline_beats_restarting() {
-        use crate::job::scheduler::JobState;
-
-        for raw in [
-            "RUNNING",
-            "running",
-            "RUNNING+",
-            "COMPLETING",
-            "PENDING",
-            "CONFIGURING",
-            "FAILED",
-            "WAITING_FOR_SCHEDULER",
-        ] {
-            assert_eq!(
-                scheduler_state_is_running(raw),
-                JobState::parse(raw) == JobState::Running,
-                "parity mismatch for {raw}"
+        // RUNNING variants normalized by JobState::parse trigger walltime_imminent.
+        for state in ["RUNNING", "running", "RUNNING+", "RUNNING by 0"] {
+            let mut input = base_input();
+            input.scheduler_state = state;
+            input.scheduler_terminal = false;
+            input.observed_at_unix = 1_700_003_500; // >97% elapsed
+            let (attention, _) = derive_attention_and_freshness(&input);
+            assert!(
+                attention
+                    .reasons
+                    .iter()
+                    .any(|r| r.kind == "walltime_imminent"),
+                "{state:?} should emit walltime_imminent"
             );
+            assert_eq!(attention.level, AttentionLevel::ActionRequired);
+        }
+
+        // PENDING variants normalized by JobState::parse trigger queue_blocked and pending headline.
+        for state in ["PENDING", "pending", "PENDING+"] {
+            let mut held = base_input();
+            held.scheduler_state = state;
+            held.scheduler_terminal = false;
+            held.queue_reason = Some("JobHeldUser");
+            held.services.clear();
+            let (held_att, _) = derive_attention_and_freshness(&held);
+            assert_eq!(held_att.level, AttentionLevel::Degraded);
+            assert!(held_att.reasons.iter().any(|r| r.kind == "queue_blocked"));
+
+            let mut waiting = base_input();
+            waiting.scheduler_state = state;
+            waiting.scheduler_terminal = false;
+            waiting.queue_reason = Some("Priority");
+            waiting.services.clear();
+            let (wait_att, _) = derive_attention_and_freshness(&waiting);
+            assert_eq!(wait_att.level, AttentionLevel::Running);
+            assert_eq!(wait_att.headline, "PENDING (Priority)");
         }
 
         // Non-RUNNING states (COMPLETING, PENDING, WAITING_FOR_SCHEDULER) must NOT trigger walltime_imminent.
