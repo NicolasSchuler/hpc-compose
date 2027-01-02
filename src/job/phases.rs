@@ -18,13 +18,13 @@ use crate::spec::{
 };
 use crate::time_util::parse_rfc3339_utc_unix;
 
-use super::analytics::{parse_f64, parse_u64};
+use super::analytics::parse_f64;
 use super::events::{JobEvent, JobEventsQuery, load_job_events_bounded};
 use super::model::SubmissionRecord;
 use super::record::load_recorded_spec;
 use super::runtime_state::{ServiceRuntimeStateFile, StopReason};
 use super::sampler_protocol::{
-    CpuSampleRow, GpuDeviceSampleRow, RecordedTelemetry, SamplerMetaFile,
+    CpuSampleRow, GpuDeviceSampleRow, MigCoveredParents, RecordedTelemetry, SamplerMetaFile,
 };
 #[cfg(test)]
 use super::telemetry::CollectorCoverageScope;
@@ -34,8 +34,8 @@ use super::telemetry::{
 use super::telemetry_summary::{
     DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, RunTelemetrySummary, TelemetryView, UtilizationSummary,
     all_services_ready_at, coverage_ratio, credited_sample_pair, gpu_node_coverage_gaps,
-    has_interior_gap, is_mig_slice_row, mig_covered_parents_with_compute,
-    node_sample_timestamps_from_gpu_rows, readiness_never_completed, round2, round4,
+    has_interior_gap, is_mig_slice_row, node_sample_timestamps_from_gpu_rows,
+    readiness_never_completed, round2, round4,
 };
 
 /// Default sampler interval fallback (seconds) when `meta.json` is absent.
@@ -1963,19 +1963,16 @@ fn build_physical_gpu_power_series(
 fn build_gpu_util_series(
     gpu_rows: &[GpuDeviceSampleRow],
 ) -> BTreeMap<(String, String), Vec<(u64, f64)>> {
-    let (util_parents, _) = mig_covered_parents_with_compute(gpu_rows);
+    let covered = MigCoveredParents::from_rows(gpu_rows);
     let mut by_device: BTreeMap<(String, String), BTreeMap<u64, f64>> = BTreeMap::new();
     for row in gpu_rows {
         let Some(ts) = parse_rfc3339_utc_unix(&row.sampled_at) else {
             continue;
         };
-        if !is_mig_slice_row(row)
-            && let Some(uuid) = row.uuid.as_deref().filter(|s| !s.trim().is_empty())
-            && util_parents.contains(&(ts, row.node.clone().unwrap_or_default(), uuid.to_string()))
-        {
+        if covered.covers_utilization(row) {
             continue;
         }
-        let Some(util) = parse_f64(row.utilization_gpu.as_deref()).filter(|v| v.is_finite()) else {
+        let Some(util) = row.utilization_gpu_reading().non_negative() else {
             continue;
         };
         let node = row.node.clone().unwrap_or_default();
@@ -2072,7 +2069,7 @@ fn peak_gpu_memory_in_intervals(
     if intervals.is_empty() {
         return None;
     }
-    let (_, mem_parents) = mig_covered_parents_with_compute(gpu_rows);
+    let covered = MigCoveredParents::from_rows(gpu_rows);
     let mut peak: Option<u64> = None;
     for row in gpu_rows {
         let Some(ts) = parse_rfc3339_utc_unix(&row.sampled_at) else {
@@ -2081,13 +2078,10 @@ fn peak_gpu_memory_in_intervals(
         if !intervals.iter().any(|&(a, b)| ts >= a && ts <= b) {
             continue;
         }
-        if !is_mig_slice_row(row)
-            && let Some(uuid) = row.uuid.as_deref().filter(|s| !s.trim().is_empty())
-            && mem_parents.contains(&(ts, row.node.clone().unwrap_or_default(), uuid.to_string()))
-        {
+        if covered.covers_memory_used(row) {
             continue;
         }
-        if let Some(mem) = parse_u64(row.memory_used_mib.as_deref()) {
+        if let Some(mem) = row.memory_used_mib_reading().as_u64_rounded() {
             peak = Some(peak.map_or(mem, |curr| curr.max(mem)));
         }
     }

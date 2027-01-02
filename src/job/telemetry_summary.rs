@@ -20,7 +20,7 @@ use super::model::SubmissionRecord;
 use super::record::{path_within_boundary, runtime_job_root_for_record};
 use super::runtime_state::ServiceRuntimeStateFile;
 use super::sampler_protocol::{
-    CpuSampleRow, GpuDeviceSampleRow, RecordedTelemetry, SamplerMetaFile,
+    CpuSampleRow, GpuDeviceSampleRow, MigCoveredParents, RecordedTelemetry, SamplerMetaFile,
 };
 use super::telemetry::{
     CollectorCoverageScope, CoverageEvent, HostFacts, coverage_event_is_incomplete,
@@ -878,35 +878,6 @@ pub(crate) fn is_mig_slice_row(row: &GpuDeviceSampleRow) -> bool {
     row.is_mig()
 }
 
-pub(super) type MigParentKeySet = std::collections::BTreeSet<(u64, String, String)>;
-
-/// Identifies `(timestamp_unix, node, parent_uuid)` physical GPUs whose child
-/// MIG slices supply utilization or memory metrics at the same Unix second, so
-/// aggregate rollups do not double-count parent + MIG slice rows even when one
-/// row writes `:00Z` and another writes `:00.000Z`.
-pub(super) fn mig_covered_parents_with_compute(
-    rows: &[GpuDeviceSampleRow],
-) -> (MigParentKeySet, MigParentKeySet) {
-    let mut util_parents = std::collections::BTreeSet::new();
-    let mut mem_parents = std::collections::BTreeSet::new();
-    for row in rows {
-        let Some(parent) = row.mig_parent_uuid() else {
-            continue;
-        };
-        let Some(ts) = parse_rfc3339_utc_unix(&row.sampled_at) else {
-            continue;
-        };
-        let key = (ts, row.node.clone().unwrap_or_default(), parent.to_string());
-        if row.utilization_gpu_reading().non_negative().is_some() {
-            util_parents.insert(key.clone());
-        }
-        if row.memory_used_mib_reading().as_u64_rounded().is_some() {
-            mem_parents.insert(key);
-        }
-    }
-    (util_parents, mem_parents)
-}
-
 fn aggregate_cpu_ticks(rows: &[CpuSampleRow]) -> Vec<(u64, f64)> {
     let mut by_ts: BTreeMap<u64, Vec<f64>> = BTreeMap::new();
     for row in rows {
@@ -1568,29 +1539,28 @@ struct CompactGpuRow {
     ts: Option<u64>,
     node: u32,
     device: u32,
-    uuid: Option<u32>,
     is_mig: bool,
+    skip_util: bool,
+    skip_mem: bool,
     util: Option<f64>,
     mem_mib: Option<u64>,
     power_w: Option<f64>,
 }
 
 /// Single-pass parsed & string-interned GPU sample table shared by all
-/// `summarize_observations` rollups (`PERF-08`).
+/// `summarize_observations` rollups, delegating MIG deduplication to
+/// [`MigCoveredParents`].
 struct ParsedGpuTable<'a> {
     interner: StrInterner<'a>,
     rows: Vec<CompactGpuRow>,
-    mig_util_parents: BTreeSet<(u64, u32, u32)>,
-    mig_mem_parents: BTreeSet<(u64, u32, u32)>,
     node_timestamps: BTreeMap<u32, Vec<u64>>,
 }
 
 impl<'a> ParsedGpuTable<'a> {
     fn from_rows(gpu_rows: &'a [GpuDeviceSampleRow]) -> Self {
+        let covered = MigCoveredParents::from_rows(gpu_rows);
         let mut interner = StrInterner::default();
         let mut rows = Vec::with_capacity(gpu_rows.len());
-        let mut mig_util_parents = BTreeSet::new();
-        let mut mig_mem_parents = BTreeSet::new();
         let mut node_timestamps: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
 
         for row in gpu_rows {
@@ -1598,35 +1568,28 @@ impl<'a> ParsedGpuTable<'a> {
             let node_str = row.node.as_deref().unwrap_or("");
             let node = interner.intern(node_str);
             let uuid_str = row.uuid.as_deref().filter(|s| !s.trim().is_empty());
-            let uuid = uuid_str.map(|s| interner.intern(s));
             let dev_str = uuid_str
                 .or_else(|| row.index.as_deref().filter(|s| !s.trim().is_empty()))
                 .unwrap_or("0");
             let device = interner.intern(dev_str);
             let is_mig = is_mig_slice_row(row);
+            let skip_util = covered.covers_utilization(row);
+            let skip_mem = covered.covers_memory_used(row);
             let util = row.utilization_gpu_reading().non_negative();
             let mem_mib = row.memory_used_mib_reading().as_u64_rounded();
             let power_w = row.power_draw_w_reading().non_negative();
 
             if let Some(ts) = ts {
                 node_timestamps.entry(node).or_default().push(ts);
-                if let Some(parent) = row.mig_parent_uuid() {
-                    let parent_id = interner.intern(parent);
-                    if util.is_some() {
-                        mig_util_parents.insert((ts, node, parent_id));
-                    }
-                    if mem_mib.is_some() {
-                        mig_mem_parents.insert((ts, node, parent_id));
-                    }
-                }
             }
 
             rows.push(CompactGpuRow {
                 ts,
                 node,
                 device,
-                uuid,
                 is_mig,
+                skip_util,
+                skip_mem,
                 util,
                 mem_mib,
                 power_w,
@@ -1641,8 +1604,6 @@ impl<'a> ParsedGpuTable<'a> {
         Self {
             interner,
             rows,
-            mig_util_parents,
-            mig_mem_parents,
             node_timestamps,
         }
     }
@@ -1655,21 +1616,12 @@ impl<'a> ParsedGpuTable<'a> {
         let mut mem_by_ts: BTreeMap<u64, BTreeMap<(u32, u32), u64>> = BTreeMap::new();
         let mut peak_mem: Option<u64> = None;
         for row in &self.rows {
-            let parent_key = (!row.is_mig)
-                .then(|| row.ts.zip(row.uuid).map(|(ts, uuid)| (ts, row.node, uuid)))
-                .flatten();
-            let skip_mem = parent_key
-                .as_ref()
-                .is_some_and(|key| self.mig_mem_parents.contains(key));
-            let skip_util = parent_key
-                .as_ref()
-                .is_some_and(|key| self.mig_util_parents.contains(key));
             let mem_in_window = match window {
                 None => true,
                 Some((w_start, w_end)) => row.ts.is_some_and(|ts| ts >= w_start && ts <= w_end),
             };
             if mem_in_window
-                && !skip_mem
+                && !row.skip_mem
                 && let Some(mem) = row.mem_mib
             {
                 peak_mem = Some(peak_mem.map_or(mem, |curr| curr.max(mem)));
@@ -1683,7 +1635,9 @@ impl<'a> ParsedGpuTable<'a> {
             let Some(ts) = row.ts else {
                 continue;
             };
-            if !skip_util && let Some(util) = row.util {
+            if !row.skip_util
+                && let Some(util) = row.util
+            {
                 let entry = by_ts.entry(ts).or_insert((0.0, 0));
                 entry.0 += util;
                 entry.1 += 1;
@@ -1834,10 +1788,7 @@ fn compute_idle_gpu_seconds_parsed(
         let Some(ts) = row.ts else {
             continue;
         };
-        if !row.is_mig
-            && let Some(uuid) = row.uuid
-            && parsed_gpu.mig_util_parents.contains(&(ts, row.node, uuid))
-        {
+        if row.skip_util {
             continue;
         }
         let Some(util) = row.util else {

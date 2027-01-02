@@ -27,9 +27,9 @@ use crate::job::{
     AllocationEvidence, CollectorCoverageScope, CoverageEvent, CpuSampleRow,
     DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, GpuDeviceSampleRow, HostFacts,
     InventoryPatternFindingBrief, InventoryTelemetryBrief, JobEvent, JobEventsQuery, JobState,
-    MeasuredRun, MetricsTail, PhaseSourceKind, PhaseTelemetryReport, PhaseTelemetryRow,
-    RecordedTelemetry, STATUS_GPU_HISTORY_LEN, ServiceRuntimeStateFile, StatsSnapshot,
-    SubmissionRecord, allocation_totals_evidence, collector_coverage_summaries,
+    MeasuredRun, MetricsTail, MigCoveredParents, PhaseSourceKind, PhaseTelemetryReport,
+    PhaseTelemetryRow, RecordedTelemetry, STATUS_GPU_HISTORY_LEN, ServiceRuntimeStateFile,
+    StatsSnapshot, SubmissionRecord, allocation_totals_evidence, collector_coverage_summaries,
     coverage_event_credited_seconds, format_uptime_pct_floor, history_slot_seconds,
     is_mig_slice_row, load_declared_phases_for_record, load_job_events_bounded,
     parse_scheduler_timestamp, primary_collector_sample_count, stats_from_measurement,
@@ -1780,108 +1780,10 @@ pub(crate) fn derive_run_telemetry(input: &RunTelemetryInput<'_>) -> RunTelemetr
 
 /// Parses one sampler metric (`"85"`, `"85 %"`, `"4096 MiB"`, `"185.5 W"`);
 /// empty and not-available values yield `None`. Delegates to the single
-/// typed parser in `job::sampler_protocol` (`ARCH-01`).
+/// typed parser in `job::sampler_protocol`.
+#[cfg(test)]
 pub(crate) fn parse_metric_f64(raw: Option<&str>) -> Option<f64> {
     GpuDeviceSampleRow::parse_metric_reading(raw).value()
-}
-
-/// `(sampled_at, node, parent uuid)` of one physical GPU at one sample.
-type MigParentKey = (String, String, String);
-
-/// Physical GPUs whose MIG slices report a metric themselves at a sample
-/// timestamp, per metric.
-///
-/// The sampler writes MIG slices as `device_kind: "mig"` rows that name their
-/// physical GPU in `parent_uuid`. A parent's own reading of a metric is
-/// replaced by its slices' readings exactly where a slice supplies that
-/// metric, so a GPU counts once: never as parent plus slices, and never not
-/// at all when its slices carry no values (as the rows `nvidia-smi -L` yields
-/// do).
-#[derive(Debug, Default)]
-pub(crate) struct MigCoveredParents {
-    utilization: BTreeSet<MigParentKey>,
-    memory_used: BTreeSet<MigParentKey>,
-    memory_total: BTreeSet<MigParentKey>,
-}
-
-impl MigCoveredParents {
-    /// True when `row` is a physical GPU whose slices report utilization at
-    /// the row's timestamp.
-    #[must_use]
-    pub(crate) fn utilization(&self, row: &GpuDeviceSampleRow) -> bool {
-        Self::covers(&self.utilization, row)
-    }
-
-    /// True when `row` is a physical GPU whose slices report memory in use at
-    /// the row's timestamp.
-    #[must_use]
-    pub(crate) fn memory_used(&self, row: &GpuDeviceSampleRow) -> bool {
-        Self::covers(&self.memory_used, row)
-    }
-
-    /// True when `row` is a physical GPU whose slices report their memory
-    /// capacity at the row's timestamp.
-    #[must_use]
-    pub(crate) fn memory_total(&self, row: &GpuDeviceSampleRow) -> bool {
-        Self::covers(&self.memory_total, row)
-    }
-
-    fn covers(parents: &BTreeSet<MigParentKey>, row: &GpuDeviceSampleRow) -> bool {
-        if parents.is_empty() || is_mig_slice_row(row) {
-            return false;
-        }
-        let Some(uuid) = row.uuid.as_deref().filter(|uuid| !uuid.is_empty()) else {
-            return false;
-        };
-        parents.contains(&(
-            row.sampled_at.clone(),
-            row.node.clone().unwrap_or_default(),
-            uuid.to_string(),
-        ))
-    }
-}
-
-/// Collects, per metric, the physical GPUs whose MIG slices report it.
-#[must_use]
-pub(crate) fn mig_covered_parents(gpu_rows: &[GpuDeviceSampleRow]) -> MigCoveredParents {
-    let mut covered = MigCoveredParents::default();
-    for row in gpu_rows {
-        if !is_mig_slice_row(row) {
-            continue;
-        }
-        let Some(parent) = row.parent_uuid.as_deref().filter(|s| !s.trim().is_empty()) else {
-            continue;
-        };
-        let key = || {
-            (
-                row.sampled_at.clone(),
-                row.node.clone().unwrap_or_default(),
-                parent.to_string(),
-            )
-        };
-        if parse_metric_f64(row.utilization_gpu.as_deref()).is_some() {
-            covered.utilization.insert(key());
-        }
-        if parse_metric_f64(row.memory_used_mib.as_deref()).is_some() {
-            covered.memory_used.insert(key());
-        }
-        if parse_metric_f64(row.memory_total_mib.as_deref()).is_some() {
-            covered.memory_total.insert(key());
-        }
-    }
-    covered
-}
-
-/// True for a MIG slice that names its physical GPU. Board power and the
-/// board power limit are physical-GPU readings, so such a row never
-/// contributes them.
-#[must_use]
-pub(crate) fn mig_slice_has_parent(row: &GpuDeviceSampleRow) -> bool {
-    is_mig_slice_row(row)
-        && row
-            .parent_uuid
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty())
 }
 
 /// Distinct physical GPUs among `gpu_rows`, meant for the rows of one sample.
@@ -1900,8 +1802,8 @@ pub(crate) fn physical_gpu_count(gpu_rows: &[GpuDeviceSampleRow]) -> usize {
             if !is_mig_slice_row(row) {
                 return Some((node, device_key_for_row(row)));
             }
-            let parent = row.parent_uuid.as_deref()?;
-            mig_slice_has_parent(row).then(|| (node, parent.to_string()))
+            row.mig_parent_uuid()
+                .map(|parent| (node, parent.to_string()))
         })
         .collect();
     boards.len()
@@ -2865,10 +2767,8 @@ fn device_labels(gpu_rows: &[GpuDeviceSampleRow]) -> BTreeMap<(String, String), 
         let node = row.node.clone().unwrap_or_default();
         let key = device_key_for_row(row);
         if is_mig_slice_row(row) {
-            if mig_slice_has_parent(row)
-                && let Some(board) = row.parent_uuid.clone()
-            {
-                let listed = slices.entry((node, board)).or_default();
+            if let Some(board) = row.mig_parent_uuid() {
+                let listed = slices.entry((node, board.to_string())).or_default();
                 if !listed.contains(&key) {
                     listed.push(key);
                 }
@@ -2918,16 +2818,16 @@ fn device_labels(gpu_rows: &[GpuDeviceSampleRow]) -> BTreeMap<(String, String), 
 /// report utilization themselves (the same deduplication as the fleet
 /// series), and a slice that never reports utilization yields no series.
 fn build_device_series(gpu_rows: &[GpuDeviceSampleRow]) -> Vec<DeviceSeries> {
-    let covered_parents = mig_covered_parents(gpu_rows);
+    let covered_parents = MigCoveredParents::from_rows(gpu_rows);
     let mut by_device: BTreeMap<(String, String), BTreeMap<u64, f64>> = BTreeMap::new();
     for row in gpu_rows {
         let Some(ts) = parse_rfc3339_utc_unix(&row.sampled_at) else {
             continue;
         };
-        if covered_parents.utilization(row) {
+        if covered_parents.covers_utilization(row) {
             continue;
         }
-        let util = parse_metric_f64(row.utilization_gpu.as_deref());
+        let util = row.utilization_gpu_reading().non_negative();
         if util.is_none() && is_mig_slice_row(row) {
             continue;
         }
@@ -2965,14 +2865,13 @@ fn build_device_series(gpu_rows: &[GpuDeviceSampleRow]) -> Vec<DeviceSeries> {
 }
 
 /// The MIG-enabled boards of a run: every physical GPU a MIG slice row names
-/// as its parent ([`mig_slice_has_parent`], the job layer's
-/// [`is_mig_slice_row`] plus a parent), with its distinct slices counted per
-/// recorded profile. Sorted by node, then device.
+/// as its parent, with its distinct slices counted per recorded profile.
+/// Sorted by node, then device.
 fn build_mig_boards(gpu_rows: &[GpuDeviceSampleRow]) -> Vec<MigBoard> {
     // (node, parent device) -> slice device -> recorded profile.
     let mut slices: BTreeMap<(String, String), BTreeMap<String, Option<String>>> = BTreeMap::new();
-    for row in gpu_rows.iter().filter(|row| mig_slice_has_parent(row)) {
-        let Some(parent) = row.parent_uuid.clone() else {
+    for row in gpu_rows {
+        let Some(parent) = row.mig_parent_uuid() else {
             continue;
         };
         let profile = row
@@ -2982,7 +2881,7 @@ fn build_mig_boards(gpu_rows: &[GpuDeviceSampleRow]) -> Vec<MigBoard> {
             .filter(|profile| !profile.is_empty())
             .map(str::to_string);
         let recorded = slices
-            .entry((row.node.clone().unwrap_or_default(), parent))
+            .entry((row.node.clone().unwrap_or_default(), parent.to_string()))
             .or_default()
             .entry(device_key_for_row(row))
             .or_default();
@@ -5587,5 +5486,62 @@ mod tests {
         assert_eq!(with_override.tier, SamplingAdequacyTier::Coarse);
         assert!(with_override.too_few_samples);
         assert_eq!(with_override.wall_seconds, Some(180));
+    }
+
+    #[test]
+    fn mig_deduplication_matches_across_fractional_timestamps_and_partial_slices() {
+        let at_z = iso(0);
+        let at_ms = at_z.replace('Z', ".000Z");
+
+        let build_rows = |slice_ts: &str| -> Vec<GpuDeviceSampleRow> {
+            let mut parent = gpu_row(&at_z, "node-01", "GPU-P", "95");
+            parent.memory_used_mib = Some("70000".to_string());
+            parent.memory_total_mib = Some("81920".to_string());
+            parent.power_draw_w = Some("280".to_string());
+            parent.power_limit_w = Some("400".to_string());
+
+            // Slice 0 carries utilization only; Slice 1 carries memory_used only.
+            let mut slice_util = gpu_row(slice_ts, "node-01", "MIG-0", "40");
+            slice_util.device_kind = Some("mig".to_string());
+            slice_util.parent_uuid = Some("GPU-P".to_string());
+            slice_util.memory_used_mib = None;
+            slice_util.memory_total_mib = None;
+
+            let mut slice_mem = gpu_row(slice_ts, "node-01", "MIG-1", "N/A");
+            slice_mem.device_kind = Some("mig".to_string());
+            slice_mem.parent_uuid = Some("GPU-P".to_string());
+            slice_mem.memory_used_mib = Some("15000".to_string());
+            slice_mem.memory_total_mib = None;
+
+            let plain = gpu_row(&at_z, "node-02", "", "60");
+            vec![parent, slice_util, slice_mem, plain]
+        };
+
+        let uniform = derive_run_telemetry(&input(&build_rows(&at_z), T0 + 5, 5));
+        let fractional = derive_run_telemetry(&input(&build_rows(&at_ms), T0 + 5, 5));
+
+        assert_eq!(fractional.ticks, uniform.ticks);
+        assert_eq!(fractional.fleet_capacity, uniform.fleet_capacity);
+        assert_eq!(fractional.device_series, uniform.device_series);
+        assert_eq!(fractional.ticks.len(), 1);
+        // Mean util = (40 + 60) / 2 = 50 (parent 95% excluded even with :00.000Z slice).
+        assert_eq!(fractional.ticks[0].gpu_util_mean_pct, Some(50.0));
+        // VRAM used = 15000 (slice_mem) + 1024 (plain) = 16024.
+        assert_eq!(fractional.ticks[0].vram_used_mib, Some(16_024.0));
+        // VRAM total retains parent 81920 + plain 40960 because neither slice reported capacity.
+        assert_eq!(
+            fractional.fleet_capacity.get(&T0).copied(),
+            Some(FleetCapacity {
+                vram_total_mib: Some(122_880.0),
+                power_limit_w: Some(700.0),
+            })
+        );
+        // Device series skips covered physical parent GPU-P and value-less MIG-1.
+        let device_keys: Vec<(&str, &str)> = fractional
+            .device_series
+            .iter()
+            .map(|d| (d.node.as_str(), d.device.as_str()))
+            .collect();
+        assert_eq!(device_keys, [("node-01", "MIG-0"), ("node-02", "gpu:0")]);
     }
 }

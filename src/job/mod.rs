@@ -177,7 +177,8 @@ pub mod measurements {
     };
     pub use super::sampler_protocol::load_collector_coverage_summaries;
     pub(crate) use super::sampler_protocol::{
-        CURRENT_SAMPLER_PROTOCOL, CpuSampleRow, GpuDeviceSampleRow, RecordedTelemetry,
+        CURRENT_SAMPLER_PROTOCOL, CpuSampleRow, GpuDeviceSampleRow, MigCoveredParents,
+        RecordedTelemetry, dedup_tick_gpu_rows, fleet_gpu_util_mean,
     };
     pub use super::stats::{
         CpuNodeSample, CpuSnapshot, CpuSummary, GpuDeviceSample, GpuNodeSummary, GpuProcessSample,

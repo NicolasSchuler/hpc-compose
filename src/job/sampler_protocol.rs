@@ -150,8 +150,325 @@ impl DeviceKind {
     }
 }
 
+/// Borrowed GPU device metrics used by single-source MIG-aware per-tick and
+/// per-node aggregation across wire rows and snapshot device DTOs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GpuMetricView<'a> {
+    pub(crate) sampled_at: Option<&'a str>,
+    pub(crate) node: Option<&'a str>,
+    pub(crate) device_kind: Option<&'a str>,
+    pub(crate) parent_uuid: Option<&'a str>,
+    pub(crate) index: Option<&'a str>,
+    pub(crate) uuid: Option<&'a str>,
+    pub(crate) utilization_gpu: Option<&'a str>,
+    pub(crate) memory_used_mib: Option<&'a str>,
+    pub(crate) memory_total_mib: Option<&'a str>,
+    pub(crate) power_draw_w: Option<&'a str>,
+    pub(crate) power_limit_w: Option<&'a str>,
+}
+
+impl<'a> GpuMetricView<'a> {
+    #[must_use]
+    pub(crate) fn device_kind_typed(&self) -> DeviceKind {
+        DeviceKind::from_raw(self.device_kind)
+    }
+
+    #[must_use]
+    pub(crate) fn is_mig(&self) -> bool {
+        self.device_kind_typed().is_mig()
+    }
+
+    #[must_use]
+    pub(crate) fn trimmed_uuid(&self) -> Option<&'a str> {
+        self.uuid.map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    #[must_use]
+    pub(crate) fn trimmed_index(&self) -> Option<&'a str> {
+        self.index.map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    #[must_use]
+    pub(crate) fn mig_parent_uuid(&self) -> Option<&'a str> {
+        if !self.is_mig() {
+            return None;
+        }
+        self.parent_uuid.map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    #[must_use]
+    pub(crate) fn has_mig_parent(&self) -> bool {
+        self.mig_parent_uuid().is_some()
+    }
+
+    #[must_use]
+    pub(crate) fn utilization_gpu_reading(&self) -> MetricReading {
+        MetricReading::parse_str(self.utilization_gpu)
+    }
+
+    #[must_use]
+    pub(crate) fn memory_used_mib_reading(&self) -> MetricReading {
+        MetricReading::parse_str(self.memory_used_mib)
+    }
+
+    #[must_use]
+    pub(crate) fn memory_total_mib_reading(&self) -> MetricReading {
+        MetricReading::parse_str(self.memory_total_mib)
+    }
+
+    #[must_use]
+    pub(crate) fn power_draw_w_reading(&self) -> MetricReading {
+        MetricReading::parse_str(self.power_draw_w)
+    }
+
+    #[must_use]
+    pub(crate) fn power_limit_w_reading(&self) -> MetricReading {
+        MetricReading::parse_str(self.power_limit_w)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum TickTimestampKey {
+    SingleTick,
+    Unix(u64),
+    Raw(String),
+}
+
+impl TickTimestampKey {
+    fn from_sampled_at(raw: Option<&str>) -> Self {
+        let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Self::SingleTick;
+        };
+        match parse_rfc3339_utc_unix(text) {
+            Some(ts) => Self::Unix(ts),
+            None => Self::Raw(text.to_string()),
+        }
+    }
+}
+
+type MigParentLookupKey = (TickTimestampKey, String, String);
+
+/// Single-source index of physical GPUs covered by child MIG slices per metric.
+///
+/// Multi-tick callers normalize timestamps to parsed Unix seconds so equivalent
+/// RFC-3339 spellings (`:00Z` vs `:00.000Z`) coalesce identically. Single-tick
+/// callers key solely by `(node, parent_uuid)`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MigCoveredParents {
+    single_tick: bool,
+    any: BTreeSet<MigParentLookupKey>,
+    utilization: BTreeSet<MigParentLookupKey>,
+    memory_used: BTreeSet<MigParentLookupKey>,
+    memory_total: BTreeSet<MigParentLookupKey>,
+}
+
+impl MigCoveredParents {
+    /// Indexes MIG-covered physical parents across a multi-tick GPU row slice,
+    /// coalescing timestamps by parsed Unix second.
+    #[must_use]
+    pub(crate) fn from_rows(rows: &[GpuDeviceSampleRow]) -> Self {
+        Self::from_views(rows.iter().map(GpuDeviceSampleRow::as_metric_view), false)
+    }
+
+    /// Indexes MIG-covered physical parents within a single tick (or run-wide
+    /// distinct-device count), ignoring timestamp formatting differences.
+    #[must_use]
+    pub(crate) fn from_single_tick_rows(rows: &[GpuDeviceSampleRow]) -> Self {
+        Self::from_views(rows.iter().map(GpuDeviceSampleRow::as_metric_view), true)
+    }
+
+    /// Indexes MIG-covered physical parents from borrowed single-tick views.
+    #[must_use]
+    pub(crate) fn from_single_tick_views<'a>(
+        views: impl IntoIterator<Item = GpuMetricView<'a>>,
+    ) -> Self {
+        Self::from_views(views, true)
+    }
+
+    fn from_views<'a>(
+        views: impl IntoIterator<Item = GpuMetricView<'a>>,
+        single_tick: bool,
+    ) -> Self {
+        let mut covered = Self {
+            single_tick,
+            ..Self::default()
+        };
+        for view in views {
+            let Some(parent) = view.mig_parent_uuid() else {
+                continue;
+            };
+            let ts_key = if single_tick {
+                TickTimestampKey::SingleTick
+            } else {
+                TickTimestampKey::from_sampled_at(view.sampled_at)
+            };
+            let key = (
+                ts_key,
+                view.node.unwrap_or_default().to_string(),
+                parent.to_string(),
+            );
+            covered.any.insert(key.clone());
+            if view.utilization_gpu_reading().non_negative().is_some() {
+                covered.utilization.insert(key.clone());
+            }
+            if view.memory_used_mib_reading().non_negative().is_some() {
+                covered.memory_used.insert(key.clone());
+            }
+            if view.memory_total_mib_reading().non_negative().is_some() {
+                covered.memory_total.insert(key);
+            }
+        }
+        covered
+    }
+
+    /// True when `view` is a physical GPU with at least one child MIG slice.
+    #[must_use]
+    pub(crate) fn covers_any_view(&self, view: &GpuMetricView<'_>) -> bool {
+        self.covers(&self.any, view)
+    }
+
+    /// True when `view` is a physical GPU whose child MIG slices report utilization.
+    #[must_use]
+    pub(crate) fn covers_utilization_view(&self, view: &GpuMetricView<'_>) -> bool {
+        self.covers(&self.utilization, view)
+    }
+
+    /// True when `view` is a physical GPU whose child MIG slices report memory used.
+    #[must_use]
+    pub(crate) fn covers_memory_used_view(&self, view: &GpuMetricView<'_>) -> bool {
+        self.covers(&self.memory_used, view)
+    }
+
+    /// True when `view` is a physical GPU whose child MIG slices report memory capacity.
+    #[must_use]
+    pub(crate) fn covers_memory_total_view(&self, view: &GpuMetricView<'_>) -> bool {
+        self.covers(&self.memory_total, view)
+    }
+
+    /// True when `row` is a physical GPU whose child MIG slices report utilization.
+    #[must_use]
+    pub(crate) fn covers_utilization(&self, row: &GpuDeviceSampleRow) -> bool {
+        self.covers_utilization_view(&row.as_metric_view())
+    }
+
+    /// True when `row` is a physical GPU whose child MIG slices report memory used.
+    #[must_use]
+    pub(crate) fn covers_memory_used(&self, row: &GpuDeviceSampleRow) -> bool {
+        self.covers_memory_used_view(&row.as_metric_view())
+    }
+
+    /// True when `row` is a physical GPU whose child MIG slices report memory capacity.
+    #[must_use]
+    pub(crate) fn covers_memory_total(&self, row: &GpuDeviceSampleRow) -> bool {
+        self.covers_memory_total_view(&row.as_metric_view())
+    }
+
+    fn covers(&self, parents: &BTreeSet<MigParentLookupKey>, view: &GpuMetricView<'_>) -> bool {
+        if parents.is_empty() || view.is_mig() {
+            return false;
+        }
+        let Some(uuid) = view.trimmed_uuid() else {
+            return false;
+        };
+        let ts_key = if self.single_tick {
+            TickTimestampKey::SingleTick
+        } else {
+            TickTimestampKey::from_sampled_at(view.sampled_at)
+        };
+        parents.contains(&(
+            ts_key,
+            view.node.unwrap_or_default().to_string(),
+            uuid.to_string(),
+        ))
+    }
+}
+
+/// Canonical MIG-aware per-node GPU aggregate for one sampler tick.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NodeGpuAggregate {
+    pub(crate) node: Option<String>,
+    pub(crate) gpu_count: usize,
+    pub(crate) avg_utilization_gpu: Option<f64>,
+    pub(crate) memory_used_mib: Option<u64>,
+    pub(crate) memory_total_mib: Option<u64>,
+    pub(crate) power_draw_w: Option<f64>,
+    pub(crate) power_limit_w: Option<f64>,
+}
+
+/// Aggregates one tick's GPU device views per node using the canonical
+/// [`FleetTick`] MIG-parent deduplication and metric parsing engine.
+#[must_use]
+pub(crate) fn aggregate_gpu_nodes<'a>(
+    views: impl IntoIterator<Item = GpuMetricView<'a>>,
+) -> Vec<NodeGpuAggregate> {
+    let mut grouped: BTreeMap<Option<&'a str>, Vec<GpuMetricView<'a>>> = BTreeMap::new();
+    for view in views {
+        grouped.entry(view.node).or_default().push(view);
+    }
+    grouped
+        .into_iter()
+        .map(|(node, node_views)| {
+            let tick = FleetTick::from_gpu_views(node_views);
+            NodeGpuAggregate {
+                node: node.map(str::to_string),
+                gpu_count: tick.compute_device_count,
+                avg_utilization_gpu: tick.gpu_util_mean_pct(),
+                memory_used_mib: tick
+                    .vram_used_mib
+                    .filter(|v| *v >= 0.0 && *v <= u64::MAX as f64)
+                    .map(|v| v.round() as u64),
+                memory_total_mib: tick
+                    .vram_total_mib
+                    .filter(|v| *v >= 0.0 && *v <= u64::MAX as f64)
+                    .map(|v| v.round() as u64),
+                power_draw_w: tick.power_draw_w,
+                power_limit_w: tick.power_limit_w,
+            }
+        })
+        .collect()
+}
+
+/// Computes fleet-wide mean GPU utilization across one tick's device views
+/// using the canonical [`FleetTick`] MIG-parent deduplication engine.
+#[must_use]
+pub(crate) fn fleet_gpu_util_mean<'a>(
+    views: impl IntoIterator<Item = GpuMetricView<'a>>,
+) -> Option<f64> {
+    FleetTick::from_gpu_views(views).gpu_util_mean_pct()
+}
+
+/// Counts distinct compute GPU devices observed across `rows`, replacing a
+/// physical parent board with its MIG slices whenever slices carry numeric
+/// utilization (matching utilization and idle-GPU rollups).
+#[must_use]
+pub(crate) fn count_observed_compute_gpus(rows: &[GpuDeviceSampleRow]) -> Option<u32> {
+    if rows.is_empty() {
+        return None;
+    }
+    let covered = MigCoveredParents::from_single_tick_rows(rows);
+    let mut devices: BTreeSet<(&str, DeviceKind, &str)> = BTreeSet::new();
+    for row in rows {
+        let view = row.as_metric_view();
+        let node = view.node.unwrap_or_default();
+        if covered.covers_utilization_view(&view) {
+            continue;
+        }
+        if view.is_mig() && view.utilization_gpu_reading().non_negative().is_none() {
+            if let Some(parent) = view.mig_parent_uuid() {
+                devices.insert((node, DeviceKind::Physical, parent));
+            }
+            continue;
+        }
+        if let Some(id) = view.trimmed_uuid().or_else(|| view.trimmed_index()) {
+            devices.insert((node, view.device_kind_typed(), id));
+        }
+    }
+    let count = u32::try_from(devices.len()).unwrap_or(u32::MAX);
+    (count > 0).then_some(count)
+}
+
 /// Single-source fleet aggregate of one sampler tick's GPU (and optional CPU)
-/// rows, applying unified MIG parent deduplication (`ARCH-01`):
+/// rows, applying unified MIG parent deduplication:
 /// - Physical GPU utilization, memory used, and memory total are replaced by
 ///   child MIG slice readings wherever at least one slice of that parent board
 ///   supplies that metric at the same tick and node.
@@ -178,69 +495,58 @@ impl FleetTick {
         Self::from_rows(gpu_rows, &[])
     }
 
+    /// Aggregates one tick's borrowed GPU metric views (without CPU rows).
+    #[must_use]
+    pub(crate) fn from_gpu_views<'a>(views: impl IntoIterator<Item = GpuMetricView<'a>>) -> Self {
+        Self::from_views_and_cpu(views, &[])
+    }
+
     /// Aggregates one tick's GPU and CPU rows into a single [`FleetTick`].
     #[must_use]
     pub(crate) fn from_rows(gpu_rows: &[GpuDeviceSampleRow], cpu_rows: &[CpuSampleRow]) -> Self {
-        let deduped = dedup_tick_gpu_rows(gpu_rows);
-        let mut mig_parents_any: BTreeSet<(&str, &str)> = BTreeSet::new();
-        let mut mig_parents_util: BTreeSet<(&str, &str)> = BTreeSet::new();
-        let mut mig_parents_mem_used: BTreeSet<(&str, &str)> = BTreeSet::new();
-        let mut mig_parents_mem_total: BTreeSet<(&str, &str)> = BTreeSet::new();
+        Self::from_views_and_cpu(
+            gpu_rows.iter().map(GpuDeviceSampleRow::as_metric_view),
+            cpu_rows,
+        )
+    }
 
-        for row in &deduped {
-            if let Some(parent) = row.mig_parent_uuid() {
-                let node = row.node.as_deref().unwrap_or_default();
-                let key = (node, parent);
-                mig_parents_any.insert(key);
-                if row.utilization_gpu_reading().non_negative().is_some() {
-                    mig_parents_util.insert(key);
-                }
-                if row.memory_used_mib_reading().non_negative().is_some() {
-                    mig_parents_mem_used.insert(key);
-                }
-                if row.memory_total_mib_reading().non_negative().is_some() {
-                    mig_parents_mem_total.insert(key);
-                }
-            }
-        }
+    fn from_views_and_cpu<'a>(
+        gpu_views: impl IntoIterator<Item = GpuMetricView<'a>>,
+        cpu_rows: &[CpuSampleRow],
+    ) -> Self {
+        let deduped = dedup_tick_gpu_views(gpu_views);
+        let covered = MigCoveredParents::from_single_tick_views(deduped.iter().copied());
 
         let mut tick = Self::default();
-        for row in &deduped {
-            let node = row.node.as_deref().unwrap_or_default();
+        for view in &deduped {
+            let node = view.node.unwrap_or_default();
             if !node.is_empty() {
                 tick.gpu_nodes.insert(node.to_string());
             }
-            let parent_key = (!row.is_mig())
-                .then(|| {
-                    row.uuid
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(|uuid| (node, uuid))
-                })
-                .flatten();
 
-            let skip_compute_count = parent_key.is_some_and(|k| mig_parents_any.contains(&k));
-            if !skip_compute_count {
+            if !covered.covers_any_view(view) {
                 tick.compute_device_count += 1;
             }
-            let skip_util = parent_key.is_some_and(|k| mig_parents_util.contains(&k));
-            if !skip_util && let Some(util) = row.utilization_gpu_reading().non_negative() {
+            if !covered.covers_utilization_view(view)
+                && let Some(util) = view.utilization_gpu_reading().non_negative()
+            {
                 tick.gpu_utils_pct.push(util);
             }
-            let skip_mem_used = parent_key.is_some_and(|k| mig_parents_mem_used.contains(&k));
-            if !skip_mem_used && let Some(used) = row.memory_used_mib_reading().non_negative() {
+            if !covered.covers_memory_used_view(view)
+                && let Some(used) = view.memory_used_mib_reading().non_negative()
+            {
                 *tick.vram_used_mib.get_or_insert(0.0) += used;
             }
-            let skip_mem_total = parent_key.is_some_and(|k| mig_parents_mem_total.contains(&k));
-            if !skip_mem_total && let Some(total) = row.memory_total_mib_reading().non_negative() {
+            if !covered.covers_memory_total_view(view)
+                && let Some(total) = view.memory_total_mib_reading().non_negative()
+            {
                 *tick.vram_total_mib.get_or_insert(0.0) += total;
             }
-            if !row.has_mig_parent() {
-                if let Some(power) = row.power_draw_w_reading().non_negative() {
+            if !view.has_mig_parent() {
+                if let Some(power) = view.power_draw_w_reading().non_negative() {
                     *tick.power_draw_w.get_or_insert(0.0) += power;
                 }
-                if let Some(limit) = row.power_limit_w_reading().non_negative() {
+                if let Some(limit) = view.power_limit_w_reading().non_negative() {
                     *tick.power_limit_w.get_or_insert(0.0) += limit;
                 }
             }
@@ -310,22 +616,18 @@ impl FleetTick {
 /// Keeps the last row per `(node, device_kind, identity)` for rows within a
 /// single timestamp tick so same-second flushes never double-count a device.
 /// Rows lacking both `uuid` and `index` are all preserved.
-fn dedup_tick_gpu_rows(rows: &[GpuDeviceSampleRow]) -> Vec<&GpuDeviceSampleRow> {
+pub(crate) fn dedup_tick_gpu_rows(rows: &[GpuDeviceSampleRow]) -> Vec<&GpuDeviceSampleRow> {
     let mut kept: Vec<&GpuDeviceSampleRow> = Vec::with_capacity(rows.len());
     let mut positions: BTreeMap<(&str, DeviceKind, &str, &str), usize> = BTreeMap::new();
     for row in rows {
-        let node = row.node.as_deref().unwrap_or_default();
-        let kind = row.device_kind_typed();
-        let identity =
-            if let Some(uuid) = row.uuid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(("uuid", uuid))
-            } else {
-                row.index
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|idx| ("index", idx))
-            };
+        let view = row.as_metric_view();
+        let node = view.node.unwrap_or_default();
+        let kind = view.device_kind_typed();
+        let identity = if let Some(uuid) = view.trimmed_uuid() {
+            Some(("uuid", uuid))
+        } else {
+            view.trimmed_index().map(|idx| ("index", idx))
+        };
         let Some((tag, val)) = identity else {
             kept.push(row);
             continue;
@@ -336,6 +638,36 @@ fn dedup_tick_gpu_rows(rows: &[GpuDeviceSampleRow]) -> Vec<&GpuDeviceSampleRow> 
             None => {
                 positions.insert(key, kept.len());
                 kept.push(row);
+            }
+        }
+    }
+    kept
+}
+
+fn dedup_tick_gpu_views<'a>(
+    views: impl IntoIterator<Item = GpuMetricView<'a>>,
+) -> Vec<GpuMetricView<'a>> {
+    let mut kept: Vec<GpuMetricView<'a>> = Vec::new();
+    let mut positions: BTreeMap<(&'a str, DeviceKind, &'static str, &'a str), usize> =
+        BTreeMap::new();
+    for view in views {
+        let node = view.node.unwrap_or_default();
+        let kind = view.device_kind_typed();
+        let identity = if let Some(uuid) = view.trimmed_uuid() {
+            Some(("uuid", uuid))
+        } else {
+            view.trimmed_index().map(|idx| ("index", idx))
+        };
+        let Some((tag, val)) = identity else {
+            kept.push(view);
+            continue;
+        };
+        let key = (node, kind, tag, val);
+        match positions.get(&key) {
+            Some(&pos) => kept[pos] = view,
+            None => {
+                positions.insert(key, kept.len());
+                kept.push(view);
             }
         }
     }
@@ -834,6 +1166,24 @@ pub(crate) struct GpuDeviceSampleRow {
 }
 
 impl GpuDeviceSampleRow {
+    /// Borrows this wire row as a [`GpuMetricView`] for shared MIG-aware aggregation.
+    #[must_use]
+    pub(crate) fn as_metric_view(&self) -> GpuMetricView<'_> {
+        GpuMetricView {
+            sampled_at: Some(self.sampled_at.as_str()),
+            node: self.node.as_deref(),
+            device_kind: self.device_kind.as_deref(),
+            parent_uuid: self.parent_uuid.as_deref(),
+            index: self.index.as_deref(),
+            uuid: self.uuid.as_deref(),
+            utilization_gpu: self.utilization_gpu.as_deref(),
+            memory_used_mib: self.memory_used_mib.as_deref(),
+            memory_total_mib: self.memory_total_mib.as_deref(),
+            power_draw_w: self.power_draw_w.as_deref(),
+            power_limit_w: self.power_limit_w.as_deref(),
+        }
+    }
+
     /// Typed device kind (`Physical` vs `Mig`).
     #[must_use]
     pub(crate) fn device_kind_typed(&self) -> DeviceKind {
@@ -904,6 +1254,7 @@ impl GpuDeviceSampleRow {
 
     /// Single-source metric-string parser accessible from outside `job` without
     /// duplicating suffix or sentinel rules.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn parse_metric_reading(raw: Option<&str>) -> MetricReading {
         MetricReading::parse_str(raw)
@@ -2279,5 +2630,97 @@ services:
         let gpu_cov = collectors[0].coverage.as_ref().unwrap();
         assert!(gpu_cov.degraded);
         assert!(gpu_cov.degraded_ticks.unwrap_or(0) >= 2);
+    }
+
+    #[test]
+    fn mig_deduplication_coalesces_fractional_timestamps_empty_uuids_and_partial_slices() {
+        use super::{
+            MigCoveredParents, aggregate_gpu_nodes, count_observed_compute_gpus,
+            fleet_gpu_util_mean,
+        };
+
+        // Parent row uses `:00Z` while MIG slices use `:00.000Z`.
+        // Slice A supplies utilization only (no memory); Slice B supplies memory
+        // used only (no utilization, no memory_total); an empty-UUID physical
+        // GPU on the same node must never falsely match MIG parent sets.
+        let parent = GpuDeviceSampleRow::from_json_line(
+            r#"{"sampled_at":"2026-12-01T10:00:00Z","node":"n0","device_kind":"physical","index":"0","uuid":"GPU-P","utilization_gpu":"99","memory_used_mib":"80000","memory_total_mib":"81920","power_draw_w":"250.0","power_limit_w":"400.0"}"#,
+        )
+        .unwrap();
+        let slice_util_only = GpuDeviceSampleRow::from_json_line(
+            r#"{"sampled_at":"2026-12-01T10:00:00.000Z","node":"n0","device_kind":"mig","parent_uuid":"GPU-P","index":"0:0","uuid":"MIG-0","utilization_gpu":"30 %","power_draw_w":"250.0","power_limit_w":"400.0"}"#,
+        )
+        .unwrap();
+        let slice_mem_only = GpuDeviceSampleRow::from_json_line(
+            r#"{"sampled_at":"2026-12-01T10:00:00.000Z","node":"n0","device_kind":"mig","parent_uuid":"GPU-P","index":"0:1","uuid":"MIG-1","memory_used_mib":"12000 MiB","power_draw_w":"250.0","power_limit_w":"400.0"}"#,
+        )
+        .unwrap();
+        let empty_uuid_plain = GpuDeviceSampleRow::from_json_line(
+            r#"{"sampled_at":"2026-12-01T10:00:00Z","node":"n0","device_kind":"physical","index":"1","uuid":"   ","utilization_gpu":"70","memory_used_mib":"4000","memory_total_mib":"40960","power_draw_w":"150.0","power_limit_w":"300.0"}"#,
+        )
+        .unwrap();
+        let rows_mixed = vec![
+            parent.clone(),
+            slice_util_only.clone(),
+            slice_mem_only.clone(),
+            empty_uuid_plain.clone(),
+        ];
+
+        // Multi-tick index coalesces `:00Z` and `:00.000Z` by Unix second.
+        let covered = MigCoveredParents::from_rows(&rows_mixed);
+        assert!(covered.covers_utilization(&parent));
+        assert!(covered.covers_memory_used(&parent));
+        assert!(
+            !covered.covers_memory_total(&parent),
+            "neither MIG slice reported memory_total_mib, so parent total must be kept"
+        );
+        assert!(
+            !covered.covers_utilization(&empty_uuid_plain),
+            "empty/whitespace UUID must never match a MIG parent key"
+        );
+
+        // Compare against uniform `:00Z` timestamps: every canonical aggregator must match identically.
+        let mut slice_u_z = slice_util_only;
+        slice_u_z.sampled_at = "2026-12-01T10:00:00Z".to_string();
+        let mut slice_m_z = slice_mem_only;
+        slice_m_z.sampled_at = "2026-12-01T10:00:00Z".to_string();
+        let rows_uniform = vec![parent, slice_u_z, slice_m_z, empty_uuid_plain];
+
+        let tick_mixed = FleetTick::from_gpu_rows(&rows_mixed);
+        let tick_uniform = FleetTick::from_gpu_rows(&rows_uniform);
+        assert_eq!(tick_mixed, tick_uniform);
+        // Utilization: slice_util_only (30) + empty_uuid_plain (70) -> mean 50.0.
+        assert_eq!(tick_mixed.gpu_util_mean_pct(), Some(50.0));
+        // Memory used: slice_mem_only (12000) + empty_uuid_plain (4000) -> 16000.
+        assert_eq!(tick_mixed.vram_used_mib, Some(16_000.0));
+        // Memory total: parent (81920, not covered) + empty_uuid_plain (40960) -> 122880.
+        assert_eq!(tick_mixed.vram_total_mib, Some(122_880.0));
+        // Board power: physical parent (250) + empty_uuid_plain (150) -> 400 (MIG rows excluded).
+        assert_eq!(tick_mixed.power_draw_w, Some(400.0));
+        assert_eq!(tick_mixed.power_limit_w, Some(700.0));
+        // Compute devices: 2 MIG slices + 1 plain physical GPU = 3.
+        assert_eq!(tick_mixed.compute_device_count, 3);
+
+        // Per-node and fleet mean helpers match FleetTick identically.
+        let nodes_mixed =
+            aggregate_gpu_nodes(rows_mixed.iter().map(GpuDeviceSampleRow::as_metric_view));
+        let nodes_uniform =
+            aggregate_gpu_nodes(rows_uniform.iter().map(GpuDeviceSampleRow::as_metric_view));
+        assert_eq!(nodes_mixed, nodes_uniform);
+        assert_eq!(nodes_mixed.len(), 1);
+        assert_eq!(nodes_mixed[0].gpu_count, 3);
+        assert_eq!(nodes_mixed[0].avg_utilization_gpu, Some(50.0));
+        assert_eq!(nodes_mixed[0].memory_used_mib, Some(16_000));
+        assert_eq!(nodes_mixed[0].memory_total_mib, Some(122_880));
+        assert_eq!(nodes_mixed[0].power_draw_w, Some(400.0));
+        assert_eq!(nodes_mixed[0].power_limit_w, Some(700.0));
+        assert_eq!(
+            fleet_gpu_util_mean(rows_mixed.iter().map(GpuDeviceSampleRow::as_metric_view)),
+            Some(50.0)
+        );
+        assert_eq!(
+            count_observed_compute_gpus(&rows_mixed),
+            count_observed_compute_gpus(&rows_uniform)
+        );
     }
 }

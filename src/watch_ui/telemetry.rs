@@ -6,20 +6,21 @@ use crate::insight::patterns::{
 };
 use crate::insight::run_telemetry::{
     CoverageWindow, LoadedRunTelemetry, PhaseInterval, RunTelemetryHeadline,
-    best_observed_fraction, compute_telemetry_uptime, load_run_telemetry, parse_metric_f64,
-    percentile_linear, window_is_partial,
+    best_observed_fraction, compute_telemetry_uptime, load_run_telemetry, percentile_linear,
+    window_is_partial,
 };
 use crate::job::measurements::{
     AllocationEvidence, CollectorCoverageScope, CollectorCoverageSummary, CoverageEvent,
-    DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, GpuDeviceSampleRow, GpuNodeSummary, StatsSnapshot,
-    UtilizationSummary, allocation_totals_evidence, collector_coverage_summaries,
-    coverage_event_credited_seconds, summarize_gpu_rows, telemetry_coverage_warnings,
+    DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, GpuDeviceSample, GpuDeviceSampleRow, GpuNodeSummary,
+    StatsSnapshot, UtilizationSummary, allocation_totals_evidence, collector_coverage_summaries,
+    coverage_event_credited_seconds, fleet_gpu_util_mean, summarize_gpu_rows,
+    telemetry_coverage_warnings,
 };
 use crate::job::observations::{PsSnapshot, parse_scheduler_timestamp};
 use crate::job::repository::SubmissionRecord;
 use crate::spec::MetricsCollector;
 use crate::time_util::parse_rfc3339_utc_unix;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 
 /// Telemetry history buckets kept in memory. When the run outgrows this,
@@ -1206,40 +1207,8 @@ pub(super) fn requested_resources(record: &SubmissionRecord) -> Vec<String> {
     .collect()
 }
 
-pub(super) fn fleet_gpu_util_from_devices(
-    devices: &[crate::job::measurements::GpuDeviceSample],
-) -> Option<f64> {
-    let mig_parents_with_util: BTreeSet<(Option<&str>, &str)> = devices
-        .iter()
-        .filter(|d| {
-            d.device_kind.as_deref() == Some("mig")
-                && parse_metric_f64(d.utilization_gpu.as_deref()).is_some_and(|v| v >= 0.0)
-        })
-        .filter_map(|d| {
-            d.parent_uuid
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .map(|parent| (d.node.as_deref(), parent))
-        })
-        .collect();
-    let mut sum = 0.0f64;
-    let mut count = 0usize;
-    for device in devices {
-        let covered_parent = device.device_kind.as_deref() != Some("mig")
-            && device.uuid.as_deref().is_some_and(|uuid| {
-                mig_parents_with_util.contains(&(device.node.as_deref(), uuid))
-            });
-        if covered_parent {
-            continue;
-        }
-        if let Some(util) =
-            parse_metric_f64(device.utilization_gpu.as_deref()).filter(|&v| v >= 0.0)
-        {
-            sum += util;
-            count += 1;
-        }
-    }
-    (count > 0).then(|| sum / count as f64)
+pub(super) fn fleet_gpu_util_from_devices(devices: &[GpuDeviceSample]) -> Option<f64> {
+    fleet_gpu_util_mean(devices.iter().map(GpuDeviceSample::as_metric_view))
 }
 
 pub(super) fn watch_terminal_summary_from_stats(

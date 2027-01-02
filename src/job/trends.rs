@@ -21,7 +21,7 @@ use super::app_metrics::load_app_metrics_for_record;
 use super::config_snapshot::TypedConfigSnapshot;
 use super::measurement::MeasuredRun;
 use super::model::{SubmissionKind, SubmissionRecord};
-use super::sampler_protocol::GpuDeviceSampleRow;
+use super::sampler_protocol::{GpuDeviceSampleRow, count_observed_compute_gpus};
 use super::telemetry_summary::{
     AllocationEvidence, allocation_totals_evidence, format_uptime_pct_floor,
 };
@@ -851,53 +851,7 @@ fn derive_run_gpu_count(
 }
 
 fn count_observed_gpus(rows: &[GpuDeviceSampleRow]) -> Option<u32> {
-    if rows.is_empty() {
-        return None;
-    }
-    // Only substitute MIG slices for their physical parent when MIG slices
-    // carry numeric utilization (matching `compute_idle_gpu_seconds_parsed`).
-    let mut mig_util_parents: BTreeSet<(&str, &str)> = BTreeSet::new();
-    for row in rows {
-        if row.is_mig()
-            && row.utilization_gpu_reading().non_negative().is_some()
-            && let Some(parent) = row.mig_parent_uuid()
-        {
-            mig_util_parents.insert((row.node.as_deref().unwrap_or_default(), parent));
-        }
-    }
-    let mut devices: BTreeSet<(&str, bool, &str)> = BTreeSet::new();
-    for row in rows {
-        let node = row.node.as_deref().unwrap_or_default();
-        let is_mig = row.is_mig();
-        if !is_mig
-            && let Some(uuid) = row.uuid.as_deref().map(str::trim).filter(|s| !s.is_empty())
-            && mig_util_parents.contains(&(node, uuid))
-        {
-            continue;
-        }
-        if is_mig && row.utilization_gpu_reading().non_negative().is_none() {
-            if let Some(parent) = row.mig_parent_uuid() {
-                devices.insert((node, false, parent));
-            }
-            continue;
-        }
-        let id = row
-            .uuid
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                row.index
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            });
-        if let Some(id) = id {
-            devices.insert((node, is_mig, id));
-        }
-    }
-    let count = u32::try_from(devices.len()).unwrap_or(u32::MAX);
-    (count > 0).then_some(count)
+    count_observed_compute_gpus(rows)
 }
 
 fn requested_gpus_from_snapshot(

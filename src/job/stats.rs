@@ -27,9 +27,9 @@ use super::runtime_state::{
     FirstFailure, ServiceRuntimeStateFile, first_failure_from_runtime_state,
 };
 use super::sampler_protocol::{
-    CpuSampleRow, DeviceKind, GpuDeviceSampleRow, GpuProcessSampleRow, MetricReading,
-    RecordedSlurm, RecordedTelemetry, SamplerMetaFile, SlurmSampleRow, coverage_summary_is_current,
-    step_from_slurm_sample_row,
+    CpuSampleRow, GpuDeviceSampleRow, GpuMetricView, GpuProcessSampleRow, MetricReading,
+    RecordedSlurm, RecordedTelemetry, SamplerMetaFile, SlurmSampleRow, aggregate_gpu_nodes,
+    coverage_summary_is_current, step_from_slurm_sample_row,
 };
 use super::scheduler::{
     SchedulerOptions, SchedulerStatus, build_archive_scheduler_status,
@@ -178,6 +178,26 @@ pub struct GpuDeviceSample {
     pub temperature_c: Option<String>,
     pub power_draw_w: Option<String>,
     pub power_limit_w: Option<String>,
+}
+
+impl GpuDeviceSample {
+    /// Borrows this device sample as a [`GpuMetricView`] for shared MIG-aware aggregation.
+    #[must_use]
+    pub(crate) fn as_metric_view(&self) -> GpuMetricView<'_> {
+        GpuMetricView {
+            sampled_at: None,
+            node: self.node.as_deref(),
+            device_kind: self.device_kind.as_deref(),
+            parent_uuid: self.parent_uuid.as_deref(),
+            index: self.index.as_deref(),
+            uuid: self.uuid.as_deref(),
+            utilization_gpu: self.utilization_gpu.as_deref(),
+            memory_used_mib: self.memory_used_mib.as_deref(),
+            memory_total_mib: self.memory_total_mib.as_deref(),
+            power_draw_w: self.power_draw_w.as_deref(),
+            power_limit_w: self.power_limit_w.as_deref(),
+        }
+    }
 }
 
 /// One sampled GPU process record.
@@ -2034,137 +2054,18 @@ pub(crate) fn summarize_gpu_rows(rows: Vec<GpuDeviceSampleRow>) -> Vec<GpuNodeSu
 }
 
 fn summarize_gpu_nodes(devices: &[GpuDeviceSample]) -> Vec<GpuNodeSummary> {
-    let mut grouped: BTreeMap<Option<String>, Vec<&GpuDeviceSample>> = BTreeMap::new();
-    for device in devices {
-        grouped.entry(device.node.clone()).or_default().push(device);
-    }
-    grouped
+    aggregate_gpu_nodes(devices.iter().map(GpuDeviceSample::as_metric_view))
         .into_iter()
-        .map(|(node, devices)| {
-            let is_mig =
-                |d: &GpuDeviceSample| DeviceKind::from_raw(d.device_kind.as_deref()).is_mig();
-            let mig_parents: BTreeSet<&str> = devices
-                .iter()
-                .filter(|d| is_mig(d))
-                .filter_map(|d| d.parent_uuid.as_deref().filter(|s| !s.trim().is_empty()))
-                .collect();
-            let mig_parents_with_util: BTreeSet<&str> = devices
-                .iter()
-                .filter(|d| {
-                    is_mig(d)
-                        && MetricReading::parse_str(d.utilization_gpu.as_deref())
-                            .non_negative()
-                            .is_some()
-                })
-                .filter_map(|d| d.parent_uuid.as_deref().filter(|s| !s.trim().is_empty()))
-                .collect();
-            let mig_parents_with_mem: BTreeSet<&str> = devices
-                .iter()
-                .filter(|d| {
-                    is_mig(d)
-                        && MetricReading::parse_str(d.memory_used_mib.as_deref())
-                            .as_u64_rounded()
-                            .is_some()
-                })
-                .filter_map(|d| d.parent_uuid.as_deref().filter(|s| !s.trim().is_empty()))
-                .collect();
-            let mig_parents_with_mem_total: BTreeSet<&str> = devices
-                .iter()
-                .filter(|d| {
-                    is_mig(d)
-                        && MetricReading::parse_str(d.memory_total_mib.as_deref())
-                            .as_u64_rounded()
-                            .is_some()
-                })
-                .filter_map(|d| d.parent_uuid.as_deref().filter(|s| !s.trim().is_empty()))
-                .collect();
-            let compute_devices: Vec<&GpuDeviceSample> = devices
-                .iter()
-                .copied()
-                .filter(|d| {
-                    !(!is_mig(d)
-                        && d.uuid
-                            .as_deref()
-                            .is_some_and(|uuid| mig_parents.contains(uuid)))
-                })
-                .collect();
-            let physical_devices: Vec<&GpuDeviceSample> =
-                devices.iter().copied().filter(|d| !is_mig(d)).collect();
-            let gpu_count = compute_devices.len();
-            let util_values = devices
-                .iter()
-                .copied()
-                .filter(|d| {
-                    !(!is_mig(d)
-                        && d.uuid
-                            .as_deref()
-                            .is_some_and(|uuid| mig_parents_with_util.contains(uuid)))
-                })
-                .filter_map(|device| {
-                    MetricReading::parse_str(device.utilization_gpu.as_deref()).non_negative()
-                })
-                .collect::<Vec<_>>();
-            let avg_utilization_gpu = (!util_values.is_empty())
-                .then(|| util_values.iter().sum::<f64>() / util_values.len() as f64);
-            let memory_used_mib = sum_optional_u64_readings(
-                devices
-                    .iter()
-                    .copied()
-                    .filter(|d| {
-                        !(!is_mig(d)
-                            && d.uuid
-                                .as_deref()
-                                .is_some_and(|uuid| mig_parents_with_mem.contains(uuid)))
-                    })
-                    .map(|device| device.memory_used_mib.as_deref()),
-            );
-            let memory_total_mib = sum_optional_u64_readings(
-                devices
-                    .iter()
-                    .copied()
-                    .filter(|d| {
-                        !(!is_mig(d)
-                            && d.uuid
-                                .as_deref()
-                                .is_some_and(|uuid| mig_parents_with_mem_total.contains(uuid)))
-                    })
-                    .map(|device| device.memory_total_mib.as_deref()),
-            );
-            let power_draw_w = sum_optional_f64_readings(
-                physical_devices
-                    .iter()
-                    .map(|device| device.power_draw_w.as_deref()),
-            );
-            let power_limit_w = sum_optional_f64_readings(
-                physical_devices
-                    .iter()
-                    .map(|device| device.power_limit_w.as_deref()),
-            );
-            GpuNodeSummary {
-                node,
-                gpu_count,
-                avg_utilization_gpu,
-                memory_used_mib,
-                memory_total_mib,
-                power_draw_w,
-                power_limit_w,
-            }
+        .map(|agg| GpuNodeSummary {
+            node: agg.node,
+            gpu_count: agg.gpu_count,
+            avg_utilization_gpu: agg.avg_utilization_gpu,
+            memory_used_mib: agg.memory_used_mib,
+            memory_total_mib: agg.memory_total_mib,
+            power_draw_w: agg.power_draw_w,
+            power_limit_w: agg.power_limit_w,
         })
         .collect()
-}
-
-fn sum_optional_u64_readings<'a>(values: impl Iterator<Item = Option<&'a str>>) -> Option<u64> {
-    let parsed = values
-        .filter_map(|raw| MetricReading::parse_str(raw).as_u64_rounded())
-        .collect::<Vec<_>>();
-    (!parsed.is_empty()).then(|| parsed.iter().sum())
-}
-
-fn sum_optional_f64_readings<'a>(values: impl Iterator<Item = Option<&'a str>>) -> Option<f64> {
-    let parsed = values
-        .filter_map(|raw| MetricReading::parse_str(raw).non_negative())
-        .collect::<Vec<_>>();
-    (!parsed.is_empty()).then(|| parsed.iter().sum())
 }
 
 fn load_gpu_processes_for_timestamp(

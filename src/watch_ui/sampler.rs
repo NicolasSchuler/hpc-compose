@@ -1,13 +1,11 @@
 //! Read new sampler rows and reconcile partial ticks between polls.
 
 use super::telemetry::{MAX_TICK_DEVICES, TelemetryTickSample, TickDevice};
-use crate::insight::run_telemetry::{
-    device_display_name, device_index_number, device_key_for_row, mig_covered_parents,
-    mig_slice_has_parent, parse_metric_f64,
-};
+use crate::insight::run_telemetry::{device_display_name, device_index_number, device_key_for_row};
 use crate::job::measurements::{
-    CoverageEvent, CpuSampleRow, GpuDeviceSampleRow, RecordedTelemetry, StatsOptions,
-    StatsSnapshot, live_stats_from_observation, metrics_dir_for_record,
+    CoverageEvent, CpuSampleRow, GpuDeviceSampleRow, MigCoveredParents, RecordedTelemetry,
+    StatsOptions, StatsSnapshot, dedup_tick_gpu_rows, live_stats_from_observation,
+    metrics_dir_for_record,
 };
 use crate::job::observations::{JobObservation, SchedulerStatus};
 use crate::job::repository::SubmissionRecord;
@@ -831,26 +829,27 @@ impl SamplerTail {
     }
 
     /// Folds the rows of one tick into a history sample: per-device GPU
-    /// readings (MIG parents counted once, as the shared derivation counts
-    /// them), fleet sums, the CPU mean, and the node count of the tick.
+    /// readings (MIG parents deduplicated via [`MigCoveredParents`]), fleet
+    /// sums, the CPU mean, and the node count of the tick.
     pub(super) fn aggregate(&mut self, ts: u64, tick: &PendingSamplerTick) -> TelemetryTickSample {
         fn add(total: &mut Option<f64>, value: f64) {
             *total = Some(total.unwrap_or(0.0) + value);
         }
-        let covered = mig_covered_parents(&tick.gpu_rows);
+        let deduped = dedup_tick_gpu_rows(&tick.gpu_rows);
+        let covered = MigCoveredParents::from_single_tick_rows(&tick.gpu_rows);
         let mut devices = Vec::new();
         let mut utils = Vec::new();
         let (mut vram_used, mut vram_total, mut power, mut power_limit) = (None, None, None, None);
         let mut nodes = BTreeSet::new();
         let mut gpu_row_nodes = BTreeSet::new();
         let mut gpu_seen_nodes = BTreeSet::new();
-        for row in &tick.gpu_rows {
+        for row in deduped {
             let node = row.node.clone().unwrap_or_default();
             nodes.insert(node.clone());
             gpu_row_nodes.insert(node.clone());
             let mut row_has_reading = false;
-            if !covered.utilization(row)
-                && let Some(util) = parse_metric_f64(row.utilization_gpu.as_deref())
+            if !covered.covers_utilization(row)
+                && let Some(util) = row.utilization_gpu_reading().non_negative()
             {
                 row_has_reading = true;
                 utils.push(util);
@@ -865,23 +864,23 @@ impl SamplerTail {
                     });
                 }
             }
-            if !covered.memory_used(row)
-                && let Some(used) = parse_metric_f64(row.memory_used_mib.as_deref())
+            if !covered.covers_memory_used(row)
+                && let Some(used) = row.memory_used_mib_reading().non_negative()
             {
                 row_has_reading = true;
                 add(&mut vram_used, used);
             }
-            if !covered.memory_total(row)
-                && let Some(total) = parse_metric_f64(row.memory_total_mib.as_deref())
+            if !covered.covers_memory_total(row)
+                && let Some(total) = row.memory_total_mib_reading().non_negative()
             {
                 add(&mut vram_total, total);
             }
-            if !mig_slice_has_parent(row) {
-                if let Some(draw) = parse_metric_f64(row.power_draw_w.as_deref()) {
+            if !row.has_mig_parent() {
+                if let Some(draw) = row.power_draw_w_reading().non_negative() {
                     row_has_reading = true;
                     add(&mut power, draw);
                 }
-                if let Some(limit) = parse_metric_f64(row.power_limit_w.as_deref()) {
+                if let Some(limit) = row.power_limit_w_reading().non_negative() {
                     add(&mut power_limit, limit);
                 }
             }
@@ -1187,5 +1186,90 @@ mod tests {
                 .any(|row| row.sampled_at == "2026-06-01T00:15:00Z"),
             "watchdog windows > 30m must keep samples older than 30 minutes"
         );
+    }
+
+    #[test]
+    fn sampler_tail_aggregate_matches_canonical_mig_dedup_across_fractional_timestamps_and_partial_slices()
+     {
+        use super::{PendingSamplerTick, SamplerTail};
+        use crate::job::measurements::{GpuDeviceSampleRow, summarize_gpu_rows};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let record = SubmissionRecord {
+            schema_version: 3,
+            backend: SubmissionBackend::Slurm,
+            kind: SubmissionKind::Main,
+            job_id: "88003".to_string(),
+            submitted_at: 1_780_272_000,
+            compose_file: root.join("compose.yaml"),
+            overlay_files: Vec::new(),
+            submit_dir: root.to_path_buf(),
+            script_path: root.join("job.sbatch"),
+            cache_dir: root.join("cache"),
+            runtime_root: None,
+            batch_log: root.join("batch.out"),
+            batch_log_managed: false,
+            service_logs: BTreeMap::new(),
+            artifact_export_dir: None,
+            resume_dir: None,
+            service_name: None,
+            command_override: None,
+            requested_walltime: None,
+            slurm_array: None,
+            config_snapshot_yaml: None,
+            cached_artifacts: Vec::new(),
+            provenance: None,
+            script_sha256: None,
+            archived_script_path: None,
+            lineage: None,
+            cluster_profile: None,
+        };
+
+        let build_tick = |slice_ts: &str| {
+            let gpu_rows = vec![
+                GpuDeviceSampleRow::from_json_line(
+                    r#"{"sampled_at":"2026-06-01T00:00:00Z","node":"n1","device_kind":"physical","index":"0","uuid":"GPU-P","utilization_gpu":"95","memory_used_mib":"70000","memory_total_mib":"81920","power_draw_w":"260","power_limit_w":"400"}"#,
+                )
+                .unwrap(),
+                GpuDeviceSampleRow::from_json_line(&format!(
+                    r#"{{"sampled_at":"{slice_ts}","node":"n1","device_kind":"mig","parent_uuid":"GPU-P","index":"0:0","uuid":"MIG-0","utilization_gpu":"35","power_draw_w":"260","power_limit_w":"400"}}"#
+                ))
+                .unwrap(),
+                GpuDeviceSampleRow::from_json_line(&format!(
+                    r#"{{"sampled_at":"{slice_ts}","node":"n1","device_kind":"mig","parent_uuid":"GPU-P","index":"0:1","uuid":"MIG-1","memory_used_mib":"14000","power_draw_w":"260","power_limit_w":"400"}}"#
+                ))
+                .unwrap(),
+                GpuDeviceSampleRow::from_json_line(
+                    r#"{"sampled_at":"2026-06-01T00:00:00Z","node":"n1","device_kind":"physical","index":"1","uuid":"","utilization_gpu":"65","memory_used_mib":"2000","memory_total_mib":"40960","power_draw_w":"140","power_limit_w":"300"}"#,
+                )
+                .unwrap(),
+            ];
+            PendingSamplerTick {
+                gpu_rows,
+                ..PendingSamplerTick::default()
+            }
+        };
+
+        let tick_z = build_tick("2026-06-01T00:00:00Z");
+        let tick_ms = build_tick("2026-06-01T00:00:00.000Z");
+        let nodes = summarize_gpu_rows(tick_ms.gpu_rows.clone());
+
+        let mut tail_z = SamplerTail::new(record.clone());
+        let mut tail_ms = SamplerTail::new(record);
+        let sample_z = tail_z.aggregate(1_780_272_000, &tick_z);
+        let sample_ms = tail_ms.aggregate(1_780_272_000, &tick_ms);
+
+        assert_eq!(sample_ms, sample_z);
+        assert_eq!(sample_ms.gpu_util_pct, Some(50.0));
+        assert_eq!(sample_ms.vram_used_mib, Some(16_000.0));
+        assert_eq!(sample_ms.vram_total_mib, Some(122_880.0));
+        assert_eq!(sample_ms.power_w, Some(400.0));
+        assert_eq!(sample_ms.power_limit_w, Some(700.0));
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].avg_utilization_gpu, sample_ms.gpu_util_pct);
+        assert_eq!(nodes[0].memory_used_mib, Some(16_000));
+        assert_eq!(nodes[0].memory_total_mib, Some(122_880));
+        assert_eq!(nodes[0].power_draw_w, sample_ms.power_w);
     }
 }
