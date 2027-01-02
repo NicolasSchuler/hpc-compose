@@ -338,9 +338,24 @@ fn staging_debug_enabled() -> bool {
         .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "yes" | "on"))
 }
 
+/// Formats the structured notice body emitted when `HPC_COMPOSE_DEBUG_STAGING`
+/// is enabled and `.hpcignore` excluded one or more paths from staging.
+fn format_hpcignore_debug_notice(excluded: &[String]) -> String {
+    let mut message = format!(
+        ".hpcignore excluded {} path(s) from staging:",
+        excluded.len()
+    );
+    for path in excluded {
+        message.push_str("\n  - ");
+        message.push_str(path);
+    }
+    message
+}
+
 /// Warns when `.hpcignore` excluded Python source files (likely a package subtree
 /// caught by a broad artifact pattern), and — when `HPC_COMPOSE_DEBUG_STAGING` is
-/// set — lists every excluded path so the effect of the ignore rules is visible.
+/// set — emits a structured notice listing every excluded path so the effect of
+/// the ignore rules is visible without bypassing `--format json` stderr hygiene.
 fn warn_hpcignore_exclusions(excluded: &[String]) {
     let python = excluded_python_sources(excluded);
     if !python.is_empty() {
@@ -365,13 +380,7 @@ fn warn_hpcignore_exclusions(excluded: &[String]) {
         ));
     }
     if staging_debug_enabled() && !excluded.is_empty() {
-        eprintln!(
-            "  .hpcignore excluded {} path(s) from staging:",
-            excluded.len()
-        );
-        for path in excluded {
-            eprintln!("    - {path}");
-        }
+        crate::diagnostics::notice(format_hpcignore_debug_notice(excluded));
     }
 }
 
@@ -1305,6 +1314,58 @@ mod tests {
             "src/pkg/data/d.py".to_string(),
             "src/pkg/data/e.py".to_string(),
         ]);
+    }
+
+    #[test]
+    fn staging_debug_exclusions_emit_structured_json_notice_on_stderr() {
+        const CHILD_ENV: &str = "HPC_COMPOSE_TEST_DEBUG_STAGING_JSON_CHILD";
+        if std::env::var_os(CHILD_ENV).is_some() {
+            crate::diagnostics::set_notice_format(crate::diagnostics::NoticeFormat::Json);
+            warn_hpcignore_exclusions(&[
+                "build/weights.bin".to_string(),
+                "data/cache.parquet".to_string(),
+            ]);
+            return;
+        }
+
+        let output = Command::new(std::env::current_exe().expect("test exe"))
+            .env(CHILD_ENV, "1")
+            .env("HPC_COMPOSE_DEBUG_STAGING", "1")
+            .args([
+                "--exact",
+                "cache::source::tests::staging_debug_exclusions_emit_structured_json_notice_on_stderr",
+                "--nocapture",
+            ])
+            .output()
+            .expect("spawn child test");
+        assert!(
+            output.status.success(),
+            "child test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stderr = String::from_utf8(output.stderr).expect("utf8 stderr");
+        let lines: Vec<&str> = stderr
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "expected exactly one JSON notice line on stderr, got: {stderr:?}"
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_str(lines[0]).expect("stderr line must be valid JSON");
+        assert_eq!(parsed["schema_version"], serde_json::json!(1));
+        assert_eq!(parsed["level"], serde_json::json!("notice"));
+        let message = parsed["message"].as_str().expect("notice message string");
+        assert!(
+            message.contains(".hpcignore excluded 2 path(s) from staging:"),
+            "unexpected notice message: {message}"
+        );
+        assert!(message.contains("build/weights.bin"), "{message}");
+        assert!(message.contains("data/cache.parquet"), "{message}");
     }
 
     #[test]
