@@ -1,6 +1,10 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use super::conflicts::ConflictScope;
+use super::estimates::strict_gpu_gres_count;
 use super::*;
+use crate::findings::LimitationScope;
 use crate::planner::{ExecutionSpec, ImageSource, ServicePlacement, ServicePlacementMode};
 use crate::render::{RenderOptions, build_srun_command, render_script_with_options};
 use crate::spec::{
