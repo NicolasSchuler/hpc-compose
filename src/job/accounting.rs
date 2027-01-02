@@ -1,3 +1,5 @@
+//! Slurm `sacct` accounting queries, parsing, and grant-report rollups.
+
 use std::collections::BTreeMap;
 use std::process::Command;
 
@@ -11,52 +13,81 @@ use super::model::{SubmissionBackend, SubmissionRecord};
 use super::scheduler_command::{SchedulerCommandError, run_scheduler_command};
 
 /// Slurm accounting data returned by `stats --accounting`.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, PartialEq, schemars::JsonSchema)]
 pub struct AccountingSnapshot {
+    /// Whether `sacct` returned accounting data for the job.
     pub available: bool,
+    /// Explanation when accounting data is unavailable.
     pub reason: Option<String>,
+    /// Accounting data source identifier (such as `"sacct"` or `"local"`).
     pub source: String,
+    /// Aggregated CPU, GPU, and memory usage totals across allocation rows.
     pub summary: Option<AccountingSummary>,
+    /// Parsed `sacct` rows for the allocation and its job steps.
     pub rows: Vec<AccountingRow>,
 }
 
 /// Grant-report friendly accounting rollup.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, PartialEq, schemars::JsonSchema)]
 pub struct AccountingSummary {
+    /// Allocated CPU capacity multiplied by wall duration, in CPU-hours.
     pub allocated_cpu_hours: Option<f64>,
+    /// Consumed CPU time reported by `TotalCPU` across allocation rows, in CPU-hours.
     pub total_cpu_hours: Option<f64>,
+    /// Allocated GPU count multiplied by wall duration, in GPU-hours.
     pub allocated_gpu_hours: Option<f64>,
+    /// Allocated or requested memory bytes multiplied by elapsed seconds.
     pub allocated_memory_byte_seconds: Option<f64>,
+    /// Highest `MaxRSS` memory footprint observed across all accounting rows, in bytes.
     pub max_rss_bytes: Option<u64>,
+    /// Source of memory capacity (`"allocation_tres"`, `"requested_tres"`, or `"unavailable"`).
     pub memory_basis: String,
 }
 
 /// One parsed `sacct` row.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, PartialEq, schemars::JsonSchema)]
 pub struct AccountingRow {
+    /// Raw Slurm job or step identifier (`JobIDRaw`).
     pub job_id_raw: String,
+    /// Slurm job or step name (`JobName`).
     pub job_name: String,
+    /// Slurm accounting state (`State`).
     pub state: String,
+    /// Slurm exit status pair (`ExitCode`, e.g. `0:0`).
     pub exit_code: String,
+    /// Elapsed wall duration in seconds (`ElapsedRaw`).
     pub elapsed_raw_seconds: Option<u64>,
+    /// Number of allocated CPUs (`AllocCPUS`).
     pub alloc_cpus: Option<u64>,
+    /// Allocated CPU-seconds (`CPUTimeRAW`).
     pub cpu_time_raw_seconds: Option<u64>,
+    /// Consumed CPU time in seconds (`TotalCPU`).
     pub total_cpu_seconds: Option<u64>,
+    /// Raw allocated TRES string (`AllocTRES`).
     pub alloc_tres: String,
+    /// Raw requested TRES string (`ReqTRES`).
     pub req_tres: String,
+    /// Parsed key-value map of allocated TRES entries.
     pub alloc_tres_map: BTreeMap<String, String>,
+    /// Parsed key-value map of requested TRES entries.
     pub req_tres_map: BTreeMap<String, String>,
+    /// Maximum resident set size in bytes (`MaxRSS`).
     pub max_rss_bytes: Option<u64>,
+    /// Raw total TRES usage string (`TRESUsageInTot`).
     pub tres_usage_in_tot: String,
+    /// Parsed key-value map of total TRES usage entries.
     pub tres_usage_in_tot_map: BTreeMap<String, String>,
+    /// Number of allocated nodes (`NNodes`).
     pub nnodes: Option<u64>,
+    /// Slurm billing account (`Account`), if reported.
     pub account: Option<String>,
+    /// Slurm quality of service (`QOS`), if reported.
     pub qos: Option<String>,
+    /// Slurm partition (`Partition`), if reported.
     pub partition: Option<String>,
+    /// UTC job or step start timestamp (`Start`), if reported.
     pub start: Option<String>,
+    /// UTC job or step end timestamp (`End`), if reported.
     pub end: Option<String>,
 }
 
