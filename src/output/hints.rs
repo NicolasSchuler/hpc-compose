@@ -4,8 +4,8 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use hpc_compose::context::{ResolvedContext, ValueSource};
-use hpc_compose::term::StyleContext;
+use crate::context::{ResolvedContext, ValueSource};
+use crate::term::StyleContext;
 
 use crate::shell_quote::quote_if_needed_for_display;
 
@@ -31,7 +31,7 @@ pub(crate) fn submit_next_commands(
 /// destructive `cancel` always targets `--job-id <id>` explicitly so later
 /// submissions can never be cancelled accidentally from scrollback.
 pub(crate) fn submit_next_commands_for_record(
-    record: &hpc_compose::job::SubmissionRecord,
+    record: &crate::job::SubmissionRecord,
     export_dir_configured: bool,
     command_context: &str,
 ) -> Vec<String> {
@@ -97,7 +97,7 @@ pub(crate) enum JobStage {
 }
 
 impl JobStage {
-    pub(crate) fn of(scheduler: &hpc_compose::job::SchedulerStatus) -> Self {
+    pub(crate) fn of(scheduler: &crate::job::SchedulerStatus) -> Self {
         match (scheduler.terminal, scheduler.failed) {
             (false, _) => Self::Active,
             (true, false) => Self::Succeeded,
@@ -107,7 +107,7 @@ impl JobStage {
 
     /// Considers a finished job with a failed service (for example under
     /// `on_failure: continue`) failed for next-step guidance.
-    pub(crate) fn for_snapshot(snapshot: &hpc_compose::job::StatusSnapshot) -> Self {
+    pub(crate) fn for_snapshot(snapshot: &crate::job::StatusSnapshot) -> Self {
         if snapshot.scheduler.terminal && snapshot.failed_service().is_some() {
             return Self::Failed;
         }
@@ -240,7 +240,7 @@ impl HintContext {
     /// Builds a hint context from a tracked submission record, preserving the
     /// full Compose file stack (`compose_file` + `overlay_files`) and profile.
     #[must_use]
-    pub(crate) fn from_record(record: &hpc_compose::job::SubmissionRecord) -> Self {
+    pub(crate) fn from_record(record: &crate::job::SubmissionRecord) -> Self {
         Self {
             remote: None,
             files: record
@@ -331,7 +331,7 @@ impl HintContext {
                 && self.profile.is_none()
                 && self.files.len() == 1
                 && cwd.is_some_and(|dir| {
-                    hpc_compose::context::discover_settings_path(dir).is_none()
+                    crate::context::discover_settings_path(dir).is_none()
                         && default_cwd_compose_matches(dir, Path::new(&self.files[0]))
                 });
             if !omit_single_default {
@@ -417,12 +417,12 @@ pub(crate) fn format_job_target(command_context: &str, job_id: Option<&str>) -> 
 /// Returns `None` when `record` is already the latest tracked main submission
 /// for its primary compose file (so follow-up hints can omit `--job-id`), or
 /// `Some(&record.job_id)` when an explicit `--job-id` is needed to target it.
-pub(crate) fn job_id_hint_for_record(record: &hpc_compose::job::SubmissionRecord) -> Option<&str> {
+pub(crate) fn job_id_hint_for_record(record: &crate::job::SubmissionRecord) -> Option<&str> {
     if record.job_id.is_empty() {
         return None;
     }
-    if record.kind == hpc_compose::job::SubmissionKind::Main
-        && hpc_compose::job::repository::load_submission_record_optional(&record.compose_file, None)
+    if record.kind == crate::job::SubmissionKind::Main
+        && crate::job::repository::load_submission_record_optional(&record.compose_file, None)
             .is_some_and(|latest| latest.job_id == record.job_id)
     {
         return None;
@@ -434,7 +434,7 @@ pub(crate) fn job_id_hint_for_record(record: &hpc_compose::job::SubmissionRecord
 /// resolves to `compose_file`.
 pub(crate) fn default_cwd_compose_matches(cwd: &Path, compose_file: &Path) -> bool {
     let target = crate::path_util::absolute_path(compose_file, cwd);
-    let discovered = hpc_compose::context::default_discovered_compose_file(cwd);
+    let discovered = crate::context::default_discovered_compose_file(cwd);
     paths_match(&discovered, &target)
 }
 
@@ -477,7 +477,7 @@ pub(crate) fn command_context_args(context: &ResolvedContext, compose_file: &Pat
         relative_file_arg(compose_file, &context.cwd)
     };
     if let Some(settings_file) = context.settings_path.as_deref() {
-        let default_settings = hpc_compose::context::discover_settings_path(&context.cwd);
+        let default_settings = crate::context::discover_settings_path(&context.cwd);
         let is_discovered_default = default_settings
             .as_deref()
             .is_some_and(|found| paths_match(found, settings_file));
@@ -576,8 +576,8 @@ pub(crate) fn print_next_steps(commands: &[String]) {
 /// service's exit code, and the queue's pending reason.
 pub(crate) fn diagnose_tracked_run(
     state: &str,
-    failed: Option<&hpc_compose::job::PsServiceRow>,
-    queue: Option<&hpc_compose::job::QueueDiagnostics>,
+    failed: Option<&crate::job::PsServiceRow>,
+    queue: Option<&crate::job::QueueDiagnostics>,
     job_id: &str,
     context: DiagnosisContext<'_>,
 ) -> Option<crate::terminal_state::RunDiagnosis> {
@@ -692,8 +692,8 @@ pub(super) fn write_run_diagnosis(
     writer: &mut impl Write,
     style: &StyleContext,
     snapshot_state: &str,
-    failed: Option<&hpc_compose::job::PsServiceRow>,
-    queue: Option<&hpc_compose::job::QueueDiagnostics>,
+    failed: Option<&crate::job::PsServiceRow>,
+    queue: Option<&crate::job::QueueDiagnostics>,
     job_id: &str,
     diagnosis_context: DiagnosisContext<'_>,
 ) -> io::Result<()> {

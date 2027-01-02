@@ -12,7 +12,7 @@
 
 use std::io::{self, Write};
 
-use hpc_compose::term::StyleContext;
+use crate::term::StyleContext;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::layout::strip_ansi_escapes;

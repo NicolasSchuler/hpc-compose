@@ -1,10 +1,12 @@
+//! Cache inspection, pruning, and signing DTOs and terminal renderers.
+
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use crate::cache::CacheEntryKind;
+use crate::planner::ImageSource;
+use crate::term::{self, StyleContext};
 use anyhow::Result;
-use hpc_compose::cache::CacheEntryKind;
-use hpc_compose::planner::ImageSource;
-use hpc_compose::term::{self, StyleContext};
 use serde::Serialize;
 
 use super::common::yes_no;
@@ -19,7 +21,7 @@ pub(crate) struct CacheArtifactInspect {
     #[serde(skip)]
     pub(crate) artifact_size_bytes: Option<u64>,
     pub(crate) manifest_path: PathBuf,
-    pub(crate) manifest: Option<hpc_compose::cache::CacheEntryManifest>,
+    pub(crate) manifest: Option<crate::cache::CacheEntryManifest>,
 }
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]

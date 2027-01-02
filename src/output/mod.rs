@@ -1,3 +1,5 @@
+//! Terminal text, Markdown, CSV, JSONL, and versioned JSON output formatters.
+
 pub(crate) mod cache;
 pub(crate) mod common;
 pub(crate) mod contract;

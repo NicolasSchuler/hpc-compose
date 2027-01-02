@@ -6,7 +6,7 @@
 //! domain logic and on-disk state, so an internal field rename can no longer
 //! silently break the JSON surface.
 //!
-//! Most leaks use a **flatten envelope** ([`flatten_envelope!`]): the envelope
+//! Most commands use a **flatten envelope** ([`flatten_envelope!`]): the envelope
 //! prepends `schema_version` and `#[serde(flatten)]`s the report, so existing
 //! fields keep their exact bytes (guarded by
 //! [`tests::clean_output_only_prepends_schema_version`]). A few commands emit a
@@ -25,17 +25,17 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use hpc_compose::cache::CacheEntryManifest;
-use hpc_compose::diagnostics::{GroupedReport, Notice};
-use hpc_compose::job::{
+use crate::cache::CacheEntryManifest;
+use crate::diagnostics::{GroupedReport, Notice};
+use crate::job::{
     ArtifactExportReport, ArtifactVerifyReport, CleanupReport, FreshnessLevel, JobDiffReport,
     JobEventsReport, JobInventoryEntry, JobInventoryScan, JobMatrixReport, JobTrendsReport,
     MetricsProbeReport, PsSnapshot, RunBundleExportReport, RunBundleVerifyReport, SpecDiffReport,
     StatsSnapshot, StatusSnapshot,
 };
-use hpc_compose::prepare::PrepareSummary;
-use hpc_compose::runtime_plan::RuntimePlan;
-use hpc_compose::spec::EffectiveComposeConfig;
+use crate::prepare::PrepareSummary;
+use crate::runtime_plan::RuntimePlan;
+use crate::spec::EffectiveComposeConfig;
 
 // Layer-0 canonical schema version and Layer-1 topic DTOs imported directly
 // from sibling submodules (never through the `output/mod.rs` facade).

@@ -1,9 +1,11 @@
+//! Authoring command output DTOs (`context`, `explain`, `lint`, `plan`) and unified diff formatter.
+
 use std::path::PathBuf;
 
-use hpc_compose::context::{ResolvedValue, ValueSource};
-use hpc_compose::lint::{AnalysisLimitation, LintFinding};
-use hpc_compose::lint_fix::{AppliedFix, MigratedFileSummary};
-use hpc_compose::term::StyleContext;
+use crate::context::{ResolvedValue, ValueSource};
+use crate::lint::{AnalysisLimitation, LintFinding};
+use crate::lint_fix::{AppliedFix, MigratedFileSummary};
+use crate::term::StyleContext;
 use serde::Serialize;
 
 /// Lines of unchanged context around each change in [`unified_diff`].
@@ -222,7 +224,7 @@ pub(crate) struct PlanOutput {
     pub(crate) compose_file: PathBuf,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) compose_files: Vec<PathBuf>,
-    pub(crate) runtime_plan: hpc_compose::runtime_plan::RuntimePlan,
+    pub(crate) runtime_plan: crate::runtime_plan::RuntimePlan,
     pub(crate) cluster_warnings: Vec<String>,
     pub(crate) explanations: Vec<PlanHint>,
     pub(crate) script: Option<String>,
@@ -302,7 +304,7 @@ pub(crate) struct ContextOutput {
     pub(crate) compose_file: ResolvedValue<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) compose_files: Vec<PathBuf>,
-    pub(crate) binaries: hpc_compose::context::ResolvedBinaries,
+    pub(crate) binaries: crate::context::ResolvedBinaries,
     pub(crate) interpolation_vars: std::collections::BTreeMap<String, String>,
     pub(crate) interpolation_var_sources: std::collections::BTreeMap<String, ValueSource>,
     pub(crate) compose_load_error: Option<String>,

@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use std::fmt::Display;
 use std::io::{self, Write};
 
-use hpc_compose::term::StyleContext;
+use crate::term::StyleContext;
 use unicode_width::UnicodeWidthStr;
 
 /// Display placeholder for an absent value.

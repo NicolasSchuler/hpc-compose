@@ -1,7 +1,7 @@
 //! Shared output-format defaults, canonical JSON contract version, and small
 //! formatting helpers used across `output` submodules.
 
-use hpc_compose::cli::{OutputFormat, StatsOutputFormat};
+use crate::cli::{OutputFormat, StatsOutputFormat};
 
 /// Canonical version stamped into every versioned CLI JSON output's
 /// `schema_version` field. Bump only on a breaking (removal/rename) change;

@@ -1,3 +1,5 @@
+//! Workspace allocation, extension, status, and release JSON output DTOs.
+
 use std::path::PathBuf;
 
 use serde::Serialize;

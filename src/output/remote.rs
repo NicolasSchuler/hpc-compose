@@ -3,7 +3,7 @@
 
 use std::io::{self, Write};
 
-use hpc_compose::job::FreshnessLevel;
+use crate::job::FreshnessLevel;
 use schemars::JsonSchema;
 use serde::Serialize;
 

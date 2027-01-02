@@ -1,8 +1,10 @@
+//! Runtime command output DTOs and renderers (`pull`, `reach`, `debug`, `notebook`, `test`).
+
 use std::path::PathBuf;
 
+use crate::cli::OutputFormat;
+use crate::job::SubmissionBackend;
 use anyhow::{Context, Result};
-use hpc_compose::cli::OutputFormat;
-use hpc_compose::job::SubmissionBackend;
 use serde::{Deserialize, Serialize};
 
 /// Machine-readable output for `pull --format json`.
@@ -118,13 +120,13 @@ pub(crate) struct DebugReport {
     pub(crate) compose_file: PathBuf,
     pub(crate) job_id: Option<String>,
     pub(crate) summary: DebugSummary,
-    pub(crate) status: Option<hpc_compose::job::StatusSnapshot>,
-    pub(crate) ps: Option<hpc_compose::job::PsSnapshot>,
+    pub(crate) status: Option<crate::job::StatusSnapshot>,
+    pub(crate) ps: Option<crate::job::PsSnapshot>,
     pub(crate) batch_log: Option<DebugLogTail>,
     pub(crate) service_logs: Vec<DebugLogTail>,
     pub(crate) notes: Vec<String>,
     pub(crate) recommendation: String,
-    pub(crate) preflight: Option<hpc_compose::diagnostics::GroupedReport>,
+    pub(crate) preflight: Option<crate::diagnostics::GroupedReport>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]

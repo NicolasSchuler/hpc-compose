@@ -1,7 +1,9 @@
+//! Doctor readiness, cluster-report, phase, and MPI/fabric smoke output DTOs and renderers.
+
 use std::path::{Path, PathBuf};
 
-use hpc_compose::cluster::{ClusterProfile, MpiInstallationProfile};
-use hpc_compose::diagnostics::GroupedReport;
+use crate::cluster::{ClusterProfile, MpiInstallationProfile};
+use crate::diagnostics::GroupedReport;
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct ReadinessDoctorOutput {
@@ -11,7 +13,7 @@ pub(crate) struct ReadinessDoctorOutput {
     #[serde(rename = "type")]
     pub(crate) probe_type: &'static str,
     pub(crate) mode: &'static str,
-    pub(crate) target: hpc_compose::readiness_util::ReadinessProbeTarget,
+    pub(crate) target: crate::readiness_util::ReadinessProbeTarget,
     pub(crate) timeout_seconds: u64,
     pub(crate) ran: bool,
     pub(crate) passed: bool,

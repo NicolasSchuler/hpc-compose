@@ -1,12 +1,14 @@
+//! Submission, dry-run, prepare-summary, and cancel output DTOs and terminal renderers.
+
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use crate::job::{SubmissionBackend, WatchOutcome};
+use crate::planner::AllocationCeiling;
+use crate::prepare::{ArtifactAction, PrepareSummary};
+use crate::runtime_plan::RuntimePlan;
+use crate::term::{self, StyleContext};
 use anyhow::{Result, bail};
-use hpc_compose::job::{SubmissionBackend, WatchOutcome};
-use hpc_compose::planner::AllocationCeiling;
-use hpc_compose::prepare::{ArtifactAction, PrepareSummary};
-use hpc_compose::runtime_plan::RuntimePlan;
-use hpc_compose::term::{self, StyleContext};
 use serde::Serialize;
 
 use crate::readiness_analysis::readiness_endpoint;
@@ -147,7 +149,7 @@ pub(crate) struct SubmitResult<'a> {
     pub(crate) plan: &'a RuntimePlan,
     pub(crate) script_path: &'a Path,
     /// The tracked submission, or `None` when sbatch printed no parsable job id.
-    pub(crate) record: Option<&'a hpc_compose::job::SubmissionRecord>,
+    pub(crate) record: Option<&'a crate::job::SubmissionRecord>,
     /// The `latest.json` pointer, present only when tracking metadata was
     /// persisted (and follow-up commands can therefore find the job).
     pub(crate) tracked_metadata_path: Option<&'a Path>,
@@ -207,10 +209,7 @@ pub(super) fn write_submit_result(
     if let Some(record) = result.record {
         pairs.push((
             "logs",
-            format!(
-                "{}/",
-                hpc_compose::job::log_dir_for_record(record).display()
-            ),
+            format!("{}/", crate::job::log_dir_for_record(record).display()),
         ));
         if record.backend == SubmissionBackend::Local {
             pairs.push(("batch log", record.batch_log.display().to_string()));
@@ -323,7 +322,7 @@ pub(crate) fn allocation_summary_rows(plan: &RuntimePlan) -> Vec<(&'static str, 
     let or_cluster_default =
         |value: Option<&str>| value.map_or_else(|| "cluster default".to_string(), str::to_string);
     let gres = slurm.gres.as_deref();
-    let gres_requests_gpu = gres.is_some_and(hpc_compose::spec::gres_requests_gpu);
+    let gres_requests_gpu = gres.is_some_and(crate::spec::gres_requests_gpu);
 
     let cpus = if let Some(per_task) = slurm.cpus_per_task {
         if let Some(ntasks) = slurm.ntasks.filter(|&n| n > 1) {
@@ -452,14 +451,14 @@ pub(crate) fn echo_sbatch_stdout(sbatch_stdout: &str, quiet: bool) {
 /// repeated in every suggested command.
 pub(crate) fn detach_summary_lines(
     style: &StyleContext,
-    record: &hpc_compose::job::SubmissionRecord,
+    record: &crate::job::SubmissionRecord,
     state: &str,
     command_context: &str,
 ) -> Vec<String> {
     let job_id = quote_if_needed_for_display(&record.job_id);
     let target = format!("{command_context} --job-id {job_id}");
     let location = match record.backend {
-        hpc_compose::job::SubmissionBackend::Local => "locally",
+        crate::job::SubmissionBackend::Local => "locally",
         _ => "on the cluster",
     };
     vec![
@@ -480,7 +479,7 @@ pub(crate) fn detach_summary_lines(
 
 /// Prints [`detach_summary_lines`] on stderr.
 pub(crate) fn print_detach_summary(
-    record: &hpc_compose::job::SubmissionRecord,
+    record: &crate::job::SubmissionRecord,
     state: &str,
     command_context: &str,
 ) {
@@ -497,7 +496,7 @@ pub(crate) fn print_detach_summary(
 /// [`super::hints::command_context_args`], in every suggested command) and maps the
 /// outcome to the command result.
 pub(crate) fn finish_watch(
-    record: &hpc_compose::job::SubmissionRecord,
+    record: &crate::job::SubmissionRecord,
     outcome: WatchOutcome,
     command_context: &str,
 ) -> Result<()> {
@@ -540,7 +539,7 @@ pub(crate) fn finish_watch(
 }
 
 fn print_watch_final_summary(
-    record: &hpc_compose::job::SubmissionRecord,
+    record: &crate::job::SubmissionRecord,
     outcome: &WatchOutcome,
     command_context: &str,
 ) {
@@ -588,7 +587,7 @@ fn print_watch_final_summary(
         ));
     }
     if matches!(outcome, WatchOutcome::Completed(_)) && failed.is_none() {
-        // After a healthy run, lead with logs/stats instead of debug (`CLI-31`).
+        // After a healthy run, lead with logs/stats instead of debug.
         pairs.push(("logs", format!("hpc-compose logs{target} --lines 200")));
         pairs.push(("stats", format!("hpc-compose stats{target}")));
         pairs.push(("debug", format!("hpc-compose debug{target}")));
@@ -615,9 +614,9 @@ fn watch_outcome_label(outcome: &WatchOutcome) -> &'static str {
 /// `stop_reason`, e.g. after a `complete_on` trigger) exits non-zero from the
 /// signal without having failed, matching `first_failed_service`.
 pub(super) fn failed_service_hint(
-    record: &hpc_compose::job::SubmissionRecord,
+    record: &crate::job::SubmissionRecord,
 ) -> Option<(String, Option<i64>)> {
-    let state = hpc_compose::job::load_runtime_state(record)?;
+    let state = crate::job::load_runtime_state(record)?;
     for service in &state.services {
         let stopped_on_purpose = service.stop_reason.is_some();
         if !stopped_on_purpose && service.last_exit_code.is_some_and(|code| code != 0) {
@@ -634,9 +633,9 @@ pub(super) fn failed_service_hint(
 mod tests {
     use std::collections::BTreeMap;
 
-    use hpc_compose::planner::{ExecutionSpec, ImageSource, ServicePlacement};
-    use hpc_compose::runtime_plan::RuntimeService;
-    use hpc_compose::spec::{RuntimeConfig, ServiceFailurePolicy, ServiceSlurmConfig, SlurmConfig};
+    use crate::planner::{ExecutionSpec, ImageSource, ServicePlacement};
+    use crate::runtime_plan::RuntimeService;
+    use crate::spec::{RuntimeConfig, ServiceFailurePolicy, ServiceSlurmConfig, SlurmConfig};
 
     use super::*;
 
