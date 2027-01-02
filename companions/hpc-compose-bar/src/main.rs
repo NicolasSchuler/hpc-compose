@@ -5,8 +5,8 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use hpc_compose_bar::config::{
-    AddProjectOptions, AddProjectOutcome, GlanceMode, add_project, default_config_dir,
-    default_config_toml, default_state_dir, load_config, load_projects,
+    AddProjectOptions, AddProjectOutcome, EffectiveConfigOutput, GlanceMode, add_project,
+    default_config_dir, default_config_toml, default_state_dir, load_config, load_projects,
 };
 use hpc_compose_bar::fetch_guard::poll_all_projects_with_lock;
 use hpc_compose_bar::icons::{BlinkFrame, PetPose, render_icon_svg, render_pet_pose_svg};
@@ -213,8 +213,11 @@ enum Commands {
     /// Inspect effective configuration or print a commented default config.toml
     Config {
         /// Print a fully commented default config.toml documenting all options
-        #[arg(long)]
+        #[arg(long, conflicts_with = "json")]
         print_defaults: bool,
+        /// Print effective configuration as structured JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Register a project directory in projects.toml for ambient monitoring
     Add {
@@ -378,7 +381,8 @@ fn main() -> Result<()> {
     if matches!(
         cli.command,
         Commands::Config {
-            print_defaults: true
+            print_defaults: true,
+            ..
         }
     ) {
         print!("{}", default_config_toml());
@@ -391,6 +395,14 @@ fn main() -> Result<()> {
     match cli.command {
         Commands::Config {
             print_defaults: false,
+            json: true,
+        } => {
+            let output = EffectiveConfigOutput::from_config(&cfg_dir.join("config.toml"), &config);
+            println!("{}", serde_json::to_string_pretty(&output)?);
+        }
+        Commands::Config {
+            print_defaults: false,
+            json: false,
         } => {
             println!(
                 "# Effective config from {}",
@@ -400,6 +412,7 @@ fn main() -> Result<()> {
         }
         Commands::Config {
             print_defaults: true,
+            ..
         } => unreachable!("handled before load_config"),
         Commands::Add {
             path,

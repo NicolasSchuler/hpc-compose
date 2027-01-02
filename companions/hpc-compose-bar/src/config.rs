@@ -156,6 +156,57 @@ impl Default for BarConfig {
     }
 }
 
+/// Schema version of the structured JSON emitted by `hpc-compose-bar config --json`.
+pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+
+/// Structured JSON representation of effective configuration emitted by
+/// `hpc-compose-bar config --json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EffectiveConfigOutput {
+    /// Output schema version (currently [`CONFIG_SCHEMA_VERSION`]).
+    pub schema_version: u32,
+    /// Path to `config.toml` that was loaded (or defaulted when absent).
+    pub config_path: String,
+    /// Target interval between automatic polls, in seconds.
+    pub poll_interval_seconds: u64,
+    /// Default glance density mode for status-line renderers.
+    pub glance_mode: GlanceMode,
+    /// Show Batch the lynx in the Linux tray and status lines.
+    pub pet_enabled: bool,
+    /// Policy limiting automatic remote SSH polling.
+    pub keepalive_policy: KeepalivePolicy,
+    /// Overnight suppression window for non-urgent alerts.
+    pub quiet_hours: QuietHoursConfig,
+    /// Path or program name for the `hpc-compose` CLI binary.
+    pub hpc_compose_bin: String,
+    /// Path or program name for the OpenSSH client binary.
+    pub ssh_bin: String,
+    /// Optional preferred terminal emulator for `open` hand-offs.
+    pub terminal: Option<String>,
+    /// Outbound notification sink settings.
+    pub notifications: NotificationSinksConfig,
+}
+
+impl EffectiveConfigOutput {
+    /// Builds an [`EffectiveConfigOutput`] from a resolved `config_path` and [`BarConfig`].
+    #[must_use]
+    pub fn from_config(config_path: &Path, config: &BarConfig) -> Self {
+        Self {
+            schema_version: CONFIG_SCHEMA_VERSION,
+            config_path: config_path.display().to_string(),
+            poll_interval_seconds: config.poll_interval_seconds,
+            glance_mode: config.glance_mode,
+            pet_enabled: config.pet_enabled,
+            keepalive_policy: config.keepalive_policy.clone(),
+            quiet_hours: config.quiet_hours.clone(),
+            hpc_compose_bin: config.hpc_compose_bin.clone(),
+            ssh_bin: config.ssh_bin.clone(),
+            terminal: config.terminal.clone(),
+            notifications: config.notifications.clone(),
+        }
+    }
+}
+
 /// One tracked project entry persisted in `projects.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -1272,5 +1323,42 @@ ntfy_url = "https://ntfy.example/private-topic"
         assert!(matches!(added, AddProjectOutcome::Added { .. }));
         let reg = load_projects(&cfg_dir).unwrap();
         assert_eq!(reg.projects.len(), 3);
+    }
+
+    #[test]
+    fn effective_config_output_round_trips_all_bar_config_fields_as_json() {
+        let cfg = BarConfig {
+            poll_interval_seconds: 60,
+            glance_mode: GlanceMode::Worst,
+            pet_enabled: true,
+            keepalive_policy: KeepalivePolicy::CapHours { cap_hours: 8 },
+            quiet_hours: QuietHoursConfig {
+                enabled: false,
+                start: "23:30".to_string(),
+                end: "06:15".to_string(),
+            },
+            hpc_compose_bin: "/opt/bin/hpc-compose".to_string(),
+            ssh_bin: "/usr/bin/ssh".to_string(),
+            terminal: Some("ghostty".to_string()),
+            notifications: NotificationSinksConfig {
+                macos: true,
+                terminal: true,
+                linux_notify: false,
+                ntfy_url: Some("https://ntfy.example/topic".to_string()),
+                shell_hook: Some(vec!["/usr/local/bin/hook".to_string()]),
+            },
+        };
+        let path = Path::new("/tmp/cfg/config.toml");
+        let output = EffectiveConfigOutput::from_config(path, &cfg);
+        let json = serde_json::to_string_pretty(&output).unwrap();
+        let decoded: EffectiveConfigOutput = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, output);
+        assert_eq!(decoded.schema_version, CONFIG_SCHEMA_VERSION);
+        assert_eq!(decoded.config_path, "/tmp/cfg/config.toml");
+        assert_eq!(decoded.hpc_compose_bin, "/opt/bin/hpc-compose");
+        assert_eq!(
+            decoded.keepalive_policy,
+            KeepalivePolicy::CapHours { cap_hours: 8 }
+        );
     }
 }

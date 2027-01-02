@@ -1995,6 +1995,55 @@ fn config_render_icon_open_ack_demo_poll_and_tray_cli_paths() {
     assert!(cfg_text.contains("# Effective config from"), "{cfg_text}");
     assert!(cfg_text.contains("poll_interval_seconds"), "{cfg_text}");
 
+    // `config --json` outputs structured effective config JSON, and rejects `--print-defaults --json`.
+    let cfg_json_out = run_bar(&config_dir, &state_dir, &["config", "--json"]);
+    assert!(
+        cfg_json_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cfg_json_out.stderr)
+    );
+    let cfg_json: Value = serde_json::from_slice(&cfg_json_out.stdout).unwrap();
+    assert_eq!(cfg_json["schema_version"], json!(1));
+    assert_eq!(
+        cfg_json["config_path"],
+        json!(config_dir.join("config.toml").display().to_string())
+    );
+    assert_eq!(cfg_json["poll_interval_seconds"], json!(30));
+    assert_eq!(
+        cfg_json["keepalive_policy"]["mode"],
+        json!("while_jobs_active")
+    );
+    assert_eq!(cfg_json["quiet_hours"]["enabled"], json!(true));
+    assert_eq!(cfg_json["quiet_hours"]["start"], json!("22:00"));
+    assert_eq!(cfg_json["quiet_hours"]["end"], json!("07:00"));
+    assert_eq!(cfg_json["hpc_compose_bin"], json!("hpc-compose"));
+
+    let conflict_out = run_bar(
+        &config_dir,
+        &state_dir,
+        &["config", "--print-defaults", "--json"],
+    );
+    assert!(!conflict_out.status.success());
+
+    let custom_cfg_dir = tmp.path().join("custom-cfg");
+    fs::create_dir_all(&custom_cfg_dir).unwrap();
+    fs::write(
+        custom_cfg_dir.join("config.toml"),
+        "poll_interval_seconds = 60\nhpc_compose_bin = \"/opt/bin/hpc-compose\"\n\n[keepalive_policy]\nmode = \"cap_hours\"\ncap_hours = 6\n\n[quiet_hours]\nenabled = false\nstart = \"23:00\"\nend = \"06:00\"\n",
+    )
+    .unwrap();
+    let custom_json_out = run_bar(&custom_cfg_dir, &state_dir, &["config", "--json"]);
+    assert!(custom_json_out.status.success());
+    let custom_json: Value = serde_json::from_slice(&custom_json_out.stdout).unwrap();
+    assert_eq!(custom_json["poll_interval_seconds"], json!(60));
+    assert_eq!(
+        custom_json["hpc_compose_bin"],
+        json!("/opt/bin/hpc-compose")
+    );
+    assert_eq!(custom_json["keepalive_policy"]["mode"], json!("cap_hours"));
+    assert_eq!(custom_json["keepalive_policy"]["cap_hours"], json!(6));
+    assert_eq!(custom_json["quiet_hours"]["enabled"], json!(false));
+
     // `render` with missing snapshot: tmux prints `hpc?`, swiftbar/waybar render offline fallback.
     let tmux_missing = run_bar(&config_dir, &state_dir, &["render", "tmux"]);
     assert!(tmux_missing.status.success());

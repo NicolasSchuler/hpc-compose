@@ -37,8 +37,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -477,17 +477,67 @@ fn parse_hhmm(s: &str) -> Option<u16> {
     (hh < 24 && mm < 60).then_some(hh * 60 + mm)
 }
 
-/// Local wall-clock minute of day via `date +%H:%M` (std has no time-zone
-/// database); `None` when `date` is unavailable or prints something else.
+#[cfg(all(unix, target_env = "musl"))]
+type TimeT = i64;
+#[cfg(all(unix, not(target_env = "musl")))]
+type TimeT = std::ffi::c_long;
+
+#[cfg(unix)]
+#[repr(C)]
+struct Tm {
+    tm_sec: std::ffi::c_int,
+    tm_min: std::ffi::c_int,
+    tm_hour: std::ffi::c_int,
+    tm_mday: std::ffi::c_int,
+    tm_mon: std::ffi::c_int,
+    tm_year: std::ffi::c_int,
+    tm_wday: std::ffi::c_int,
+    tm_yday: std::ffi::c_int,
+    tm_isdst: std::ffi::c_int,
+    tm_gmtoff: std::ffi::c_long,
+    tm_zone: *const std::ffi::c_char,
+    _pad: [usize; 4],
+}
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn localtime_r(timep: *const TimeT, result: *mut Tm) -> *mut Tm;
+}
+
+#[cfg(unix)]
+fn local_minute_of_day_at(unix_secs: i64) -> Option<u16> {
+    let time_val = TimeT::try_from(unix_secs).ok()?;
+    let mut out = std::mem::MaybeUninit::<Tm>::zeroed();
+    // SAFETY: `time_val` points to a valid `TimeT` and `out` is a properly
+    // aligned, zeroed buffer matching POSIX `struct tm` plus BSD/glibc
+    // extensions with trailing slack. `localtime_r` is thread-safe and writes
+    // into `out`, returning null on error.
+    let ptr = unsafe { localtime_r(&time_val, out.as_mut_ptr()) };
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: `localtime_r` succeeded (non-null), so the `struct tm` fields
+    // read below are initialized.
+    let tm = unsafe { out.assume_init() };
+    let hh = u16::try_from(tm.tm_hour).ok()?;
+    let mm = u16::try_from(tm.tm_min).ok()?;
+    (hh < 24 && mm < 60).then_some(hh * 60 + mm)
+}
+
+/// Local wall-clock minute of day (`0..1440`) resolved in-process via POSIX
+/// `localtime_r` without spawning a subprocess; `None` when unavailable.
 #[must_use]
 pub fn local_minute_of_day() -> Option<u16> {
-    let out = Command::new("date")
-        .arg("+%H:%M")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    parse_hhmm(String::from_utf8_lossy(&out.stdout).trim())
+    #[cfg(unix)]
+    {
+        let secs = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+        let unix_secs = i64::try_from(secs).ok()?;
+        local_minute_of_day_at(unix_secs)
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
 }
 
 /// Returns the earliest Unix timestamp strictly after `now_unix` when
@@ -5314,5 +5364,21 @@ mod tests {
             record_snooze_annotation(&dir_as_ann, "4242", 1, 2).is_err(),
             "must refuse directory at annotations.jsonl"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_minute_of_day_uses_in_process_localtime_r_with_valid_minutes() {
+        let now_min = local_minute_of_day().expect("localtime_r returns local minute");
+        assert!(now_min < 24 * 60, "out of range: {now_min}");
+
+        // Mid-January timestamp (well clear of any DST transition): adding 60s
+        // advances local minute of day by exactly 1 modulo 1440.
+        let base_unix: i64 = 1_768_478_400; // 2026-01-15T12:00:00Z
+        let m0 = local_minute_of_day_at(base_unix).expect("base timestamp");
+        let m1 = local_minute_of_day_at(base_unix + 60).expect("base + 60s");
+        let m60 = local_minute_of_day_at(base_unix + 3_600).expect("base + 1h");
+        assert_eq!(m1, (m0 + 1) % (24 * 60));
+        assert_eq!(m60, (m0 + 60) % (24 * 60));
     }
 }
