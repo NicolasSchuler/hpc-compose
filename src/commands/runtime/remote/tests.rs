@@ -8,9 +8,9 @@ use super::capture::{
 #[cfg(unix)]
 use super::capture::{prepare_followup_ssh_opts, run_remote_host_command_capture_with_options};
 use super::command::{
-    FollowupAdjustments, FollowupEnvDefaults, RemoteUpOptions, build_remote_command,
-    build_remote_command_many_with_env, forwarded_global_flags, forwarded_up_flags,
-    rewrite_followup_args,
+    FollowupAdjustments, FollowupEnvDefaults, RemoteCommandBuilder, RemoteUpOptions,
+    build_remote_command, build_remote_command_many_with_env, forwarded_global_flags,
+    forwarded_up_flags, rewrite_followup_args,
 };
 use super::followup::{RemoteFollowupTarget, remote_followup_to};
 #[cfg(unix)]
@@ -33,16 +33,16 @@ use super::staging::{
     stage_relative_compose_files, validate_remote_destination, volume_source_escapes_stage,
 };
 use super::sync::{
-    RsyncProgress, build_rsync_args, choose_rsync_progress, export_dir_protect_prefix,
-    parse_rsync_deletions, remote_deletion_details, remote_protect_filters,
-    rendered_script_protect_filter, rsync_preview_args, rsync_protect_rule, summarize_rsync_stats,
-    without_rsync_delete,
+    RsyncProgress, build_rsync_args, build_rsync_ssh_transport, choose_rsync_progress,
+    export_dir_protect_prefix, parse_rsync_deletions, remote_deletion_details,
+    remote_protect_filters, rendered_script_protect_filter, rsync_preview_args, rsync_protect_rule,
+    summarize_rsync_stats, without_rsync_delete,
 };
 #[cfg(unix)]
 use super::transport::ControlSocketInfo;
 use super::transport::{
     MAX_CONTROL_SOCKET_PATH_BYTES, build_base_ssh_args, check_control_master_local_with_timeout,
-    child_status_result, classify_remote_unreachable_reason, parse_extra_ssh_opts, posix_sh,
+    child_status_result, classify_remote_unreachable_reason, parse_extra_ssh_opts,
     resolve_control_socket_info,
 };
 use super::{format_remote_ssh_preview, remote_followup_hints};
@@ -627,9 +627,9 @@ fn remote_stage_root_and_globals_preserve_project_settings_context() {
         vec![
             "--quiet",
             "--settings-file",
-            "'.hpc-compose/settings.toml'",
+            ".hpc-compose/settings.toml",
             "--profile",
-            "'gpu'",
+            "gpu",
         ]
     );
 }
@@ -642,7 +642,7 @@ fn build_remote_command_quotes_and_chains() {
         "configs/hello.yaml",
         &[
             "--settings-file".to_string(),
-            "'.hpc-compose/settings.toml'".to_string(),
+            ".hpc-compose/settings.toml".to_string(),
         ],
         &[
             "--detach".to_string(),
@@ -652,7 +652,7 @@ fn build_remote_command_quotes_and_chains() {
     );
     assert_eq!(
         cmd,
-        "cd -- '.hpc-compose-remote/specs' && 'hpc-compose' --settings-file '.hpc-compose/settings.toml' up -f 'configs/hello.yaml' --detach --format json"
+        "/bin/sh -c 'cd -- \"$1\" && shift && exec \"$@\"' _ '.hpc-compose-remote/specs' 'hpc-compose' '--settings-file' '.hpc-compose/settings.toml' 'up' '-f' 'configs/hello.yaml' '--detach' '--format' 'json'"
     );
 }
 
@@ -667,7 +667,7 @@ fn build_remote_command_uses_resolved_absolute_binary() {
     );
     assert_eq!(
         cmd,
-        "cd -- '.hpc-compose-remote/specs' && '/home/u/.local/bin/hpc-compose' up -f 'hello.yaml' --detach"
+        "/bin/sh -c 'cd -- \"$1\" && shift && exec \"$@\"' _ '.hpc-compose-remote/specs' '/home/u/.local/bin/hpc-compose' 'up' '-f' 'hello.yaml' '--detach'"
     );
 }
 
@@ -1331,14 +1331,24 @@ fn build_probe_and_install_commands_are_posix() {
     assert!(post_install_probe.contains("for c in \"$install_path\" hpc-compose"));
     assert_eq!(
         build_install_command_for_version("https://example.test/install.sh", Some("0.3.0")),
-        "curl -fsSL 'https://example.test/install.sh' | HPC_COMPOSE_VERSION=v0.3.0 sh"
+        "curl -fsSL 'https://example.test/install.sh' | HPC_COMPOSE_VERSION='v0.3.0' sh"
+    );
+    assert_eq!(
+        build_install_command_for_version(
+            "https://example.test/install.sh",
+            Some("0.3.0; rm -rf /")
+        ),
+        "curl -fsSL 'https://example.test/install.sh' | HPC_COMPOSE_VERSION='v0.3.0; rm -rf /' sh"
     );
     assert_eq!(
         build_install_command_for_version("https://example.test/install.sh", None),
         "curl -fsSL 'https://example.test/install.sh' | sh"
     );
     // The snippet is wrapped to run under /bin/sh, not the login shell.
-    assert_eq!(posix_sh("echo hi"), "/bin/sh -c 'echo hi'");
+    assert_eq!(
+        RemoteCommandBuilder::posix_snippet("echo hi").to_posix_sh(),
+        "/bin/sh -c 'echo hi'"
+    );
 }
 
 #[test]
@@ -1497,7 +1507,7 @@ fn forwarded_up_flags_rejects_shell_metacharacters_in_parent_job() {
     };
     let flags = forwarded_up_flags(ok).expect("valid array job id");
     assert!(flags.iter().any(|f| f == "--parent-job"));
-    assert!(flags.iter().any(|f| f == "'12345_0'"));
+    assert!(flags.iter().any(|f| f == "12345_0"));
 }
 
 #[cfg(unix)]
@@ -2205,8 +2215,10 @@ fn mux_only_helpers_strip_jump_hosts_before_prepending_proxy_command_false() {
         );
     }
     assert!(
-        logged.contains("cd -- '.hpc-compose-remote/app'"),
-        "expected `cd --` in remote capture command: {logged}"
+        logged.contains(
+            "/bin/sh -c 'cd -- \"$1\" && shift && exec \"$@\"' _ '.hpc-compose-remote/app'"
+        ),
+        "expected posix_sh `cd --` wrapper in remote capture command: {logged}"
     );
 }
 
@@ -2502,8 +2514,8 @@ fn remote_followup_to_forwards_discovered_staged_settings_file() {
         "remote_followup_to must forward discovered staged settings file: {logged}"
     );
     assert!(
-        logged.contains("cd -- '"),
-        "remote_followup_to must pass `cd --`: {logged}"
+        logged.contains("/bin/sh -c 'cd -- \"$1\" && shift && exec \"$@\"' _ '"),
+        "remote_followup_to must wrap `cd --` via /bin/sh -c: {logged}"
     );
 }
 
@@ -2583,12 +2595,12 @@ fn remote_jobs_export_cleans_local_and_remote_staging_on_rsync_spawn_failure() {
 
     let logged = fs::read_to_string(&ssh_log).expect("ssh log");
     assert!(
-        logged.contains("rm -rf -- \"$HOME/.hpc-compose-export-"),
-        "RAII guard must clean up remote temp dir on early error: {logged}"
+        logged.contains("/bin/sh -c 'rm -rf -- \"$HOME/$1\"' _ '.hpc-compose-export-"),
+        "RAII guard must clean up remote temp dir via positional $HOME/$1 on early error: {logged}"
     );
     assert!(
-        logged.contains("mkdir -p -- \"$remote_export_root\" && cd -- "),
-        "remote export command must pass `mkdir -p --` and `cd --`: {logged}"
+        logged.contains("mkdir -p -- \"$remote_export_root\" && cd -- \"$stage_dir\""),
+        "remote export command must pass positional `mkdir -p --` and `cd --`: {logged}"
     );
     let leaked_local: Vec<_> = fs::read_dir(&out_parent)
         .expect("out parent exists")
@@ -2813,10 +2825,8 @@ fn forwarded_up_flags_and_remote_command_with_env_preserve_notify_hints() {
         Some("env HPC_COMPOSE_FORCE_NOTIFY=1 HPC_COMPOSE_NOTIFY_DIALECT=osc9"),
     );
     assert!(
-        cmd.contains(
-            "&& env HPC_COMPOSE_FORCE_NOTIFY=1 HPC_COMPOSE_NOTIFY_DIALECT=osc9 '/usr/local/bin/hpc-compose' up"
-        ),
-        "expected portable env notify prefix immediately before remote binary: {cmd}"
+        cmd.starts_with("/bin/sh -c 'cd -- \"$1\" && shift && exec \"$@\"' _ '.hpc-compose-remote/app-123456' 'env' 'HPC_COMPOSE_FORCE_NOTIFY=1' 'HPC_COMPOSE_NOTIFY_DIALECT=osc9' '/usr/local/bin/hpc-compose' 'up'"),
+        "expected posix_sh positional env notify prefix immediately before remote binary: {cmd}"
     );
 }
 
@@ -2842,4 +2852,191 @@ fn combine_remote_env_prefix_merges_notify_and_delegated_hint_assignments() {
         "{combined}"
     );
     assert_eq!(super::combine_remote_env_prefix(None, &[]), None);
+}
+
+#[test]
+fn remote_command_builder_wraps_every_ssh_shape_in_posix_sh_and_quotes_dynamic_operands() {
+    let mkdir = RemoteCommandBuilder::mkdir("-leading/dir's name").to_posix_sh();
+    assert_eq!(
+        mkdir,
+        "/bin/sh -c 'mkdir -p -- \"$1\"' _ '-leading/dir'\"'\"'s name'"
+    );
+
+    let cleanup = RemoteCommandBuilder::remove_home_relative("$(touch /tmp/pwn)\"x").to_posix_sh();
+    assert_eq!(
+        cleanup,
+        "/bin/sh -c 'rm -rf -- \"$HOME/$1\"' _ '$(touch /tmp/pwn)\"x'"
+    );
+
+    let no_stage = RemoteCommandBuilder::exec("/usr/bin/hpc-compose")
+        .args(["jobs", "list", "--format", "json"])
+        .to_posix_sh();
+    assert_eq!(
+        no_stage,
+        "/bin/sh -c 'exec \"$@\"' _ '/usr/bin/hpc-compose' 'jobs' 'list' '--format' 'json'"
+    );
+
+    let export = RemoteCommandBuilder::home_relative_export(
+        ".hpc-compose-export-1",
+        ".hpc-compose-export-1/bundle",
+        ".hpc-compose-remote/app's",
+        "/usr/bin/hpc-compose",
+    )
+    .args(["jobs", "export", "--format", "json"])
+    .to_posix_sh();
+    assert!(export.starts_with("/bin/sh -c 'remote_export_root=\"$HOME/$1\"; remote_export_out=\"$HOME/$2\"; stage_dir=\"$3\"; shift 3 && mkdir -p -- \"$remote_export_root\" && cd -- \"$stage_dir\" && exec \"$@\" --out \"$remote_export_out\"' _ "));
+    assert!(export.contains("'.hpc-compose-export-1' '.hpc-compose-export-1/bundle' '.hpc-compose-remote/app'\"'\"'s' '/usr/bin/hpc-compose' 'jobs' 'export' '--format' 'json'"));
+
+    let transport = build_rsync_ssh_transport(
+        "/opt/my ssh/ssh",
+        &[
+            "-o".to_string(),
+            "ControlPath=~/.ssh/cm-%r@%h:%p".to_string(),
+            "-o".to_string(),
+            "ProxyCommand=ssh -W %h:%p jump".to_string(),
+        ],
+    );
+    assert_eq!(
+        transport,
+        "'/opt/my ssh/ssh' -o ControlPath=~/.ssh/cm-%r@%h:%p -o 'ProxyCommand=ssh -W %h:%p jump'"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_command_builder_executes_safely_under_posix_and_csh_login_shells() {
+    let mut shells = vec!["/bin/sh"];
+    for candidate in ["/bin/csh", "/bin/tcsh"] {
+        if Path::new(candidate).is_file() {
+            shells.push(candidate);
+        }
+    }
+
+    for shell in shells {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let home = tmp.path().join("home");
+        fs::create_dir_all(&home).expect("home");
+
+        // 1. mkdir with leading dash, space, embedded single quote, and shell metacharacters.
+        let stage_rel = "-stage dir/it's $HOME `id`";
+        let mkdir_cmd = RemoteCommandBuilder::mkdir(stage_rel).to_posix_sh();
+        let mkdir_out = Command::new(shell)
+            .args(["-c", &mkdir_cmd])
+            .current_dir(tmp.path())
+            .env("HOME", &home)
+            .output()
+            .expect("run mkdir under login shell");
+        assert!(
+            mkdir_out.status.success(),
+            "shell={shell} mkdir failed: {}",
+            String::from_utf8_lossy(&mkdir_out.stderr)
+        );
+        let stage_path = tmp.path().join(stage_rel);
+        assert!(
+            stage_path.is_dir(),
+            "shell={shell} must create literal stage dir"
+        );
+
+        // 2. cd + env + exec preserving exact arguments and env values without expansion.
+        let capture_bin = tmp.path().join("capture-bin");
+        let capture_out = tmp.path().join("captured.txt");
+        crate::platform::write_test_script(
+            &capture_bin,
+            &format!(
+                "#!/bin/sh\nprintf 'PWD=%s\\nENV=%s\\n' \"$PWD\" \"${{HPC_COMPOSE_HINT_FILES:-}}\" > '{out}'\nfor arg in \"$@\"; do printf 'ARG=%s\\n' \"$arg\" >> '{out}'; done\n",
+                out = capture_out.display()
+            ),
+        );
+        let env_prefix = super::combine_remote_env_prefix(
+            Some("env HPC_COMPOSE_FORCE_NOTIFY=1"),
+            &crate::commands::runtime::run_receipt::remote_hint_env_assignments(
+                "alice@cluster",
+                &["dir with space/it's.yaml".to_string()],
+                None,
+            ),
+        );
+        let exec_cmd = RemoteCommandBuilder::exec(capture_bin.to_string_lossy().as_ref())
+            .in_stage(stage_rel)
+            .env_prefix(env_prefix.as_deref())
+            .args(["up", "-f", "my'spec $HOME;echo bad.yaml"])
+            .to_posix_sh();
+        let exec_out = Command::new(shell)
+            .args(["-c", &exec_cmd])
+            .current_dir(tmp.path())
+            .env("HOME", &home)
+            .output()
+            .expect("run exec under login shell");
+        assert!(
+            exec_out.status.success(),
+            "shell={shell} exec failed: {}",
+            String::from_utf8_lossy(&exec_out.stderr)
+        );
+        let captured = fs::read_to_string(&capture_out).expect("read captured");
+        assert!(
+            captured.contains("ENV=[\"dir with space/it's.yaml\"]\n"),
+            "shell={shell} env mangled:\n{captured}"
+        );
+        assert!(
+            captured.contains("ARG=up\nARG=-f\nARG=my'spec $HOME;echo bad.yaml\n"),
+            "shell={shell} args mangled:\n{captured}"
+        );
+
+        // 3. Positional $HOME/$1 export & cleanup keep metacharacters literal and never touch siblings.
+        let untouched = home.join("keep-me");
+        fs::write(&untouched, "safe").expect("keep-me");
+        let sneaky_rel = ".hpc-compose-export-$(echo bad)'x";
+        let sneaky_out_rel = format!("{sneaky_rel}/bundle");
+        let export_cmd = RemoteCommandBuilder::home_relative_export(
+            sneaky_rel,
+            &sneaky_out_rel,
+            stage_rel,
+            capture_bin.to_string_lossy().as_ref(),
+        )
+        .args(["jobs", "export"])
+        .to_posix_sh();
+        let export_out = Command::new(shell)
+            .args(["-c", &export_cmd])
+            .current_dir(tmp.path())
+            .env("HOME", &home)
+            .output()
+            .expect("run export under login shell");
+        assert!(
+            export_out.status.success(),
+            "shell={shell} export failed: {}",
+            String::from_utf8_lossy(&export_out.stderr)
+        );
+        assert!(
+            home.join(sneaky_rel).is_dir(),
+            "shell={shell} export root must be created literally under $HOME"
+        );
+        let captured_export = fs::read_to_string(&capture_out).expect("read export capture");
+        assert!(
+            captured_export.contains(&format!(
+                "ARG=--out\nARG={}/{sneaky_out_rel}\n",
+                home.display()
+            )),
+            "shell={shell} export --out mangled:\n{captured_export}"
+        );
+
+        let rm_cmd = RemoteCommandBuilder::remove_home_relative(sneaky_rel).to_posix_sh();
+        let rm_out = Command::new(shell)
+            .args(["-c", &rm_cmd])
+            .current_dir(tmp.path())
+            .env("HOME", &home)
+            .output()
+            .expect("run cleanup under login shell");
+        assert!(
+            rm_out.status.success(),
+            "shell={shell} cleanup failed: {}",
+            String::from_utf8_lossy(&rm_out.stderr)
+        );
+        assert!(
+            !home.join(sneaky_rel).exists(),
+            "shell={shell} cleanup must remove literal dir"
+        );
+        assert!(
+            untouched.is_file(),
+            "shell={shell} cleanup must not affect sibling files"
+        );
+    }
 }

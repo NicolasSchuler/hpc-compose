@@ -65,7 +65,13 @@ fn up_remote_stages_project_over_ssh_and_rsync() {
         "hpc-compose\thpc-compose 999.0.0\n",
     );
     // Delegated `up` returns a Slurm submission line so the flow completes.
-    write_ssh_rule(&rules, "30-up", "up -f", 0, "Submitted batch job 12345\n");
+    write_ssh_rule(
+        &rules,
+        "30-up",
+        "'up' '-f'",
+        0,
+        "Submitted batch job 12345\n",
+    );
 
     let output = run_cli_with_env(
         root,
@@ -103,6 +109,13 @@ fn up_remote_stages_project_over_ssh_and_rsync() {
             .lines()
             .all(|line| line.contains(" -- fakehost ") || line.ends_with(" -- fakehost")),
         "every ssh invocation must terminate option parsing before the destination; log:\n{ssh_recorded}"
+    );
+    assert!(
+        ssh_recorded
+            .lines()
+            .filter(|line| !line.contains(" -G "))
+            .all(|line| line.contains(" /bin/sh -c ")),
+        "every remote ssh command must execute via /bin/sh -c for csh/tcsh safety; log:\n{ssh_recorded}"
     );
 
     let rsync_recorded = fs::read_to_string(&rsync_log).expect("rsync log");
@@ -256,8 +269,9 @@ fn remote_followup_forwards_status_command() {
     // The delegated command line cd's into the stage dir and forwards `status`
     // with the stage-relative compose path and the verbatim --job-id.
     assert!(
-        ssh_recorded.contains("cd -- '.hpc-compose-remote/"),
-        "follow-up should cd into the staged checkout; log:\n{ssh_recorded}"
+        ssh_recorded
+            .contains("/bin/sh -c 'cd -- \"$1\" && shift && exec \"$@\"' _ '.hpc-compose-remote/"),
+        "follow-up should cd into the staged checkout under /bin/sh -c; log:\n{ssh_recorded}"
     );
     assert!(
         ssh_recorded.contains("'status'"),
@@ -544,7 +558,7 @@ fn remote_watch_streams_in_line_mode_and_debug_is_delegated() {
     assert!(pty_line.contains("'--hint-file'"), "{pty_line}");
     assert!(pty_line.contains("overlay.yaml"), "{pty_line}");
     assert!(pty_line.contains("'--glyphs'"), "{pty_line}");
-    assert!(pty_line.contains("--color never"), "{pty_line}");
+    assert!(pty_line.contains("'--color' 'never'"), "{pty_line}");
 }
 
 #[test]
@@ -630,7 +644,13 @@ fn write_remote_ssh_rules(rules: &std::path::Path) {
         0,
         "hpc-compose\thpc-compose 999.0.0\n",
     );
-    write_ssh_rule(rules, "30-up", "up -f", 0, "Submitted batch job 12345\n");
+    write_ssh_rule(
+        rules,
+        "30-up",
+        "'up' '-f'",
+        0,
+        "Submitted batch job 12345\n",
+    );
 }
 
 #[test]
@@ -675,7 +695,7 @@ fn up_remote_requires_confirmation_before_rsync_deletes_login_node_files() {
     assert!(
         !fs::read_to_string(&ssh_log)
             .unwrap_or_default()
-            .contains("up -f"),
+            .contains("'up' '-f'"),
         "nothing may be delegated after the sync was refused"
     );
 
@@ -839,10 +859,11 @@ fn remote_diff_against_spec_compares_laptop_edits_without_rsync() {
         "diff --remote --against-spec must NEVER rsync or clobber the remote stage"
     );
 
+    let diff_ssh = fs::read_to_string(&ssh_log).unwrap();
+    assert!(diff_ssh.contains("'--for-spec-diff'"), "{diff_ssh}");
     assert!(
-        fs::read_to_string(&ssh_log)
-            .unwrap()
-            .contains("'--for-spec-diff'")
+        diff_ssh.contains("/bin/sh -c 'cd -- \"$1\" && shift && exec \"$@\"' _ "),
+        "diff capture must run via /bin/sh -c:\n{diff_ssh}"
     );
 
     // Explicit failure when the remote record has no config snapshot.
@@ -3173,8 +3194,8 @@ exit 0
     );
     let log = fs::read_to_string(&ssh_log).expect("ssh log");
     assert!(
-        log.contains("rm -rf -- \"$HOME/.hpc-compose-export-"),
-        "remote temp cleanup must run via ssh on failure:\n{log}"
+        log.contains("/bin/sh -c 'rm -rf -- \"$HOME/$1\"' _ '.hpc-compose-export-"),
+        "remote temp cleanup must pass $HOME/$1 positionally via ssh on failure:\n{log}"
     );
 }
 

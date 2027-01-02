@@ -89,11 +89,11 @@ pub(super) fn forwarded_global_flags(
             )
         })?;
         flags.push("--settings-file".to_string());
-        flags.push(shell_quote::quote(&rel.to_string_lossy()));
+        flags.push(rel.to_string_lossy().into_owned());
     }
     if let Some(profile) = context.selected_profile.as_ref() {
         flags.push("--profile".to_string());
-        flags.push(shell_quote::quote(profile));
+        flags.push(profile.clone());
     }
     Ok(flags)
 }
@@ -178,13 +178,13 @@ pub(super) fn forwarded_up_flags(options: RemoteUpOptions) -> Result<Vec<String>
     if let Some(parent_job) = options.parent_job {
         validate_forwarded_job_id(&parent_job)?;
         flags.push("--parent-job".to_string());
-        flags.push(shell_quote::quote(&parent_job));
+        flags.push(parent_job);
         flags.push("--relation".to_string());
         flags.push(options.relation.as_str().to_string());
     }
     for wrap in options.wrap {
         flags.push("--wrap".to_string());
-        flags.push(shell_quote::quote(&wrap));
+        flags.push(wrap);
     }
     Ok(flags)
 }
@@ -215,10 +215,251 @@ fn validate_forwarded_job_id(job_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The remote shell command: cd into the staged project, then run `up`. The
-/// user-controlled values (stage, spec path(s), forwarded settings/profile values)
-/// are passed through the canonical shell quoter; `cd`, `&&`, and flag names are
-/// fixed safe tokens.
+/// Concrete builder for POSIX-shell-wrapped remote SSH commands.
+///
+/// Every remote SSH execution passes through [`Self::to_posix_sh`] so commands
+/// run under `/bin/sh` regardless of whether the login node's default shell is
+/// `sh`, `bash`, `zsh`, `csh`, or `tcsh`. Dynamic paths, environment
+/// assignments, and arguments are passed as positional parameters (`_ <arg1> ...`)
+/// rather than interpolated into shell source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RemoteCommandBuilder {
+    kind: RemoteCommandKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RemoteCommandKind {
+    Exec {
+        stage_dir: Option<String>,
+        env_assignments: Vec<String>,
+        program: String,
+        args: Vec<String>,
+    },
+    Mkdir {
+        dir: String,
+    },
+    RemoveHomeRelative {
+        rel_path: String,
+    },
+    HomeRelativeExport {
+        home_root_rel: String,
+        home_out_rel: String,
+        stage_dir: String,
+        program: String,
+        args: Vec<String>,
+    },
+    PosixSnippet {
+        snippet: String,
+    },
+}
+
+impl RemoteCommandBuilder {
+    /// Builds a direct program execution, optionally inside a stage directory
+    /// and/or preceded by `env KEY=VAL ...` assignments.
+    pub(super) fn exec(program: impl Into<String>) -> Self {
+        Self {
+            kind: RemoteCommandKind::Exec {
+                stage_dir: None,
+                env_assignments: Vec::new(),
+                program: program.into(),
+                args: Vec::new(),
+            },
+        }
+    }
+
+    /// Builds `/bin/sh -c 'mkdir -p -- "$1"' _ <quoted-dir>`.
+    pub(super) fn mkdir(dir: impl Into<String>) -> Self {
+        Self {
+            kind: RemoteCommandKind::Mkdir { dir: dir.into() },
+        }
+    }
+
+    /// Builds `/bin/sh -c 'rm -rf -- "$HOME/$1"' _ <quoted-rel-path>`.
+    pub(super) fn remove_home_relative(rel_path: impl Into<String>) -> Self {
+        Self {
+            kind: RemoteCommandKind::RemoveHomeRelative {
+                rel_path: rel_path.into(),
+            },
+        }
+    }
+
+    /// Builds a `$HOME`-relative export staging command passing the root dir,
+    /// output dir, stage dir, and delegated argv strictly as positional args.
+    pub(super) fn home_relative_export(
+        home_root_rel: impl Into<String>,
+        home_out_rel: impl Into<String>,
+        stage_dir: impl Into<String>,
+        program: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind: RemoteCommandKind::HomeRelativeExport {
+                home_root_rel: home_root_rel.into(),
+                home_out_rel: home_out_rel.into(),
+                stage_dir: stage_dir.into(),
+                program: program.into(),
+                args: Vec::new(),
+            },
+        }
+    }
+
+    /// Wraps a trusted POSIX-sh snippet as `/bin/sh -c <quoted-snippet>`.
+    pub(super) fn posix_snippet(snippet: impl Into<String>) -> Self {
+        Self {
+            kind: RemoteCommandKind::PosixSnippet {
+                snippet: snippet.into(),
+            },
+        }
+    }
+
+    /// Sets the remote stage directory to `cd --` into before running `exec`.
+    pub(super) fn in_stage(mut self, stage_dir: impl Into<String>) -> Self {
+        debug_assert!(
+            matches!(self.kind, RemoteCommandKind::Exec { .. }),
+            "in_stage is only valid for RemoteCommandBuilder::exec"
+        );
+        if let RemoteCommandKind::Exec {
+            stage_dir: target, ..
+        } = &mut self.kind
+        {
+            *target = Some(stage_dir.into());
+        }
+        self
+    }
+
+    /// Appends trusted `KEY=VAL` assignments parsed from a POSIX `env ...`
+    /// prefix (such as notification or delegated receipt-hint hints).
+    pub(super) fn env_prefix(mut self, prefix: Option<&str>) -> Self {
+        debug_assert!(
+            matches!(self.kind, RemoteCommandKind::Exec { .. }),
+            "env_prefix is only valid for RemoteCommandBuilder::exec"
+        );
+        if let Some(raw) = prefix.map(str::trim).filter(|p| !p.is_empty())
+            && let RemoteCommandKind::Exec {
+                env_assignments, ..
+            } = &mut self.kind
+            && let Ok(words) = shell_quote::split_shell_words(raw)
+        {
+            let mut iter = words.into_iter();
+            if let Some(first) = iter.next() {
+                if first != "env" {
+                    env_assignments.push(first);
+                }
+                env_assignments.extend(iter);
+            }
+        }
+        self
+    }
+
+    /// Appends one raw argument (quoted by [`Self::to_posix_sh`]).
+    pub(super) fn arg(mut self, arg: impl Into<String>) -> Self {
+        match &mut self.kind {
+            RemoteCommandKind::Exec { args, .. }
+            | RemoteCommandKind::HomeRelativeExport { args, .. } => args.push(arg.into()),
+            _ => debug_assert!(
+                false,
+                "arg is only valid for exec or home_relative_export builders"
+            ),
+        }
+        self
+    }
+
+    /// Appends raw arguments (quoted by [`Self::to_posix_sh`]).
+    pub(super) fn args<I, S>(mut self, extra: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        match &mut self.kind {
+            RemoteCommandKind::Exec { args, .. }
+            | RemoteCommandKind::HomeRelativeExport { args, .. } => {
+                args.extend(extra.into_iter().map(Into::into));
+            }
+            _ => debug_assert!(
+                false,
+                "args is only valid for exec or home_relative_export builders"
+            ),
+        }
+        self
+    }
+
+    /// Renders a `/bin/sh -c ...` command string safe to pass as the remote
+    /// command operand of `ssh` regardless of the remote login shell.
+    #[must_use]
+    pub(super) fn to_posix_sh(&self) -> String {
+        fn push_quoted<'a>(out: &mut String, items: impl IntoIterator<Item = &'a str>) {
+            for item in items {
+                out.push(' ');
+                out.push_str(&shell_quote::quote(item));
+            }
+        }
+
+        match &self.kind {
+            RemoteCommandKind::Exec {
+                stage_dir,
+                env_assignments,
+                program,
+                args,
+            } => {
+                let mut out = if stage_dir.is_some() {
+                    String::from("/bin/sh -c 'cd -- \"$1\" && shift && exec \"$@\"' _")
+                } else {
+                    String::from("/bin/sh -c 'exec \"$@\"' _")
+                };
+                if let Some(stage) = stage_dir {
+                    push_quoted(&mut out, [stage.as_str()]);
+                }
+                if !env_assignments.is_empty() {
+                    push_quoted(&mut out, ["env"]);
+                    push_quoted(&mut out, env_assignments.iter().map(String::as_str));
+                }
+                push_quoted(&mut out, [program.as_str()]);
+                push_quoted(&mut out, args.iter().map(String::as_str));
+                out
+            }
+            RemoteCommandKind::Mkdir { dir } => {
+                format!(
+                    "/bin/sh -c 'mkdir -p -- \"$1\"' _ {}",
+                    shell_quote::quote(dir)
+                )
+            }
+            RemoteCommandKind::RemoveHomeRelative { rel_path } => {
+                format!(
+                    "/bin/sh -c 'rm -rf -- \"$HOME/$1\"' _ {}",
+                    shell_quote::quote(rel_path)
+                )
+            }
+            RemoteCommandKind::HomeRelativeExport {
+                home_root_rel,
+                home_out_rel,
+                stage_dir,
+                program,
+                args,
+            } => {
+                let mut out = String::from(
+                    "/bin/sh -c 'remote_export_root=\"$HOME/$1\"; remote_export_out=\"$HOME/$2\"; stage_dir=\"$3\"; shift 3 && mkdir -p -- \"$remote_export_root\" && cd -- \"$stage_dir\" && exec \"$@\" --out \"$remote_export_out\"' _",
+                );
+                push_quoted(
+                    &mut out,
+                    [
+                        home_root_rel.as_str(),
+                        home_out_rel.as_str(),
+                        stage_dir.as_str(),
+                        program.as_str(),
+                    ],
+                );
+                push_quoted(&mut out, args.iter().map(String::as_str));
+                out
+            }
+            RemoteCommandKind::PosixSnippet { snippet } => {
+                format!("/bin/sh -c {}", shell_quote::quote(snippet))
+            }
+        }
+    }
+}
+
+/// The remote shell command: cd into the staged project, then run `up` under
+/// `/bin/sh -c` with positional parameters so csh/tcsh login shells never
+/// interpret POSIX syntax directly.
 #[cfg(test)]
 pub(super) fn build_remote_command(
     remote_bin: &str,
@@ -260,24 +501,15 @@ pub(super) fn build_remote_command_many_with_env(
     up_flags: &[String],
     env_prefix: Option<&str>,
 ) -> String {
-    let mut parts = vec![
-        "cd".to_string(),
-        "--".to_string(),
-        shell_quote::quote(stage),
-        "&&".to_string(),
-    ];
-    if let Some(prefix) = env_prefix.filter(|p| !p.trim().is_empty()) {
-        parts.push(prefix.to_string());
-    }
-    parts.push(shell_quote::quote(remote_bin));
-    parts.extend(global_flags.iter().cloned());
-    parts.push("up".to_string());
+    let mut builder = RemoteCommandBuilder::exec(remote_bin)
+        .in_stage(stage)
+        .env_prefix(env_prefix)
+        .args(global_flags.iter().cloned())
+        .arg("up");
     for spec_rel in spec_rels {
-        parts.push("-f".to_string());
-        parts.push(shell_quote::quote(spec_rel));
+        builder = builder.arg("-f").arg(spec_rel.clone());
     }
-    parts.extend(up_flags.iter().cloned());
-    parts.join(" ")
+    builder.args(up_flags.iter().cloned()).to_posix_sh()
 }
 
 /// Extra laptop-local presentation and hint context forwarded to `watch --remote --watch-mode tui`

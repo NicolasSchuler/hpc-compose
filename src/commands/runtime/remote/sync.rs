@@ -12,10 +12,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// Builds the `rsync -e` SSH transport command string, leaving safe SSH option
+/// tokens unquoted while quoting tokens containing whitespace or shell
+/// metacharacters.
 pub(super) fn build_rsync_ssh_transport(ssh_bin: &str, base_ssh_args: &[String]) -> String {
-    let mut parts = vec![shell_quote::quote(ssh_bin)];
-    parts.extend(base_ssh_args.iter().map(|arg| shell_quote::quote(arg)));
-    parts.join(" ")
+    shell_quote::join_quoted_for_shell(
+        std::iter::once(ssh_bin).chain(base_ssh_args.iter().map(String::as_str)),
+    )
 }
 
 /// How the live project sync reports progress.

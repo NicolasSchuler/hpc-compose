@@ -1,11 +1,12 @@
 //! Probe the login node binary, resolve a compatible version and apply installation policy.
 
+use super::command::RemoteCommandBuilder;
 use super::probe_cache::{
     ProbePreference, RemoteBinary, invalidate_probe_cache_for_socket, read_probe_cache,
     write_probe_cache,
 };
 use super::transport::{
-    SSH_LOCAL_CONTROL_TIMEOUT, TimedCommandOutput, posix_sh, resolve_control_socket_info,
+    SSH_LOCAL_CONTROL_TIMEOUT, TimedCommandOutput, resolve_control_socket_info,
     resolve_control_socket_info_with_timeout, run_command_output_with_timeout,
 };
 use crate::shell_quote;
@@ -118,8 +119,8 @@ pub(super) fn select_probe_candidate(
 
 /// POSIX-sh snippet that resolves a usable `hpc-compose` (on `PATH` or in the
 /// install dir) and prints `<path>\t<version line>`, or `MISSING`. Wrap with
-/// [`posix_sh`] before sending over SSH so it runs under `/bin/sh` rather than
-/// the remote login shell (which may be csh/tcsh).
+/// [`RemoteCommandBuilder::posix_snippet`] before sending over SSH so it runs
+/// under `/bin/sh` rather than the remote login shell (which may be csh/tcsh).
 pub(super) fn build_probe_command(preference: ProbePreference) -> String {
     let candidates = match preference {
         ProbePreference::PathFirst => "hpc-compose \"$install_path\"",
@@ -152,7 +153,10 @@ fn build_install_command(url: &str) -> String {
 pub(super) fn build_install_command_for_version(url: &str, pinned_version: Option<&str>) -> String {
     let quoted_url = shell_quote::quote(url);
     match pinned_version.filter(|ver| !ver.trim().is_empty()) {
-        Some(ver) => format!("curl -fsSL {quoted_url} | HPC_COMPOSE_VERSION=v{ver} sh"),
+        Some(ver) => format!(
+            "curl -fsSL {quoted_url} | HPC_COMPOSE_VERSION={} sh",
+            shell_quote::quote(&format!("v{ver}"))
+        ),
         None => format!("curl -fsSL {quoted_url} | sh"),
     }
 }
@@ -252,7 +256,7 @@ pub(super) fn probe_remote_binary_with_preference_timeout(
     let mut args = base_ssh_args.to_vec();
     args.push("--".to_string());
     args.push(host.to_string());
-    args.push(posix_sh(&build_probe_command(preference)));
+    args.push(RemoteCommandBuilder::posix_snippet(build_probe_command(preference)).to_posix_sh());
     let (status, stdout, stderr) =
         match run_command_output_with_timeout(Command::new(ssh_bin).args(&args), timeout)
             .context("failed to run ssh while probing the remote hpc-compose version")?
@@ -324,7 +328,7 @@ fn install_remote_binary(ssh_bin: &str, base_ssh_args: &[String], host: &str) ->
     let mut args = base_ssh_args.to_vec();
     args.push("--".to_string());
     args.push(host.to_string());
-    args.push(posix_sh(&build_install_command(&url)));
+    args.push(RemoteCommandBuilder::posix_snippet(build_install_command(&url)).to_posix_sh());
     let status = Command::new(ssh_bin)
         .args(&args)
         .status()
@@ -475,7 +479,14 @@ mod tests {
         );
         assert!(
             build_install_command_for_version("https://example.org/install.sh", Some("0.5.4"))
-                .contains("HPC_COMPOSE_VERSION=v0.5.4")
+                .contains("HPC_COMPOSE_VERSION='v0.5.4'")
+        );
+        assert!(
+            build_install_command_for_version(
+                "https://example.org/install.sh",
+                Some("0.5.4; touch /tmp/pwn")
+            )
+            .contains("HPC_COMPOSE_VERSION='v0.5.4; touch /tmp/pwn'")
         );
         assert!(
             !build_install_command_for_version("https://example.org/install.sh", None)
@@ -510,13 +521,15 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tmpdir");
         let root = tmp.path();
 
-        // 1. MISSING -> install -> re-probe returns usable binary.
+        // 1. MISSING -> install -> re-probe returns usable binary, all via /bin/sh -c.
         let marker = root.join("installed.flag");
+        let ssh_log = root.join("install-ssh.log");
         let ssh_ok = root.join("ssh-install-ok");
         crate::platform::write_test_script(
             &ssh_ok,
             &format!(
                 r#"#!/bin/sh
+printf '%s\n' "$*" >> '{log}'
 case "$*" in
   *"-G"*) exit 1 ;;
   *"curl -fsSL"*) touch '{m}'; exit 0 ;;
@@ -530,6 +543,7 @@ case "$*" in
 esac
 exit 0
 "#,
+                log = ssh_log.display(),
                 m = marker.display()
             ),
         );
@@ -543,6 +557,19 @@ exit 0
         .expect("MISSING -> install -> ok");
         assert_eq!(path, "/home/u/.local/bin/hpc-compose");
         assert!(marker.is_file());
+        let logged = fs::read_to_string(&ssh_log).expect("install ssh log");
+        let remote_lines: Vec<&str> = logged.lines().filter(|line| !line.contains("-G")).collect();
+        assert!(
+            remote_lines.len() >= 3,
+            "expected probe + install + re-probe: {logged}"
+        );
+        assert!(
+            remote_lines.iter().all(|line| {
+                line.starts_with("-- alice@cluster /bin/sh -c ")
+                    || line.contains(" -- alice@cluster /bin/sh -c ")
+            }),
+            "probe and install ssh calls must run via /bin/sh -c:\n{logged}"
+        );
 
         // 2. Install step fails -> EnvironmentError.
         let ssh_install_fail = root.join("ssh-install-fail");

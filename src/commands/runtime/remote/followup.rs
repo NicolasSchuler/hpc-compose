@@ -2,7 +2,9 @@
 
 use super::super::ssh_hint::OTP_MULTIPLEX_NOTE;
 use super::capture::{SSH_REMOTE_CAPTURE_TIMEOUT, prepare_followup_ssh_opts};
-use super::command::{FollowupAdjustments, FollowupEnvDefaults, rewrite_followup_args_many};
+use super::command::{
+    FollowupAdjustments, FollowupEnvDefaults, RemoteCommandBuilder, rewrite_followup_args_many,
+};
 use super::install::{manual_install_hint, parse_version, probe_remote_binary};
 use super::staging::{
     REMOTE_USER_ENV, apply_login_user, remote_stage_path_with_base, remote_stage_root,
@@ -11,11 +13,10 @@ use super::staging::{
 use super::sync::build_rsync_ssh_transport;
 use super::transport::{
     SSH_LOCAL_CONTROL_TIMEOUT, TimedCommandOutput, build_base_ssh_args, build_interactive_ssh_args,
-    child_status_result, ensure_control_master_dir, posix_sh, run_command_output_with_timeout,
+    child_status_result, ensure_control_master_dir, run_command_output_with_timeout,
 };
 use crate::cli::Invocation;
 use crate::job::diagnosis::remote_comparison_yaml;
-use crate::shell_quote;
 use crate::term::StyleContext;
 use anyhow::{Context, Result, anyhow, bail};
 use hpc_compose::cli::OutputFormat;
@@ -184,23 +185,14 @@ fn run_remote_followup_capture_with_min_version(
     }
     let remote_bin = binary.path;
 
-    let mut parts = vec![
-        "cd".to_string(),
-        "--".to_string(),
-        shell_quote::quote(stage),
-        "&&".to_string(),
-        shell_quote::quote(&remote_bin),
-    ];
+    let mut builder = RemoteCommandBuilder::exec(&remote_bin).in_stage(stage);
     if let Some(settings_rel) = staged_settings_rel.as_deref() {
-        parts.push("--settings-file".to_string());
-        parts.push(shell_quote::quote(settings_rel));
+        builder = builder.arg("--settings-file").arg(settings_rel);
     }
     if let Some(profile) = context.selected_profile.as_deref() {
-        parts.push("--profile".to_string());
-        parts.push(shell_quote::quote(profile));
+        builder = builder.arg("--profile").arg(profile);
     }
-    parts.extend(subcommand_args.iter().map(|arg| shell_quote::quote(arg)));
-    let remote_cmd = parts.join(" ");
+    let remote_cmd = builder.args(subcommand_args.iter().cloned()).to_posix_sh();
 
     if show_banner {
         let style = StyleContext::stderr();
@@ -461,7 +453,7 @@ impl<'a> RemoteStagingGuard<'a> {
         let mut args = self.base_ssh_args.to_vec();
         args.push("--".to_string());
         args.push(self.host.to_string());
-        args.push(posix_sh(&format!("rm -rf -- \"$HOME/{}\"", self.root)));
+        args.push(RemoteCommandBuilder::remove_home_relative(self.root).to_posix_sh());
         let _ = run_command_output_with_timeout(
             Command::new(self.ssh_bin).args(&args),
             SSH_LOCAL_CONTROL_TIMEOUT,
@@ -576,62 +568,50 @@ pub(crate) fn remote_jobs_export(
     );
     let remote_tmp_root = format!(".hpc-compose-export-{nonce}");
     let remote_out_rel = format!("{remote_tmp_root}/bundle");
-    // Compute a safe remote absolute path under `$HOME` via `export_dir="$HOME/<remote_tmp_root>/<out_name>"`
-    // so it always lives outside the rsync stage dir and never depends on remote `pwd`.
-    let mut export_args: Vec<String> = Vec::new();
+    // Pass `$HOME`-relative export paths as positional args so `$HOME/$1` and
+    // `$HOME/$2` always resolve outside the rsync stage without interpolating
+    // dynamic values into shell source.
+    let mut export_builder = RemoteCommandBuilder::home_relative_export(
+        &remote_tmp_root,
+        &remote_out_rel,
+        &stage,
+        &remote_bin,
+    );
     if let Some(settings_rel) = staged_settings_rel.as_deref() {
-        export_args.push("--settings-file".to_string());
-        export_args.push(shell_quote::quote(settings_rel));
+        export_builder = export_builder.arg("--settings-file").arg(settings_rel);
     }
     if let Some(profile) = context.selected_profile.as_deref() {
-        export_args.push("--profile".to_string());
-        export_args.push(shell_quote::quote(profile));
+        export_builder = export_builder.arg("--profile").arg(profile);
     }
-    export_args.push("jobs".to_string());
-    export_args.push("export".to_string());
+    export_builder = export_builder.args(["jobs", "export"]);
     for spec_rel in &spec_rels {
-        export_args.push("-f".to_string());
-        export_args.push(shell_quote::quote(spec_rel));
+        export_builder = export_builder.arg("-f").arg(spec_rel);
     }
     if let Some(job_id) = options.job_id.as_deref() {
-        export_args.push("--job-id".to_string());
-        export_args.push(shell_quote::quote(job_id));
+        export_builder = export_builder.arg("--job-id").arg(job_id);
     }
     if !options.jobs.is_empty() {
-        export_args.push("--jobs".to_string());
-        export_args.push(shell_quote::quote(&options.jobs.join(",")));
+        export_builder = export_builder.arg("--jobs").arg(options.jobs.join(","));
     }
     if options.include_logs {
-        export_args.push("--include-logs".to_string());
+        export_builder = export_builder.arg("--include-logs");
     }
     if options.include_artifacts {
-        export_args.push("--include-artifacts".to_string());
+        export_builder = export_builder.arg("--include-artifacts");
     }
     if options.include_annotations {
-        export_args.push("--include-annotations".to_string());
+        export_builder = export_builder.arg("--include-annotations");
     }
     if options.ro_crate {
-        export_args.push("--ro-crate".to_string());
+        export_builder = export_builder.arg("--ro-crate");
     }
     if options.report {
-        export_args.push("--report".to_string());
+        export_builder = export_builder.arg("--report");
     }
     if options.badge {
-        export_args.push("--badge".to_string());
+        export_builder = export_builder.arg("--badge");
     }
-    export_args.push("--format".to_string());
-    export_args.push("json".to_string());
-    export_args.push("--out".to_string());
-    export_args.push("\"$remote_export_out\"".to_string());
-
-    let remote_cmd = format!(
-        "remote_export_root=\"$HOME/{}\"; remote_export_out=\"$HOME/{}\"; mkdir -p -- \"$remote_export_root\" && cd -- {} && {} {}",
-        remote_tmp_root,
-        remote_out_rel,
-        shell_quote::quote(&stage),
-        shell_quote::quote(&remote_bin),
-        export_args.join(" ")
-    );
+    let remote_cmd = export_builder.args(["--format", "json"]).to_posix_sh();
 
     if show_banner {
         let style = StyleContext::stderr();
@@ -652,7 +632,7 @@ pub(crate) fn remote_jobs_export(
     let mut ssh_cmd_args = base_ssh_args.clone();
     ssh_cmd_args.push("--".to_string());
     ssh_cmd_args.push(host.clone());
-    ssh_cmd_args.push(posix_sh(&remote_cmd));
+    ssh_cmd_args.push(remote_cmd);
     let remote_output = Command::new(ssh_bin)
         .args(&ssh_cmd_args)
         .output()
@@ -896,33 +876,22 @@ pub(crate) fn remote_followup_to(
             .push(format!("--notify={}", mode.as_cli_str()));
     }
     let interactive_tty = adjust.tty;
-    let mut parts = vec![
-        "cd".to_string(),
-        "--".to_string(),
-        shell_quote::quote(stage),
-        "&&".to_string(),
-    ];
-    if let Some(prefix) = notify_env_prefix {
-        parts.push(prefix);
-    }
-    parts.push(shell_quote::quote(&remote_bin));
+    let mut builder = RemoteCommandBuilder::exec(&remote_bin)
+        .in_stage(stage)
+        .env_prefix(notify_env_prefix.as_deref());
     if prepend_no_color {
-        parts.push("--color".to_string());
-        parts.push("never".to_string());
+        builder = builder.arg("--color").arg("never");
     }
-    parts.extend(
-        rewrite_followup_args_many(
+    let remote_cmd = builder
+        .args(rewrite_followup_args_many(
             &raw,
             &workload,
             spec_rels,
             staged_settings_rel.as_deref(),
             env_defaults,
             adjust,
-        )
-        .iter()
-        .map(|arg| shell_quote::quote(arg)),
-    );
-    let remote_cmd = parts.join(" ");
+        ))
+        .to_posix_sh();
 
     if show_banner {
         let style = StyleContext::stderr();
@@ -1019,7 +988,10 @@ mod tests {
             1,
             "cleanup must run exactly once: {log}"
         );
-        assert!(log.contains(".hpc-compose-export-123"), "{log}");
+        assert!(
+            log.contains("/bin/sh -c 'rm -rf -- \"$HOME/$1\"' _ '.hpc-compose-export-123'"),
+            "cleanup must pass $HOME-relative path as positional $1: {log}"
+        );
     }
 
     #[test]

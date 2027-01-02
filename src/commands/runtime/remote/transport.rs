@@ -509,12 +509,6 @@ pub(super) fn build_interactive_ssh_args(extra_opts: &[String], force_tty: bool)
     args
 }
 
-/// Wraps a POSIX-sh snippet as `/bin/sh -c <quoted-snippet>` so it runs under
-/// `/bin/sh` rather than the remote user's login shell (e.g. csh/tcsh).
-pub(super) fn posix_sh(snippet: &str) -> String {
-    format!("/bin/sh -c {}", shell_quote::quote(snippet))
-}
-
 pub(super) fn child_status_result(
     status: std::process::ExitStatus,
     signal_message: &str,

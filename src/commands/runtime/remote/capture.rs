@@ -1,6 +1,7 @@
 //! Non-interactive SSH calls with deadlines, multiplexing policy and typed failure outcomes.
 
 use super::super::ssh_hint::FAIL_CLOSED_MUX_ONLY_SSH_OPTS;
+use super::command::RemoteCommandBuilder;
 use super::install::{
     SSH_PROBE_TIMEOUT, parse_version, probe_remote_binary_with_preference_timeout,
 };
@@ -271,16 +272,11 @@ pub(super) fn run_remote_host_command_capture_with_timeout(
         }
     };
 
-    let mut parts = Vec::new();
+    let mut builder = RemoteCommandBuilder::exec(&remote_bin).args(subcommand_args.iter().cloned());
     if let Some(stage_dir) = stage {
-        parts.push("cd".to_string());
-        parts.push("--".to_string());
-        parts.push(shell_quote::quote(stage_dir));
-        parts.push("&&".to_string());
+        builder = builder.in_stage(stage_dir);
     }
-    parts.push(shell_quote::quote(&remote_bin));
-    parts.extend(subcommand_args.iter().map(|arg| shell_quote::quote(arg)));
-    let remote_cmd = parts.join(" ");
+    let remote_cmd = builder.to_posix_sh();
 
     let mut args = base_ssh_args;
     args.push("--".to_string());

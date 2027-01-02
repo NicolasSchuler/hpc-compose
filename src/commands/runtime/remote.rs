@@ -28,7 +28,7 @@ pub(crate) use capture::{
     run_remote_host_command_capture_with_options,
 };
 pub(crate) use command::{FollowupAdjustments, RemoteUpOptions, WatchRemoteForwarding};
-use command::{forwarded_global_flags, forwarded_up_flags};
+use command::{RemoteCommandBuilder, forwarded_global_flags, forwarded_up_flags};
 pub(crate) use followup::{
     RemoteFollowupTarget, maybe_remote_followup, print_comparison_input, remote_diff_against_spec,
     remote_followup, remote_followup_to, remote_jobs_export, run_remote_followup_capture,
@@ -41,9 +41,10 @@ use staging::{
 };
 pub(crate) use staging::{apply_login_user, remote_stage_path_with_base, resolve_remote_host};
 use sync::{
-    RsyncProgress, build_rsync_args, choose_rsync_progress, parse_rsync_deletions,
-    remote_deletion_details, remote_protect_filters, rendered_script_protect_filter,
-    rsync_preview_args, rsync_supports_info_progress2, run_live_rsync, without_rsync_delete,
+    RsyncProgress, build_rsync_args, build_rsync_ssh_transport, choose_rsync_progress,
+    parse_rsync_deletions, remote_deletion_details, remote_protect_filters,
+    rendered_script_protect_filter, rsync_preview_args, rsync_supports_info_progress2,
+    run_live_rsync, without_rsync_delete,
 };
 pub(crate) use transport::effective_remote_ssh_opts_for_context;
 use transport::{build_base_ssh_args, child_status_result, ensure_control_master_dir};
@@ -147,9 +148,7 @@ pub(crate) fn remote_up(
     let base_ssh_args = build_base_ssh_args(&extra_opts);
     let ssh_bin = context.binaries.ssh.value.as_str();
     let rsync_bin = context.binaries.rsync.value.as_str();
-    let ssh_command = shell_quote::join_quoted_for_shell(
-        std::iter::once(ssh_bin).chain(base_ssh_args.iter().map(String::as_str)),
-    );
+    let ssh_command = build_rsync_ssh_transport(ssh_bin, &base_ssh_args);
     let hpcignore_path = project_dir.join(".hpcignore");
     let hpcignore = hpcignore_path.exists().then_some(hpcignore_path.as_path());
     // When the spec cannot be read locally, fall back to protecting only the
@@ -217,7 +216,7 @@ pub(crate) fn remote_up(
     let mut mkdir_args = base_ssh_args.clone();
     mkdir_args.push("--".to_string());
     mkdir_args.push(host.clone());
-    mkdir_args.push(format!("mkdir -p -- {}", shell_quote::quote(&stage)));
+    mkdir_args.push(RemoteCommandBuilder::mkdir(&stage).to_posix_sh());
     let mkdir_status = Command::new(ssh_bin)
         .args(&mkdir_args)
         .status()
