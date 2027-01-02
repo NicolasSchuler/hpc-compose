@@ -6,7 +6,6 @@
 //! log + explicit keepalive cap pattern from SlurmBar.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -101,17 +100,6 @@ fn check_ssh_mux_local_with_timeout(
     state_dir: &Path,
     timeout: Duration,
 ) -> bool {
-    check_ssh_mux_local_with_extra_args(ssh_bin, host, &[], extra_ssh_opts, state_dir, timeout)
-}
-
-fn check_ssh_mux_local_with_extra_args(
-    ssh_bin: &str,
-    host: &str,
-    settings_ssh_opts: &[String],
-    extra_ssh_opts: Option<&str>,
-    state_dir: &Path,
-    timeout: Duration,
-) -> bool {
     // OpenSSH uses first-match-wins: place fail-closed options BEFORE any user options.
     let mut args = vec![
         "-o".to_string(),
@@ -141,7 +129,6 @@ fn check_ssh_mux_local_with_extra_args(
             }
         }
     }
-    user_opts.extend(settings_ssh_opts.iter().cloned());
     let has_control_path = specifies_control_path(&user_opts);
     args.extend(user_opts);
     // Fallback ControlPath goes AFTER user options so explicit user ControlPath/-S wins.
@@ -188,71 +175,9 @@ fn check_ssh_mux_local_with_extra_args(
     ok
 }
 
-/// Discovers `.hpc-compose/settings.toml` by checking `HPC_COMPOSE_SETTINGS_FILE`
-/// or walking upward from `project_root`, matching `hpc-compose` resolution.
-fn discover_project_settings_path(project_root: &Path) -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("HPC_COMPOSE_SETTINGS_FILE") {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
-            let path = PathBuf::from(trimmed);
-            if path.is_file() {
-                return Some(path);
-            }
-        }
-    }
-    for dir in project_root.ancestors() {
-        let candidate = dir.join(".hpc-compose").join("settings.toml");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-/// Reads `[profiles.<profile>].ssh_opts` (falling back to `[defaults].ssh_opts`)
-/// from a discovered `.hpc-compose/settings.toml` for the local `ssh -O check`
-/// fallback when `hpc-compose remote status` is unavailable.
-fn read_settings_ssh_opts(settings_path: &Path, profile: Option<&str>) -> Vec<String> {
-    let Ok(raw) = fs::read_to_string(settings_path) else {
-        return Vec::new();
-    };
-    let Ok(table) = toml::from_str::<toml::Table>(&raw) else {
-        return Vec::new();
-    };
-    let parse_opts = |section: &toml::Table| -> Vec<String> {
-        section
-            .get("ssh_opts")
-            .and_then(toml::Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(toml::Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    if let Some(profile_name) = profile
-        && let Some(prof_table) = table
-            .get("profiles")
-            .and_then(toml::Value::as_table)
-            .and_then(|profiles| profiles.get(profile_name))
-            .and_then(toml::Value::as_table)
-    {
-        let opts = parse_opts(prof_table);
-        if !opts.is_empty() {
-            return opts;
-        }
-    }
-    table
-        .get("defaults")
-        .and_then(toml::Value::as_table)
-        .map(parse_opts)
-        .unwrap_or_default()
-}
-
 /// Delegates the zero-packet local ControlMaster check to `hpc-compose remote
-/// status --format json` when the project has `.hpc-compose/settings.toml`,
-/// honoring profile/settings `ssh_opts` (such as `ControlPath=~/.ssh/cm-%C`).
+/// status --format json`, honoring project and user settings `ssh_opts` (such
+/// as `ControlPath=~/.ssh/cm-%C`) strictly through the CLI JSON contract.
 /// Returns `None` if the binary does not support `remote status` or returned a
 /// non-matching payload so callers fall back cleanly to local `ssh -O check`.
 fn check_ssh_mux_via_remote_status(
@@ -361,11 +286,18 @@ pub struct PollOutcome {
     pub new_session_transitions: Vec<SessionTransition>,
 }
 
-/// Local ControlMaster check results of one poll, keyed by
-/// `(ssh_bin, settings_path, profile, remote_host)`, so projects sharing a
-/// cluster and settings do not re-check while projects with distinct settings
-/// `ControlPath` configurations never collide.
-type MuxChecks = BTreeMap<(String, Option<PathBuf>, Option<String>, String), bool>;
+/// Cached zero-packet local ControlMaster checks within one poll.
+///
+/// `remote_status` is keyed by `(project_root, profile, remote_host)` so
+/// projects with distinct settings `ControlPath` configurations never collide,
+/// while the plain `ssh -O check` fallback (`local_ssh`) is keyed by
+/// `(ssh_bin, remote_host)` so multiple projects sharing a cluster still issue
+/// at most one local `ssh -O check` per poll.
+#[derive(Default)]
+struct MuxChecks {
+    remote_status: BTreeMap<(PathBuf, Option<String>, String), Option<bool>>,
+    local_ssh: BTreeMap<(String, String), bool>,
+}
 
 /// How one tracked project was handled during a poll.
 enum ProjectPoll {
@@ -517,7 +449,7 @@ fn poll_all_projects_with_lock_and_budget(
 
     let mut jobs = Vec::new();
     let mut sessions = Vec::new();
-    let mut mux_checks = MuxChecks::new();
+    let mut mux_checks = MuxChecks::default();
     let mut polled_projects = BTreeSet::new();
     let mut project_statuses = Vec::with_capacity(registry.projects.len());
     let existing_ssh_opts = std::env::var("HPC_COMPOSE_REMOTE_SSH_OPTS").ok();
@@ -1033,17 +965,17 @@ fn poll_one_project(
             .clone()
             .unwrap_or_else(|| remote_host.to_string());
         let session_key_id = session_key(&session_label, remote_host);
-        let settings_path = discover_project_settings_path(&project.project_root);
-        let mux_key = (
-            config.ssh_bin.clone(),
-            settings_path.clone(),
-            settings_path.as_ref().and_then(|_| project.profile.clone()),
+        let mux_timeout = project_timeout.min(SSH_MUX_CHECK_TIMEOUT);
+        let remote_status_key = (
+            project.project_root.clone(),
+            project.profile.clone(),
             remote_host.to_string(),
         );
-        let mux_timeout = project_timeout.min(SSH_MUX_CHECK_TIMEOUT);
-        let mux_live = *mux_checks.entry(mux_key).or_insert_with(|| {
-            if let Some(ref settings) = settings_path {
-                if let Some(live) = check_ssh_mux_via_remote_status(
+        let remote_status_live = *mux_checks
+            .remote_status
+            .entry(remote_status_key)
+            .or_insert_with(|| {
+                check_ssh_mux_via_remote_status(
                     &config.hpc_compose_bin,
                     &project.project_root,
                     project.profile.as_deref(),
@@ -1051,27 +983,23 @@ fn poll_one_project(
                     existing_ssh_opts,
                     state_dir,
                     mux_timeout,
-                ) {
-                    return live;
-                }
-                let settings_opts = read_settings_ssh_opts(settings, project.profile.as_deref());
-                return check_ssh_mux_local_with_extra_args(
-                    &config.ssh_bin,
-                    remote_host,
-                    &settings_opts,
-                    existing_ssh_opts,
-                    state_dir,
-                    mux_timeout,
-                );
-            }
-            check_ssh_mux_local_with_timeout(
-                &config.ssh_bin,
-                remote_host,
-                existing_ssh_opts,
-                state_dir,
-                mux_timeout,
-            )
-        });
+                )
+            });
+        let mux_live = match remote_status_live {
+            Some(live) => live,
+            None => *mux_checks
+                .local_ssh
+                .entry((config.ssh_bin.clone(), remote_host.to_string()))
+                .or_insert_with(|| {
+                    check_ssh_mux_local_with_timeout(
+                        &config.ssh_bin,
+                        remote_host,
+                        existing_ssh_opts,
+                        state_dir,
+                        mux_timeout,
+                    )
+                }),
+        };
         if !mux_live {
             // Clear the session start timestamp so signing back in begins a fresh CapHours window.
             seen.session_opened_seen_unix.remove(&session_key_id);
@@ -2037,6 +1965,8 @@ pub fn parse_jobs_list_payload(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::fs_lock::ensure_private_dir;
     use crate::process::{AUDIT_KEEP_ENTRIES, AUDIT_MAX_ENTRIES, rotate_audit_log_if_needed};
@@ -4157,7 +4087,7 @@ mod tests {
         fs::write(
             &fake_bin,
             format!(
-                "#!/bin/sh\necho call >> '{}'\ncat payload.json\n",
+                "#!/bin/sh\nif [ \"$1\" = \"remote\" ]; then exit 2; fi\necho call >> '{}'\ncat payload.json\n",
                 compose_calls.display()
             ),
         )
@@ -4778,18 +4708,13 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn poll_honors_settings_toml_ssh_opts_via_remote_status_with_clean_fallback() {
+    fn poll_checks_ssh_mux_via_remote_status_with_plain_ssh_fallback() {
         use std::os::unix::fs::PermissionsExt;
 
         let tmp = tempfile::tempdir().unwrap();
         let state_dir = tmp.path().join("state");
         let root = tmp.path().join("proj");
-        fs::create_dir_all(root.join(".hpc-compose")).unwrap();
-        fs::write(
-            root.join(".hpc-compose/settings.toml"),
-            "[profiles.haicore]\nssh_opts = [\"-o\", \"ControlPath=~/.ssh/cm-%C\"]\n",
-        )
-        .unwrap();
+        fs::create_dir_all(&root).unwrap();
         fs::write(
             root.join("payload.json"),
             serde_json::json!({
@@ -4806,8 +4731,9 @@ mod tests {
         )
         .unwrap();
 
-        // 1. When `hpc-compose remote status --format json` is supported, bar delegates
-        // directly to it without falling back to default-ControlPath ssh -O check.
+        // 1. Even without a project `.hpc-compose/settings.toml`, bar delegates
+        // directly to `hpc-compose remote status --format json` without spawning
+        // a separate local `ssh -O check`.
         let ssh_args_log = tmp.path().join("ssh.args");
         let fake_ssh = tmp.path().join("ssh");
         fs::write(
@@ -4861,7 +4787,13 @@ cat payload.json
         );
 
         // 2. When `hpc-compose remote status` fails/is unsupported, fallback runs
-        // `ssh -O check` WITH the settings.toml `ControlPath=~/.ssh/cm-%C` option!
+        // plain fail-closed `ssh -O check` without reading `.hpc-compose/settings.toml`.
+        fs::create_dir_all(root.join(".hpc-compose")).unwrap();
+        fs::write(
+            root.join(".hpc-compose/settings.toml"),
+            "[profiles.haicore]\nssh_opts = [\"-o\", \"ControlPath=~/.ssh/cm-%C\"]\n",
+        )
+        .unwrap();
         fs::write(
             &fake_bin,
             "#!/bin/sh\nif [ \"$1\" = \"remote\" ]; then exit 2; fi\ncat payload.json\n",
@@ -4871,12 +4803,12 @@ cat payload.json
         assert_eq!(fallback.snapshot.sessions[0].freshness, Freshness::Live);
         let ssh_recorded = fs::read_to_string(&ssh_args_log).unwrap();
         assert!(
-            ssh_recorded.contains("ControlPath=~/.ssh/cm-%C"),
-            "fallback ssh check must honor settings.toml ssh_opts: {ssh_recorded}"
+            ssh_recorded.contains("ControlPath=~/.ssh/cm-%r@%h:%p"),
+            "fallback ssh check must use default ControlPath without reading settings.toml directly: {ssh_recorded}"
         );
         assert!(
-            !ssh_recorded.contains("cm-%r@%h:%p"),
-            "fallback ssh check must not override explicit settings ControlPath: {ssh_recorded}"
+            !ssh_recorded.contains("cm-%C"),
+            "companion must not bypass the CLI contract to read .hpc-compose/settings.toml: {ssh_recorded}"
         );
     }
 
@@ -5171,42 +5103,6 @@ cat payload.json
         );
     }
 
-    #[test]
-    fn settings_discovery_env_override_and_defaults_ssh_opts_fallback() {
-        let tmp = tempfile::tempdir().unwrap();
-        let settings_path = tmp.path().join("settings.toml");
-        fs::write(
-            &settings_path,
-            "[defaults]\nssh_opts = [\"-o\", \"ServerAliveInterval=15\"]\n[profiles.gpu]\nremote = \"u@gpu\"\n",
-        )
-        .unwrap();
-
-        let prev = std::env::var("HPC_COMPOSE_SETTINGS_FILE").ok();
-        // SAFETY: nextest runs each unit test in its own process; original value restored below.
-        unsafe {
-            std::env::set_var("HPC_COMPOSE_SETTINGS_FILE", &settings_path);
-        }
-        let discovered = discover_project_settings_path(&tmp.path().join("unrelated"));
-        unsafe {
-            match prev {
-                Some(v) => std::env::set_var("HPC_COMPOSE_SETTINGS_FILE", v),
-                None => std::env::remove_var("HPC_COMPOSE_SETTINGS_FILE"),
-            }
-        }
-        assert_eq!(discovered.as_deref(), Some(settings_path.as_path()));
-
-        // Profile without `ssh_opts` falls back to `[defaults].ssh_opts`.
-        assert_eq!(
-            read_settings_ssh_opts(&settings_path, Some("gpu")),
-            vec!["-o", "ServerAliveInterval=15"]
-        );
-        // Missing file and malformed TOML return empty vec.
-        assert!(read_settings_ssh_opts(&tmp.path().join("missing.toml"), None).is_empty());
-        let bad_toml = tmp.path().join("bad.toml");
-        fs::write(&bad_toml, "not = [valid").unwrap();
-        assert!(read_settings_ssh_opts(&bad_toml, None).is_empty());
-    }
-
     #[cfg(unix)]
     #[test]
     fn ssh_mux_remote_status_fetch_errors_and_zero_overall_poll_budget() {
@@ -5215,11 +5111,10 @@ cat payload.json
         let root = tmp.path().join("proj");
         fs::create_dir_all(&root).unwrap();
 
-        // `check_ssh_mux_local_with_extra_args` spawn failure -> false + audit entry.
-        assert!(!check_ssh_mux_local_with_extra_args(
+        // `check_ssh_mux_local_with_timeout` spawn failure -> false + audit entry.
+        assert!(!check_ssh_mux_local_with_timeout(
             "/nonexistent/ssh-bin",
             "u@host.example",
-            &[],
             None,
             &state_dir,
             Duration::from_secs(1),

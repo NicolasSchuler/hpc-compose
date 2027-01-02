@@ -36,7 +36,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -1730,7 +1730,8 @@ fn validate_snooze_job_root(job_root: &Path) -> Result<bool> {
             job_root.display()
         );
     }
-    match fs::symlink_metadata(job_root) {
+    let normalized: PathBuf = job_root.components().collect();
+    match fs::symlink_metadata(&normalized) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
                 bail!("refusing to follow symlink job_root {}", job_root.display());
@@ -5188,6 +5189,11 @@ mod tests {
         assert!(
             record_snooze_annotation(&symlink_root, "4242", 1, 2).is_err(),
             "must refuse symlink job_root"
+        );
+        let trailing_slash_symlink = PathBuf::from(format!("{}/", symlink_root.display()));
+        assert!(
+            record_snooze_annotation(&trailing_slash_symlink, "4242", 1, 2).is_err(),
+            "must refuse symlink job_root even with trailing slash"
         );
 
         let victim_dir = tmp.path().join("victim-job");
