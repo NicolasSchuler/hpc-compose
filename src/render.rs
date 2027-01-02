@@ -8,6 +8,7 @@ mod distributed;
 mod features;
 mod hooks;
 mod host_facts;
+mod launchers;
 mod local;
 mod metrics;
 mod options;
@@ -29,6 +30,10 @@ pub use command::{
 };
 pub use distributed::{
     distributed_environment_names_for_service, parallelism_environment_names_for_service,
+};
+pub(crate) use launchers::{
+    AllocationBootstrapOptions, RSTUDIO_LAUNCH_SCRIPT, build_interactive_image_shell_args,
+    render_allocation_bootstrap_script,
 };
 pub use local::{LocalRenderOptions, render_local_script_with_options};
 pub use options::{RenderOptions, RenderTarget};

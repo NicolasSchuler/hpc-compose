@@ -643,7 +643,7 @@ fn run_reach_forward(ssh_bin: &str, forward: ReachForward<'_>) -> Result<()> {
     let mut args: Vec<&str> = vec!["-N"];
     args.extend(extra_ssh_opts.iter().map(String::as_str));
     args.extend(CONTROL_MASTER_SSH_OPTS);
-    args.extend(["-L", forward.as_str(), login]);
+    args.extend(["-L", forward.as_str(), "--", login]);
     let status = std::process::Command::new(ssh_bin)
         .args(&args)
         .status()
@@ -1014,8 +1014,29 @@ Host hpc-vllm-4815162
         let recorded = std::fs::read_to_string(&args_log).expect("read ssh args");
         assert!(recorded.contains("-N\n"), "{recorded}");
         assert!(recorded.contains("-p\n2222\n"), "{recorded}");
-        assert!(recorded.contains("-L\n18080:gpu07:8080\n"), "{recorded}");
-        assert!(recorded.contains("alice@login.cluster\n"), "{recorded}");
+        assert!(
+            recorded.contains("-L\n18080:gpu07:8080\n--\nalice@login.cluster\n"),
+            "reach forward must separate options from login with `--`: {recorded}"
+        );
+
+        // Option-like login values stay strictly after `--`.
+        run_reach_forward(
+            &ssh_ok.display().to_string(),
+            ReachForward {
+                local_port: 18080,
+                remote_port: 8080,
+                compute: "gpu07",
+                login: "-oProxyCommand=evil",
+                url: "http://127.0.0.1:18080",
+                extra_ssh_opts: &[],
+            },
+        )
+        .expect("fake ssh ok with option-like login");
+        let dashed = std::fs::read_to_string(&args_log).expect("read dashed ssh args");
+        assert!(
+            dashed.contains("-L\n18080:gpu07:8080\n--\n-oProxyCommand=evil\n"),
+            "option-like login must appear after `--`: {dashed}"
+        );
 
         let ssh_fail = tmp.path().join("fake-ssh-fail");
         crate::platform::write_test_script(&ssh_fail, "#!/bin/sh\nexit 255\n");

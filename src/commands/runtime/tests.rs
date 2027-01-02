@@ -529,7 +529,13 @@ fn preemption_evaluation_requires_resumed_attempt_and_assertions() {
 #[test]
 fn tmux_tail_command_quotes_log_paths() {
     let command = tmux_tail_command(Path::new("/tmp/demo run/api's log.txt"), 25);
-    assert_eq!(command, "tail -n 25 -F '/tmp/demo run/api'\\''s log.txt'");
+    assert_eq!(
+        command,
+        "tail -n 25 -F -- '/tmp/demo run/api'\\''s log.txt'"
+    );
+
+    let dashed = tmux_tail_command(Path::new("-leading.log"), 10);
+    assert_eq!(dashed, "tail -n 10 -F -- '-leading.log'");
 }
 
 #[test]
@@ -1644,22 +1650,6 @@ fn reclaim_stale_up_invocation_lock_preserves_changed_owner() {
         !up_invocation_reclaim_lock_path(&lock_path).exists(),
         "reclaim sidecar is removed after the guarded attempt"
     );
-}
-
-#[test]
-fn sh_quote_leaves_safe_values_and_neutralizes_injection() {
-    assert_eq!(sh_quote(""), "");
-    assert_eq!(sh_quote("abc123"), "abc123");
-    assert_eq!(
-        sh_quote("/path/to-file.ext_v2:tag=1"),
-        "/path/to-file.ext_v2:tag=1"
-    );
-    assert_eq!(sh_quote("a,b"), "'a,b'");
-    assert_eq!(sh_quote("a b"), "'a b'");
-    // Shell metacharacters are single-quoted, neutralizing command injection.
-    assert_eq!(sh_quote("$(rm -rf /)"), "'$(rm -rf /)'");
-    // An embedded single quote is escaped via the '\'' idiom.
-    assert_eq!(sh_quote("it's"), "'it'\\''s'");
 }
 
 #[cfg(unix)]

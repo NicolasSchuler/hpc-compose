@@ -36,9 +36,6 @@ use crate::output;
 use crate::progress::{
     PipelineStepper, PrepareProgress, ProgressReporter, QueueWaitProgress, StepIndex,
 };
-use crate::tracked_paths::{
-    ALLOCATION_DIR_NAME, LEGACY_ACTIVE_ALLOCATION_NODELIST_FILE_NAME, METADATA_DIR_NAME,
-};
 use crate::watch_ui;
 use local::{
     ensure_local_submit_supported, generate_local_job_id, local_render_options,
@@ -757,81 +754,24 @@ fn active_allocation_job_id() -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
-fn sh_quote(value: &str) -> String {
-    if value
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '/' | '.' | '_' | '-' | ':' | '='))
-    {
-        value.to_string()
-    } else {
-        crate::shell_quote::quote_always_with_backslash_apostrophe(value)
-    }
-}
-
 fn allocation_bootstrap_script(
     context: &ResolvedContext,
     runtime_plan: &RuntimePlan,
     submit_dir: &Path,
 ) -> String {
-    let compose_file = context.compose_file.value.display().to_string();
-    let cache_dir = runtime_plan.cache_dir.display().to_string();
     let project_dir = context
         .compose_file
         .value
         .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .display()
-        .to_string();
-    let scontrol = context.binaries.scontrol.value.as_str();
-    format!(
-        r#"set -euo pipefail
-submit_dir={submit_dir}
-cd "$submit_dir"
-job_id="${{SLURM_JOB_ID:?SLURM_JOB_ID is required inside salloc}}"
-allocation_dir="$submit_dir/{metadata_dir_name}/$job_id/{allocation_dir_name}"
-mkdir -p "$allocation_dir"
-nodelist_file="$allocation_dir/{legacy_active_allocation_nodelist_file_name}"
-raw_nodelist="${{SLURM_JOB_NODELIST:-${{SLURM_NODELIST:-}}}}"
-if [ -n "$raw_nodelist" ] && {scontrol} show hostnames "$raw_nodelist" > "$nodelist_file" 2>/dev/null; then
-  :
-elif [ -n "$raw_nodelist" ]; then
-  printf '%s\n' "$raw_nodelist" > "$nodelist_file"
-else
-  : > "$nodelist_file"
-fi
-primary_node="$(head -n 1 "$nodelist_file" 2>/dev/null || true)"
-node_count="$(wc -l < "$nodelist_file" 2>/dev/null | tr -d '[:space:]' || true)"
-if [ -z "$node_count" ] || [ "$node_count" = "0" ]; then
-  node_count="${{SLURM_JOB_NUM_NODES:-${{SLURM_NNODES:-1}}}}"
-fi
-if [ -z "$primary_node" ]; then
-  primary_node="${{HOSTNAME:-}}"
-fi
-export HPC_COMPOSE_ALLOCATION=1
-export HPC_COMPOSE_COMPOSE_FILE={compose_file}
-export HPC_COMPOSE_CACHE_DIR={cache_dir}
-export HPC_COMPOSE_PROJECT_DIR={project_dir}
-export HPC_COMPOSE_RUNTIME_BACKEND={runtime_backend}
-export HPC_COMPOSE_PRIMARY_NODE="$primary_node"
-export HPC_COMPOSE_NODE_COUNT="$node_count"
-export HPC_COMPOSE_NODELIST="$raw_nodelist"
-export HPC_COMPOSE_NODELIST_FILE="$nodelist_file"
-printf 'hpc-compose allocation %s ready on %s node(s)\n' "$job_id" "$node_count"
-if [ "$#" -gt 0 ]; then
-  exec "$@"
-fi
-exec "${{SHELL:-/bin/bash}}" -l
-"#,
-        submit_dir = sh_quote(&submit_dir.display().to_string()),
-        scontrol = sh_quote(scontrol),
-        compose_file = sh_quote(&compose_file),
-        cache_dir = sh_quote(&cache_dir),
-        project_dir = sh_quote(&project_dir),
-        runtime_backend = sh_quote(runtime_plan.runtime.backend.as_str()),
-        metadata_dir_name = METADATA_DIR_NAME,
-        allocation_dir_name = ALLOCATION_DIR_NAME,
-        legacy_active_allocation_nodelist_file_name = LEGACY_ACTIVE_ALLOCATION_NODELIST_FILE_NAME,
-    )
+        .unwrap_or_else(|| Path::new("."));
+    crate::render::render_allocation_bootstrap_script(&crate::render::AllocationBootstrapOptions {
+        submit_dir,
+        scontrol_bin: context.binaries.scontrol.value.as_str(),
+        compose_file: &context.compose_file.value,
+        cache_dir: &runtime_plan.cache_dir,
+        project_dir,
+        runtime_backend: runtime_plan.runtime.backend.as_str(),
+    })
 }
 
 fn diff_lines(previous: &str, current: &str) -> Option<String> {

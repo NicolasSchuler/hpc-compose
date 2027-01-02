@@ -1344,8 +1344,9 @@ fn remote_reach_two_phase_resolves_remotely_and_tunnels_locally() {
     assert_success(&open_out);
     let recorded = fs::read_to_string(&ssh_log).expect("ssh log");
     assert!(
-        recorded.contains("-N -p 2222") && recorded.contains("-L 18000:gpu042:8000 alice@fakehost"),
-        "reach --remote --open must execute foreground ssh -L on the laptop; log:\n{recorded}"
+        recorded.contains("-N -p 2222")
+            && recorded.contains("-L 18000:gpu042:8000 -- alice@fakehost"),
+        "reach --remote --open must execute foreground ssh -L on the laptop with `--` before login; log:\n{recorded}"
     );
 }
 

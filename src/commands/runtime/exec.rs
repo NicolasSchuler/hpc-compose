@@ -734,22 +734,15 @@ pub(crate) fn shell(
         false,
     )?;
 
-    let mut args = Vec::new();
-    push_slurm_srun_options(&mut args, &slurm);
-    args.push("--pty".to_string());
-    args.push(format!("--container-image={image}"));
-    if !env_map.is_empty() {
-        args.push(format!(
-            "--container-env={}",
-            env_map.keys().cloned().collect::<Vec<_>>().join(",")
-        ));
-    }
-    if command_override.is_empty() {
-        args.push("bash".to_string());
-        args.push("-l".to_string());
-    } else {
-        args.extend(command_override);
-    }
+    let mut base_srun_args = Vec::new();
+    push_slurm_srun_options(&mut base_srun_args, &slurm);
+    let env_keys = env_map.keys().map(String::as_str).collect::<Vec<_>>();
+    let args = crate::render::build_interactive_image_shell_args(
+        base_srun_args,
+        &image,
+        &env_keys,
+        &command_override,
+    );
 
     let mut command = Command::new(&context.binaries.srun.value);
     command.args(&args);

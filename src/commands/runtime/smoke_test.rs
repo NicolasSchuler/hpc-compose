@@ -208,12 +208,23 @@ pub(super) fn send_preemption_signal(
     if signal.shell == SignalShellTarget::Batch {
         command.arg("--batch");
     }
-    let output = command.arg(&record.job_id).output().with_context(|| {
+    command.arg(&record.job_id);
+    let probe = crate::process_probe::run(
+        &mut command,
+        "scancel",
+        crate::process_probe::ProbeOptions::default(),
+    )
+    .with_context(|| {
         format!(
             "failed to execute '{}' for synthetic preemption signal",
             context.binaries.scancel.value
         )
     })?;
+    let output = std::process::Output {
+        status: probe.status,
+        stdout: probe.stdout,
+        stderr: probe.stderr,
+    };
     if output.status.success() {
         return Ok(());
     }
@@ -234,16 +245,24 @@ pub(super) fn requeue_preemption_job(
     context: &ResolvedContext,
     record: &SubmissionRecord,
 ) -> Result<()> {
-    let output = Command::new(&context.binaries.scontrol.value)
-        .arg("requeue")
-        .arg(&record.job_id)
-        .output()
-        .with_context(|| {
-            format!(
-                "failed to execute '{}' for synthetic preemption requeue",
-                context.binaries.scontrol.value
-            )
-        })?;
+    let mut command = Command::new(&context.binaries.scontrol.value);
+    command.arg("requeue").arg(&record.job_id);
+    let probe = crate::process_probe::run(
+        &mut command,
+        "scontrol",
+        crate::process_probe::ProbeOptions::default(),
+    )
+    .with_context(|| {
+        format!(
+            "failed to execute '{}' for synthetic preemption requeue",
+            context.binaries.scontrol.value
+        )
+    })?;
+    let output = std::process::Output {
+        status: probe.status,
+        stdout: probe.stdout,
+        stderr: probe.stderr,
+    };
     if output.status.success() {
         return Ok(());
     }
@@ -405,21 +424,11 @@ pub(super) fn cancel_smoke_job(
             }
         };
     }
-    match Command::new(&context.binaries.scancel.value)
-        .arg(job_id)
-        .stdout(std::process::Stdio::null())
-        .status()
-    {
-        Ok(status) if status.success() => true,
-        Ok(status) => {
-            hpc_compose::diagnostics::warn(format!(
-                "smoke test {reason} but scancel exited with {status} for job {job_id}; cancel it manually with {manual}"
-            ));
-            false
-        }
+    match crate::job::lifecycle::cancel_job(job_id, &context.binaries.scancel.value) {
+        Ok(_) => true,
         Err(err) => {
             hpc_compose::diagnostics::warn(format!(
-                "smoke test {reason} but failed to run scancel for job {job_id}: {err}; cancel it manually with {manual}"
+                "smoke test {reason} but failed to cancel job {job_id}: {err}; cancel it manually with {manual}"
             ));
             false
         }

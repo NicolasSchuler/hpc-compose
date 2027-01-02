@@ -74,6 +74,22 @@ pub(crate) fn ssh_forward_command(
     ssh_forward_command_with_opts(local_port, remote_port, compute, login, &[])
 }
 
+/// Quotes an SSH display token when it is empty, begins with `~` (preventing
+/// tilde expansion), or contains any character outside the safe hostname/forward
+/// allowlist `[A-Za-z0-9._:@/-]`.
+fn quote_ssh_display_token(value: &str) -> String {
+    if !value.is_empty()
+        && !value.starts_with('~')
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | ':' | '@' | '/'))
+    {
+        value.to_string()
+    } else {
+        crate::shell_quote::quote(value)
+    }
+}
+
 /// Renders an `ssh -N -L` port-forward command preserving caller SSH options
 /// (such as custom `-p` / `-i` / `ControlPath`) ahead of ControlMaster defaults.
 pub(crate) fn ssh_forward_command_with_opts(
@@ -83,8 +99,20 @@ pub(crate) fn ssh_forward_command_with_opts(
     login: &str,
     extra_opts: &[String],
 ) -> String {
+    let forward = format!("{local_port}:{compute}:{remote_port}");
+    let quoted_forward = if compute == "<compute-node>" {
+        forward
+    } else {
+        quote_ssh_display_token(&forward)
+    };
+    let quoted_login = if login == "<login-node>" {
+        login.to_string()
+    } else {
+        quote_ssh_display_token(login)
+    };
+    let login_sep = if login.starts_with('-') { "-- " } else { "" };
     format!(
-        "ssh -N {opts} -L {local_port}:{compute}:{remote_port} {login}",
+        "ssh -N {opts} -L {quoted_forward} {login_sep}{quoted_login}",
         opts = ssh_opts_string_with_extra(extra_opts),
     )
 }
@@ -107,6 +135,57 @@ mod tests {
         assert_eq!(
             control_master_opts_str(),
             "-o ControlMaster=auto -o ControlPath=~/.ssh/cm-%r@%h:%p -o ControlPersist=10m"
+        );
+    }
+
+    #[test]
+    fn ssh_forward_command_quotes_unsafe_compute_and_login_tokens_and_guards_dash_login() {
+        let injected = ssh_forward_command(8000, 8000, "gpu01;touch /tmp/pwn", "login$(id)");
+        assert!(
+            injected.ends_with("-L '8000:gpu01;touch /tmp/pwn:8000' 'login$(id)'"),
+            "{injected}"
+        );
+
+        let tilde_and_ipv6 = ssh_forward_command(8888, 8888, "[::1]", "~root");
+        assert!(
+            tilde_and_ipv6.ends_with("-L '8888:[::1]:8888' '~root'"),
+            "{tilde_and_ipv6}"
+        );
+
+        let dashed_login = ssh_forward_command(8000, 8000, "gpu042", "-oProxyCommand=evil");
+        assert!(
+            dashed_login.ends_with("-L 8000:gpu042:8000 -- '-oProxyCommand=evil'"),
+            "{dashed_login}"
+        );
+
+        let dashed_flag_login = ssh_forward_command(8000, 8000, "gpu042", "-v");
+        assert!(
+            dashed_flag_login.ends_with("-L 8000:gpu042:8000 -- -v"),
+            "{dashed_flag_login}"
+        );
+
+        let redirect_injection = ssh_forward_command(8000, 8000, "gpu01>/tmp/pwn", "<evil>");
+        assert!(
+            redirect_injection.ends_with("-L '8000:gpu01>/tmp/pwn:8000' '<evil>'"),
+            "{redirect_injection}"
+        );
+
+        let placeholders = ssh_forward_command(8888, 8888, "<compute-node>", "<login-node>");
+        assert!(
+            placeholders.ends_with("-L 8888:<compute-node>:8888 <login-node>"),
+            "{placeholders}"
+        );
+
+        let dashed_spaced_login = ssh_forward_command(8000, 8000, "gpu042", "-o ProxyCommand=evil");
+        assert!(
+            dashed_spaced_login.ends_with("-L 8000:gpu042:8000 -- '-o ProxyCommand=evil'"),
+            "{dashed_spaced_login}"
+        );
+
+        let empty_login = ssh_forward_command(8000, 8000, "gpu042", "");
+        assert!(
+            empty_login.ends_with("-L 8000:gpu042:8000 ''"),
+            "{empty_login}"
         );
     }
 }

@@ -161,7 +161,10 @@ fn run_tmux_capture(tmux_bin: &str, args: &[&str]) -> Result<String> {
 }
 
 pub(crate) fn tmux_tail_command(path: &Path, lines: usize) -> String {
-    format!("tail -n {lines} -F {}", shell_quote_for_tmux_command(path))
+    format!(
+        "tail -n {lines} -F -- {}",
+        shell_quote_for_tmux_command(path)
+    )
 }
 
 /// Shows each pane's title on its border. Best effort: tmux before 2.3 lacks
