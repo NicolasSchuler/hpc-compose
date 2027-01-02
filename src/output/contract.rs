@@ -57,6 +57,7 @@ use super::runtime::{
     SmokeTestOutput,
 };
 use super::spec::{ContextOutput, ExplainOutput, LintOutput, PlanOutput};
+use super::stats::StatsJsonlRecord;
 use super::submit::{CancelOutput, SubmitOutput};
 use super::workspace::{
     WorkspaceAllocateOutput, WorkspaceExtendOutput, WorkspaceReleaseOutput, WorkspaceStatusOutput,
@@ -455,6 +456,7 @@ output_schemas! {
     "status" => StatusOutput,
     "ps" => PsOutput,
     "stats" => StatsOutput,
+    "stats-jsonl" => StatsJsonlRecord<'static>,
     "artifacts" => ArtifactsOutput,
     "diff" => DiffOutput,
     "diff-matrix" => DiffMatrixOutput,
@@ -801,6 +803,15 @@ mod tests {
                         other => other,
                     };
                     names.insert(stem.to_string());
+                    if sub.get_arguments().any(|arg| {
+                        arg.get_long() == Some("format")
+                            && arg
+                                .get_possible_values()
+                                .iter()
+                                .any(|v| v.get_name() == "jsonl")
+                    }) {
+                        names.insert(format!("{stem}-jsonl"));
+                    }
                     for (command, flag, extra) in [
                         ("config", "variables", "vars"),
                         ("inspect", "dependencies", "dependencies"),

@@ -1,0 +1,2083 @@
+{
+  "$defs": {
+    "AccountingRow": {
+      "description": "One parsed `sacct` row.",
+      "properties": {
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "alloc_cpus": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "alloc_tres": {
+          "type": "string"
+        },
+        "alloc_tres_map": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "cpu_time_raw_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "elapsed_raw_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "end": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "type": "string"
+        },
+        "job_id_raw": {
+          "type": "string"
+        },
+        "job_name": {
+          "type": "string"
+        },
+        "max_rss_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "nnodes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "partition": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "qos": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "req_tres": {
+          "type": "string"
+        },
+        "req_tres_map": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "start": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        },
+        "total_cpu_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tres_usage_in_tot": {
+          "type": "string"
+        },
+        "tres_usage_in_tot_map": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "job_id_raw",
+        "job_name",
+        "state",
+        "exit_code",
+        "alloc_tres",
+        "req_tres",
+        "alloc_tres_map",
+        "req_tres_map",
+        "tres_usage_in_tot",
+        "tres_usage_in_tot_map"
+      ],
+      "type": "object"
+    },
+    "AccountingSnapshot": {
+      "description": "Slurm accounting data returned by `stats --accounting`.",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/AccountingRow"
+          },
+          "type": "array"
+        },
+        "source": {
+          "type": "string"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountingSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "available",
+        "source",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "AccountingSummary": {
+      "description": "Grant-report friendly accounting rollup.",
+      "properties": {
+        "allocated_cpu_hours": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "allocated_gpu_hours": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "allocated_memory_byte_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "max_rss_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "memory_basis": {
+          "type": "string"
+        },
+        "total_cpu_hours": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "memory_basis"
+      ],
+      "type": "object"
+    },
+    "AllocationEvidence": {
+      "description": "How far run-wide (allocation-wide) conclusions such as idle GPU time and\nenergy are supported by the recorded telemetry.",
+      "oneOf": [
+        {
+          "const": "complete",
+          "description": "Every expected node was observed for the whole run.",
+          "type": "string"
+        },
+        {
+          "const": "lower_bound",
+          "description": "Every expected node was observed, but some intervals are missing, so\nintegrated totals are lower bounds.",
+          "type": "string"
+        },
+        {
+          "const": "partial_node_scope",
+          "description": "The telemetry never covered the whole allocation, so allocation-wide\ntotals are not supported.",
+          "type": "string"
+        }
+      ]
+    },
+    "CollectorCoverage": {
+      "description": "Evidence completeness for one node-scoped metrics collector.",
+      "properties": {
+        "currently_degraded": {
+          "description": "Whether the most recent coverage ticks are still incomplete. `None` when no\nper-tick coverage events exist (legacy runs); `degraded` keeps meaning\n\"was degraded at some point during the run\".",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "degraded": {
+          "default": false,
+          "type": "boolean"
+        },
+        "degraded_ticks": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expected_nodes": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "observed_nodes": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/CollectorCoverageScope",
+          "default": "unknown"
+        }
+      },
+      "type": "object"
+    },
+    "CollectorCoverageScope": {
+      "description": "Node scope covered by one job-local metrics collector.",
+      "enum": [
+        "allocation",
+        "batch_node",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "CollectorCoverageSummary": {
+      "description": "Lightweight collector coverage row exposed by status and analysis reports.",
+      "properties": {
+        "collector": {
+          "type": "string"
+        },
+        "coverage": {
+          "$ref": "#/$defs/CollectorCoverage"
+        }
+      },
+      "required": [
+        "collector",
+        "coverage"
+      ],
+      "type": "object"
+    },
+    "CpuNodeSample": {
+      "description": "One node's latest sampled CPU utilization row.",
+      "properties": {
+        "core_count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cpu_util_pct": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "loadavg_1m": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "node": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "CpuSummary": {
+      "description": "Cross-node rollup of the latest CPU utilization sample.",
+      "properties": {
+        "max_util_pct": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mean_util_pct": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "node_count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_core_count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "node_count"
+      ],
+      "type": "object"
+    },
+    "FirstFailure": {
+      "description": "Best-effort first service failure observed by the runtime supervisor.",
+      "properties": {
+        "at_unix": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "node": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rank": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "exit_code"
+      ],
+      "type": "object"
+    },
+    "GpuDeviceSample": {
+      "description": "One sampled GPU device record.",
+      "properties": {
+        "collector": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "device_kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "local_rank": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "memory_total_mib": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "memory_used_mib": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mig_ci_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mig_gi_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mig_profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_uuid": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "power_draw_w": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "power_limit_w": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rank": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "temperature_c": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "utilization_gpu": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "utilization_memory": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uuid": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vendor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "GpuProcessSample": {
+      "description": "One sampled GPU process record.",
+      "properties": {
+        "collector": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gpu_uuid": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "local_rank": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pid": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "process_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rank": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "used_memory_mib": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "HostFacts": {
+      "description": "Always-on redaction-safe hardware and runtime facts written to `<job>/host.json`.",
+      "properties": {
+        "arch": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "captured_at_unix": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "gpus": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/HostGpuFact"
+          },
+          "type": "array"
+        },
+        "kernel": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node_count": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "nodelist": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "primary_node": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runtime_backend": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runtime_version": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schema_version": {
+          "default": 1,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "slurm_version": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "HostGpuFact": {
+      "description": "Allowlisted hardware/driver summary for one GPU recorded in `host.json`.",
+      "properties": {
+        "driver_version": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "memory_total_mib": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mig_mode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mig_profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vendor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "PhaseConservationSummary": {
+      "description": "Conservation check proving that disjoint `\"main\"`-track phases +\n`(unattributed)` + withheld sub-interval energy + explicit partial-coverage\nresidual sum to whole-run totals within documented rounding tolerance.",
+      "properties": {
+        "conserved_within_tolerance": {
+          "type": "boolean"
+        },
+        "declared_idle_gpu_seconds_total": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_energy_wh_total": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "idle_gpu_residual_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "idle_gpu_seconds_total": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "main_track_duration_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "main_track_gpu_energy_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "main_track_idle_gpu_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "partial_coverage_residual_gpu_energy_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unattributed_duration_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "unattributed_gpu_energy_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unattributed_idle_gpu_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "undeclared_idle_gpu_seconds_total": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "wall_seconds_total": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "withheld_sub_interval_gpu_energy_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "main_track_duration_seconds",
+        "unattributed_duration_seconds",
+        "conserved_within_tolerance"
+      ],
+      "type": "object"
+    },
+    "PhaseIdleResource": {
+      "description": "Resource whose idle state is expected during a declared phase.",
+      "oneOf": [
+        {
+          "const": "gpu",
+          "description": "GPU compute is expected to be idle during this phase (still measured as `declared_idle`).",
+          "type": "string"
+        },
+        {
+          "const": "cpu",
+          "description": "Host CPU compute is expected to be idle during this phase.",
+          "type": "string"
+        }
+      ]
+    },
+    "PhaseSourceKind": {
+      "description": "Source of phase boundaries in [`PhaseTelemetryReport`].",
+      "oneOf": [
+        {
+          "const": "canonical_builtin",
+          "description": "Built-in canonical lifecycle partition (`queue`, `boot_to_ready`, `active_run`, `teardown`, `unobserved_tail`).",
+          "type": "string"
+        },
+        {
+          "const": "declared",
+          "description": "User-declared semantic phases from `slurm.phases` (and `events.jsonl` `phase.*` events).",
+          "type": "string"
+        }
+      ]
+    },
+    "PhaseTelemetryRow": {
+      "description": "Per-phase boundary-clipped telemetry rollup row.",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "boundary_energy_uncertainty_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "boundary_uncertainty_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "coverage_ratio": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "cpu_util_pct": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtilizationSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "declared_idle_gpu_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "degraded_coverage": {
+          "type": "boolean"
+        },
+        "duration_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "end_unix": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expect_idle": {
+          "items": {
+            "$ref": "#/$defs/PhaseIdleResource"
+          },
+          "type": "array"
+        },
+        "expect_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expected_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "gpu_energy_joules": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_energy_wh": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_power_mean_w": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_util_pct": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtilizationSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "idle_gpu_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "iteration_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "min_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "not_before_unix": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "observed_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "overrun": {
+          "type": "boolean"
+        },
+        "peak_gpu_memory_mib": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "start_unix": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sub_interval": {
+          "type": "boolean"
+        },
+        "too_short": {
+          "type": "boolean"
+        },
+        "track": {
+          "type": "string"
+        },
+        "uncovered_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "undeclared_idle_gpu_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unobserved": {
+          "type": "boolean"
+        },
+        "warn_after_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "track",
+        "kind",
+        "iteration_count",
+        "active",
+        "overrun",
+        "too_short",
+        "duration_seconds",
+        "observed_seconds",
+        "uncovered_seconds",
+        "degraded_coverage",
+        "unobserved",
+        "sub_interval"
+      ],
+      "type": "object"
+    },
+    "RunTelemetrySummary": {
+      "description": "Deterministic run-level telemetry and phase-timing rollup.",
+      "properties": {
+        "allocation_evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AllocationEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How far allocation-wide totals (idle GPU time, energy) are supported by\nthe recorded coverage; absent when no per-tick coverage events exist."
+        },
+        "attempt_scope": {
+          "description": "Human-readable attempt disclosure (`\"attempt k of n only\"`) when metrics\ncover only the latest requeue attempt.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "coverage_ratio": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "cpu_util_pct": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtilizationSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gpu_energy_basis": {
+          "description": "Methodology and device/interval basis for `gpu_energy_joules` / `gpu_energy_wh`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gpu_energy_joules": {
+          "description": "Time-integrated physical-GPU energy across covered sampling intervals (joules).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_energy_wh": {
+          "description": "Time-integrated physical-GPU energy across covered sampling intervals (watt-hours).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_power_mean_w": {
+          "description": "Time-weighted mean per-device physical GPU power draw across covered intervals (watts).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_power_paired_wall_seconds": {
+          "description": "Wall-clock seconds covered by the paired power intervals integrated for\n`gpu_energy_joules` and `gpu_power_mean_w` (union across active devices).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_util_pct": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtilizationSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "idle_gpu_basis": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "idle_gpu_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "idle_gpu_threshold_pct": {
+          "format": "double",
+          "type": "number"
+        },
+        "observed_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "parsed_jsonl_lines": {
+          "default": 0,
+          "description": "Total valid JSONL rows parsed across `gpu.jsonl`, `cpu.jsonl`, and `coverage.jsonl`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "peak_fleet_gpu_memory_mib": {
+          "description": "Peak summed GPU memory across all active devices in a single sampling tick (MiB).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "peak_gpu_memory_mib": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "queue_wait_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "skipped_jsonl_lines": {
+          "default": 0,
+          "description": "Total malformed non-empty JSONL lines skipped instead of silently ignored.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "summarized_attempt": {
+          "description": "1-based attempt ordinal summarized when a job was requeued (`total_attempts > 1`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "time_to_ready_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "total_attempts": {
+          "description": "Total number of observed attempts when a job was requeued (`> 1`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "uncovered_seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "unobserved_tail_seconds": {
+          "description": "Post-sampler teardown interval (seconds) between the last observed telemetry\nsample and final job completion (`collect_artifacts` / `stage_out_paths`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "wall_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "observed_seconds",
+        "uncovered_seconds",
+        "idle_gpu_threshold_pct"
+      ],
+      "type": "object"
+    },
+    "StepStats": {
+      "description": "One Slurm step metrics row as presented by `hpc-compose stats`.",
+      "properties": {
+        "alloc_tres": {
+          "type": "string"
+        },
+        "alloc_tres_map": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "ave_cpu": {
+          "type": "string"
+        },
+        "ave_rss": {
+          "type": "string"
+        },
+        "gpu_count": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gpu_mem": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gpu_util": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_rss": {
+          "type": "string"
+        },
+        "ntasks": {
+          "type": "string"
+        },
+        "step_id": {
+          "type": "string"
+        },
+        "tres_usage_in_ave": {
+          "type": "string"
+        },
+        "usage_tres_in_ave_map": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "step_id",
+        "ntasks",
+        "ave_cpu",
+        "ave_rss",
+        "max_rss",
+        "alloc_tres",
+        "tres_usage_in_ave",
+        "alloc_tres_map",
+        "usage_tres_in_ave_map"
+      ],
+      "type": "object"
+    },
+    "UtilizationSummary": {
+      "description": "Time-weighted utilization percentiles across observed intervals.",
+      "properties": {
+        "max": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mean": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "min": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "p95": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "sample_count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sample_count"
+      ],
+      "type": "object"
+    },
+    "WatchdogAction": {
+      "description": "Advisory idle-resource watchdog action.",
+      "oneOf": [
+        {
+          "const": "warn",
+          "description": "Surface an advisory in status/watch/stats output.",
+          "type": "string"
+        },
+        {
+          "const": "cancel",
+          "description": "Reserved for a future runtime-enforced self-cancel policy.",
+          "type": "string"
+        }
+      ]
+    },
+    "WatchdogClassification": {
+      "description": "Resource state inferred from sustained sampler history.",
+      "enum": [
+        "active",
+        "idle",
+        "resident_idle",
+        "wrapper_stuck",
+        "io_wait_like",
+        "insufficient_window",
+        "no_samples",
+        "missing_compute_signal"
+      ],
+      "type": "string"
+    },
+    "WatchdogObservation": {
+      "description": "One watchdog observation over a sustained history window.",
+      "properties": {
+        "classification": {
+          "$ref": "#/$defs/WatchdogClassification"
+        },
+        "max_compute_pct": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mean_compute_pct": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "memory_resident_pct": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "memory_signal": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "observed_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "resource": {
+          "$ref": "#/$defs/WatchdogResource"
+        },
+        "sample_count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/WatchdogStatus"
+        },
+        "window_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "resource",
+        "status",
+        "classification",
+        "window_seconds",
+        "observed_seconds",
+        "sample_count",
+        "message"
+      ],
+      "type": "object"
+    },
+    "WatchdogResource": {
+      "description": "Resource classified by the idle-resource watchdog.",
+      "enum": [
+        "gpu",
+        "cpu"
+      ],
+      "type": "string"
+    },
+    "WatchdogSnapshot": {
+      "description": "Advisory watchdog snapshot included in status/stats outputs.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/WatchdogAction"
+        },
+        "confidence_notes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "grace_period_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "message": {
+          "type": "string"
+        },
+        "observations": {
+          "items": {
+            "$ref": "#/$defs/WatchdogObservation"
+          },
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/WatchdogStatus"
+        },
+        "telemetry_coverage": {
+          "items": {
+            "$ref": "#/$defs/CollectorCoverageSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "enabled",
+        "action",
+        "status",
+        "message",
+        "grace_period_seconds",
+        "observations"
+      ],
+      "type": "object"
+    },
+    "WatchdogStatus": {
+      "description": "Status of the advisory idle-resource watchdog.",
+      "enum": [
+        "ok",
+        "warning",
+        "pending",
+        "unavailable"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/stats-jsonl.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Closed internally tagged record emitted by `hpc-compose stats --format jsonl`.",
+  "oneOf": [
+    {
+      "description": "Run-level summary record emitted first in every `stats --format jsonl` stream.",
+      "properties": {
+        "accounting": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountingSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "first_failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FirstFailure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "is_resume": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "metrics_dir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "record_type": {
+          "const": "summary",
+          "type": "string"
+        },
+        "resume_dir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scheduler_source": {
+          "type": "string"
+        },
+        "scheduler_state": {
+          "type": "string"
+        },
+        "schema_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stats_source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "record_type",
+        "schema_version",
+        "job_id",
+        "scheduler_state",
+        "scheduler_source",
+        "stats_source",
+        "available"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Slurm accounting availability and rollup summary (`stats --accounting`).",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "record_type": {
+          "const": "accounting_summary",
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountingSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "record_type",
+        "job_id",
+        "available",
+        "source"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "One parsed `sacct` accounting row.",
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "record_type": {
+          "const": "accounting_row",
+          "type": "string"
+        },
+        "row": {
+          "$ref": "#/$defs/AccountingRow"
+        }
+      },
+      "required": [
+        "record_type",
+        "job_id",
+        "row"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Captured compute-host hardware and software facts.",
+      "properties": {
+        "host_facts": {
+          "$ref": "#/$defs/HostFacts"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "record_type": {
+          "const": "host_facts",
+          "type": "string"
+        }
+      },
+      "required": [
+        "record_type",
+        "job_id",
+        "host_facts"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Integrated run-level telemetry rollup (`stats --summary`).",
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "record_type": {
+          "const": "telemetry_summary",
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/RunTelemetrySummary"
+        }
+      },
+      "required": [
+        "record_type",
+        "job_id",
+        "summary"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "One phase-attributed telemetry row (`stats --by-phase`).",
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/$defs/PhaseTelemetryRow"
+        },
+        "record_type": {
+          "const": "phase",
+          "type": "string"
+        }
+      },
+      "required": [
+        "record_type",
+        "job_id",
+        "phase"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Energy and walltime conservation summary across phases.",
+      "properties": {
+        "conservation": {
+          "$ref": "#/$defs/PhaseConservationSummary"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "record_type": {
+          "const": "phase_conservation",
+          "type": "string"
+        },
+        "sampler_interval_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/PhaseSourceKind"
+        }
+      },
+      "required": [
+        "record_type",
+        "job_id",
+        "source",
+        "sampler_interval_seconds",
+        "conservation"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Advisory diagnostic note attached to the stats snapshot.",
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "record_type": {
+          "const": "note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "record_type",
+        "job_id",
+        "message"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Advisory watchdog status snapshot.",
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "record_type": {
+          "const": "watchdog",
+          "type": "string"
+        },
+        "watchdog": {
+          "$ref": "#/$defs/WatchdogSnapshot"
+        }
+      },
+      "required": [
+        "record_type",
+        "job_id",
+        "watchdog"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "One individual watchdog observation row.",
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "observation": {
+          "$ref": "#/$defs/WatchdogObservation"
+        },
+        "record_type": {
+          "const": "watchdog_observation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "record_type",
+        "job_id",
+        "observation"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Availability and node coverage of one metrics collector.",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "coverage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectorCoverage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "last_sampled_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "record_type": {
+          "const": "collector",
+          "type": "string"
+        }
+      },
+      "required": [
+        "record_type",
+        "job_id",
+        "name",
+        "enabled",
+        "available"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "One latest sampled GPU device row.",
+      "properties": {
+        "device": {
+          "$ref": "#/$defs/GpuDeviceSample"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "record_type": {
+          "const": "gpu_device",
+          "type": "string"
+        },
+        "sampled_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "record_type",
+        "job_id",
+        "sampled_at",
+        "device"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "One latest sampled GPU process row.",
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "process": {
+          "$ref": "#/$defs/GpuProcessSample"
+        },
+        "record_type": {
+          "const": "gpu_process",
+          "type": "string"
+        },
+        "sampled_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "record_type",
+        "job_id",
+        "sampled_at",
+        "process"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "One latest sampled host CPU node row.",
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "node": {
+          "$ref": "#/$defs/CpuNodeSample"
+        },
+        "record_type": {
+          "const": "cpu_node",
+          "type": "string"
+        },
+        "sampled_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "record_type",
+        "job_id",
+        "sampled_at",
+        "node"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Cross-node rollup of the latest host CPU sample.",
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "record_type": {
+          "const": "cpu_summary",
+          "type": "string"
+        },
+        "sampled_at": {
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/CpuSummary"
+        }
+      },
+      "required": [
+        "record_type",
+        "job_id",
+        "sampled_at",
+        "summary"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "One Slurm step statistics row (`sstat` or `sacct`).",
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "record_type": {
+          "const": "step",
+          "type": "string"
+        },
+        "scheduler_source": {
+          "type": "string"
+        },
+        "scheduler_state": {
+          "type": "string"
+        },
+        "stats_source": {
+          "type": "string"
+        },
+        "step": {
+          "$ref": "#/$defs/StepStats"
+        }
+      },
+      "required": [
+        "record_type",
+        "job_id",
+        "scheduler_state",
+        "scheduler_source",
+        "stats_source",
+        "step"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "StatsJsonlRecord"
+}

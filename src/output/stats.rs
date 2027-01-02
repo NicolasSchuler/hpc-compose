@@ -2,10 +2,14 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use hpc_compose::job::{
-    AllocationEvidence, JobState, StatsSnapshot, allocation_totals_evidence,
+    AccountingRow, AccountingSnapshot, AccountingSummary, AllocationEvidence, CollectorCoverage,
+    CpuNodeSample, CpuSummary, FirstFailure, GpuDeviceSample, GpuProcessSample, HostFacts,
+    JobState, PhaseConservationSummary, PhaseSourceKind, PhaseTelemetryRow, RunTelemetrySummary,
+    StatsSnapshot, StepStats, WatchdogObservation, WatchdogSnapshot, allocation_totals_evidence,
     collector_coverage_summaries, scheduler_source_label,
 };
 use hpc_compose::term::StyleContext;
+use serde::Serialize;
 
 use crate::insight::run_telemetry::{
     CpuUtilizationBreakdown, RequestedVsUsedOptions, SamplingAdequacy, derive_requested_vs_used,
@@ -14,7 +18,7 @@ use crate::insight::run_telemetry::{
 use crate::memory::{format_binary_bytes, parse_memory_bytes};
 use crate::time_util::{format_duration_human, format_gpu_time};
 
-use super::common::yes_no;
+use super::common::{OUTPUT_SCHEMA_VERSION, yes_no};
 use super::jobs::{csv_field, format_wh_human, write_report_notes};
 use super::layout::{
     PLACEHOLDER, format_decimal, format_human_timestamp, value_or_placeholder, write_empty_state,
@@ -1533,120 +1537,200 @@ fn write_phase_telemetry_csv(
     Ok(())
 }
 
+/// Closed internally tagged record emitted by `hpc-compose stats --format jsonl`.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+#[serde(tag = "record_type", rename_all = "snake_case")]
+pub(crate) enum StatsJsonlRecord<'a> {
+    /// Run-level summary record emitted first in every `stats --format jsonl` stream.
+    Summary {
+        schema_version: u32,
+        job_id: &'a str,
+        scheduler_state: &'a str,
+        scheduler_source: &'static str,
+        stats_source: &'a str,
+        available: bool,
+        reason: Option<&'a str>,
+        metrics_dir: Option<&'a Path>,
+        attempt: Option<u32>,
+        is_resume: Option<bool>,
+        resume_dir: Option<&'a Path>,
+        first_failure: Option<&'a FirstFailure>,
+        accounting: Option<&'a AccountingSnapshot>,
+    },
+    /// Slurm accounting availability and rollup summary (`stats --accounting`).
+    AccountingSummary {
+        job_id: &'a str,
+        available: bool,
+        reason: Option<&'a str>,
+        source: &'a str,
+        summary: Option<&'a AccountingSummary>,
+    },
+    /// One parsed `sacct` accounting row.
+    AccountingRow {
+        job_id: &'a str,
+        row: &'a AccountingRow,
+    },
+    /// Captured compute-host hardware and software facts.
+    HostFacts {
+        job_id: &'a str,
+        host_facts: &'a HostFacts,
+    },
+    /// Integrated run-level telemetry rollup (`stats --summary`).
+    TelemetrySummary {
+        job_id: &'a str,
+        summary: &'a RunTelemetrySummary,
+    },
+    /// One phase-attributed telemetry row (`stats --by-phase`).
+    Phase {
+        job_id: &'a str,
+        phase: &'a PhaseTelemetryRow,
+    },
+    /// Energy and walltime conservation summary across phases.
+    PhaseConservation {
+        job_id: &'a str,
+        source: PhaseSourceKind,
+        sampler_interval_seconds: u64,
+        conservation: &'a PhaseConservationSummary,
+    },
+    /// Advisory diagnostic note attached to the stats snapshot.
+    Note { job_id: &'a str, message: &'a str },
+    /// Advisory watchdog status snapshot.
+    Watchdog {
+        job_id: &'a str,
+        watchdog: &'a WatchdogSnapshot,
+    },
+    /// One individual watchdog observation row.
+    WatchdogObservation {
+        job_id: &'a str,
+        observation: &'a WatchdogObservation,
+    },
+    /// Availability and node coverage of one metrics collector.
+    Collector {
+        job_id: &'a str,
+        name: &'a str,
+        enabled: bool,
+        available: bool,
+        note: Option<&'a str>,
+        last_sampled_at: Option<&'a str>,
+        coverage: Option<&'a CollectorCoverage>,
+    },
+    /// One latest sampled GPU device row.
+    GpuDevice {
+        job_id: &'a str,
+        sampled_at: &'a str,
+        device: &'a GpuDeviceSample,
+    },
+    /// One latest sampled GPU process row.
+    GpuProcess {
+        job_id: &'a str,
+        sampled_at: &'a str,
+        process: &'a GpuProcessSample,
+    },
+    /// One latest sampled host CPU node row.
+    CpuNode {
+        job_id: &'a str,
+        sampled_at: &'a str,
+        node: &'a CpuNodeSample,
+    },
+    /// Cross-node rollup of the latest host CPU sample.
+    CpuSummary {
+        job_id: &'a str,
+        sampled_at: &'a str,
+        summary: &'a CpuSummary,
+    },
+    /// One Slurm step statistics row (`sstat` or `sacct`).
+    Step {
+        job_id: &'a str,
+        scheduler_state: &'a str,
+        scheduler_source: &'static str,
+        stats_source: &'a str,
+        step: &'a StepStats,
+    },
+}
+
 pub(crate) fn write_stats_snapshot_jsonl(
     writer: &mut impl Write,
     snapshot: &StatsSnapshot,
 ) -> io::Result<()> {
+    let job_id = snapshot.job_id.as_str();
+    let scheduler_state = snapshot.scheduler.state.as_str();
+    let scheduler_source = scheduler_source_label(snapshot.scheduler.source);
+    let stats_source = snapshot.source.as_str();
+
     write_jsonl_record(
         writer,
-        &serde_json::json!({
-            "record_type": "summary",
-            "job_id": snapshot.job_id,
-            "scheduler_state": snapshot.scheduler.state,
-            "scheduler_source": scheduler_source_label(snapshot.scheduler.source),
-            "stats_source": snapshot.source,
-            "available": snapshot.available,
-            "reason": snapshot.reason,
-            "metrics_dir": snapshot.metrics_dir,
-            "attempt": snapshot.attempt,
-            "is_resume": snapshot.is_resume,
-            "resume_dir": snapshot.resume_dir,
-            "first_failure": snapshot.first_failure,
-            "accounting": snapshot.accounting,
-        }),
+        &StatsJsonlRecord::Summary {
+            schema_version: OUTPUT_SCHEMA_VERSION,
+            job_id,
+            scheduler_state,
+            scheduler_source,
+            stats_source,
+            available: snapshot.available,
+            reason: snapshot.reason.as_deref(),
+            metrics_dir: snapshot.metrics_dir.as_deref(),
+            attempt: snapshot.attempt,
+            is_resume: snapshot.is_resume,
+            resume_dir: snapshot.resume_dir.as_deref(),
+            first_failure: snapshot.first_failure.as_ref(),
+            accounting: snapshot.accounting.as_ref(),
+        },
     )?;
     if let Some(accounting) = &snapshot.accounting {
         write_jsonl_record(
             writer,
-            &serde_json::json!({
-                "record_type": "accounting_summary",
-                "job_id": snapshot.job_id,
-                "available": accounting.available,
-                "reason": accounting.reason,
-                "source": accounting.source,
-                "summary": accounting.summary,
-            }),
+            &StatsJsonlRecord::AccountingSummary {
+                job_id,
+                available: accounting.available,
+                reason: accounting.reason.as_deref(),
+                source: accounting.source.as_str(),
+                summary: accounting.summary.as_ref(),
+            },
         )?;
         for row in &accounting.rows {
-            write_jsonl_record(
-                writer,
-                &serde_json::json!({
-                    "record_type": "accounting_row",
-                    "job_id": snapshot.job_id,
-                    "row": row,
-                }),
-            )?;
+            write_jsonl_record(writer, &StatsJsonlRecord::AccountingRow { job_id, row })?;
         }
     }
     if let Some(host_facts) = &snapshot.host_facts {
-        write_jsonl_record(
-            writer,
-            &serde_json::json!({
-                "record_type": "host_facts",
-                "job_id": snapshot.job_id,
-                "host_facts": host_facts,
-            }),
-        )?;
+        write_jsonl_record(writer, &StatsJsonlRecord::HostFacts { job_id, host_facts })?;
     }
     if let Some(summary) = &snapshot.summary {
         write_jsonl_record(
             writer,
-            &serde_json::json!({
-                "record_type": "telemetry_summary",
-                "job_id": snapshot.job_id,
-                "summary": summary,
-            }),
+            &StatsJsonlRecord::TelemetrySummary { job_id, summary },
         )?;
     }
     if let Some(phases) = &snapshot.phases {
-        for row in &phases.phases {
-            write_jsonl_record(
-                writer,
-                &serde_json::json!({
-                    "record_type": "phase",
-                    "job_id": snapshot.job_id,
-                    "phase": row,
-                }),
-            )?;
+        for phase in &phases.phases {
+            write_jsonl_record(writer, &StatsJsonlRecord::Phase { job_id, phase })?;
         }
         write_jsonl_record(
             writer,
-            &serde_json::json!({
-                "record_type": "phase_conservation",
-                "job_id": snapshot.job_id,
-                "source": phases.source,
-                "sampler_interval_seconds": phases.sampler_interval_seconds,
-                "conservation": phases.conservation,
-            }),
+            &StatsJsonlRecord::PhaseConservation {
+                job_id,
+                source: phases.source,
+                sampler_interval_seconds: phases.sampler_interval_seconds,
+                conservation: &phases.conservation,
+            },
         )?;
     }
     for note in &snapshot.notes {
         write_jsonl_record(
             writer,
-            &serde_json::json!({
-                "record_type": "note",
-                "job_id": snapshot.job_id,
-                "message": note,
-            }),
+            &StatsJsonlRecord::Note {
+                job_id,
+                message: note.as_str(),
+            },
         )?;
     }
     if let Some(watchdog) = &snapshot.watchdog {
-        write_jsonl_record(
-            writer,
-            &serde_json::json!({
-                "record_type": "watchdog",
-                "job_id": snapshot.job_id,
-                "watchdog": watchdog,
-            }),
-        )?;
+        write_jsonl_record(writer, &StatsJsonlRecord::Watchdog { job_id, watchdog })?;
         for observation in &watchdog.observations {
             write_jsonl_record(
                 writer,
-                &serde_json::json!({
-                    "record_type": "watchdog_observation",
-                    "job_id": snapshot.job_id,
-                    "observation": observation,
-                }),
+                &StatsJsonlRecord::WatchdogObservation {
+                    job_id,
+                    observation,
+                },
             )?;
         }
     }
@@ -1654,76 +1738,72 @@ pub(crate) fn write_stats_snapshot_jsonl(
         for collector in &sampler.collectors {
             write_jsonl_record(
                 writer,
-                &serde_json::json!({
-                    "record_type": "collector",
-                    "job_id": snapshot.job_id,
-                    "name": collector.name,
-                    "enabled": collector.enabled,
-                    "available": collector.available,
-                    "note": collector.note,
-                    "last_sampled_at": collector.last_sampled_at,
-                    "coverage": collector.coverage,
-                }),
+                &StatsJsonlRecord::Collector {
+                    job_id,
+                    name: collector.name.as_str(),
+                    enabled: collector.enabled,
+                    available: collector.available,
+                    note: collector.note.as_deref(),
+                    last_sampled_at: collector.last_sampled_at.as_deref(),
+                    coverage: collector.coverage.as_ref(),
+                },
             )?;
         }
         if let Some(gpu) = &sampler.gpu {
+            let sampled_at = gpu.sampled_at.as_str();
             for device in &gpu.gpus {
                 write_jsonl_record(
                     writer,
-                    &serde_json::json!({
-                        "record_type": "gpu_device",
-                        "job_id": snapshot.job_id,
-                        "sampled_at": gpu.sampled_at,
-                        "device": device,
-                    }),
+                    &StatsJsonlRecord::GpuDevice {
+                        job_id,
+                        sampled_at,
+                        device,
+                    },
                 )?;
             }
             for process in &gpu.processes {
                 write_jsonl_record(
                     writer,
-                    &serde_json::json!({
-                        "record_type": "gpu_process",
-                        "job_id": snapshot.job_id,
-                        "sampled_at": gpu.sampled_at,
-                        "process": process,
-                    }),
+                    &StatsJsonlRecord::GpuProcess {
+                        job_id,
+                        sampled_at,
+                        process,
+                    },
                 )?;
             }
         }
         if let Some(cpu) = &sampler.cpu {
+            let sampled_at = cpu.sampled_at.as_str();
             for node in &cpu.nodes {
                 write_jsonl_record(
                     writer,
-                    &serde_json::json!({
-                        "record_type": "cpu_node",
-                        "job_id": snapshot.job_id,
-                        "sampled_at": cpu.sampled_at,
-                        "node": node,
-                    }),
+                    &StatsJsonlRecord::CpuNode {
+                        job_id,
+                        sampled_at,
+                        node,
+                    },
                 )?;
             }
             write_jsonl_record(
                 writer,
-                &serde_json::json!({
-                    "record_type": "cpu_summary",
-                    "job_id": snapshot.job_id,
-                    "sampled_at": cpu.sampled_at,
-                    "summary": cpu.summary,
-                }),
+                &StatsJsonlRecord::CpuSummary {
+                    job_id,
+                    sampled_at,
+                    summary: &cpu.summary,
+                },
             )?;
         }
     }
     for step in &snapshot.steps {
         write_jsonl_record(
             writer,
-            &serde_json::json!({
-                "record_type": "step",
-                "job_id": snapshot.job_id,
-                "scheduler_state": snapshot.scheduler.state,
-                "scheduler_source": scheduler_source_label(snapshot.scheduler.source),
-                "stats_source": snapshot.source,
-                "step": step,
-            }),
+            &StatsJsonlRecord::Step {
+                job_id,
+                scheduler_state,
+                scheduler_source,
+                stats_source,
+                step,
+            },
         )?;
     }
     Ok(())
@@ -1785,8 +1865,8 @@ fn write_accounting_snapshot_csv(
     )
 }
 
-fn write_jsonl_record(writer: &mut impl Write, value: &serde_json::Value) -> io::Result<()> {
-    serde_json::to_writer(&mut *writer, value).map_err(io::Error::other)?;
+fn write_jsonl_record(writer: &mut impl Write, record: &StatsJsonlRecord<'_>) -> io::Result<()> {
+    serde_json::to_writer(&mut *writer, record).map_err(io::Error::other)?;
     writeln!(writer)
 }
 
@@ -2696,10 +2776,26 @@ mod tests {
             usage_tres_in_ave_map: BTreeMap::new(),
         }];
 
-        // Populated JSONL emits every record_type
+        // Populated JSONL emits every record_type, stamps schema_version on summary,
+        // and preserves existing summary fields such as `accounting`.
         let mut jsonl_out = Vec::new();
         write_stats_snapshot_jsonl(&mut jsonl_out, &snap).expect("jsonl");
         let jsonl = String::from_utf8(jsonl_out).expect("utf8");
+        let parsed_lines: Vec<serde_json::Value> = jsonl
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("valid jsonl object"))
+            .collect();
+        let summary_line = parsed_lines
+            .first()
+            .expect("summary record must be emitted first");
+        assert_eq!(summary_line["record_type"], "summary");
+        assert_eq!(summary_line["schema_version"], OUTPUT_SCHEMA_VERSION);
+        assert!(
+            summary_line
+                .get("accounting")
+                .is_some_and(|v| v.is_object()),
+            "summary record must preserve existing accounting field: {summary_line}"
+        );
         for rtype in [
             "\"record_type\":\"summary\"",
             "\"record_type\":\"accounting_summary\"",
