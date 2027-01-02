@@ -18,11 +18,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::findings::{RULE_HPC006, RULE_HPC020};
 use crate::lint::{LintFinding, SuggestedFix};
-use crate::planner::Plan;
-use crate::runtime_plan::RuntimePlan;
+use crate::planner::{Plan, PlanOptions, build_plan_with_options};
+use crate::render::{RenderOptions, render_script_with_options};
+use crate::runtime_plan::{RuntimePlan, build_runtime_plan};
 use crate::spec::{
-    ComposeSpec, DependsOnSpec, DurationPathSegment, DurationSiblingGuard, V1_DURATION_RENAMES,
-    contains_interpolation_reference, upgrade_v1_authoring_yaml_value, visit_duration_mappings_mut,
+    ComposeSpec, DependsOnSpec, DurationPathSegment, DurationSiblingGuard, ResourceProfile,
+    V1_DURATION_RENAMES, contains_interpolation_reference, upgrade_v1_authoring_yaml_value,
+    visit_duration_mappings_mut,
 };
 
 enum SourceFixability {
@@ -1354,6 +1356,206 @@ pub(crate) struct MigrationOutcome {
     pub(crate) notes: Vec<String>,
     /// `true` when the AST fallback dropped non-header comments or YAML anchors.
     pub(crate) lost_comments_or_anchors: bool,
+}
+
+/// One planned v1 -> v2 file migration ready to be written atomically.
+#[derive(Debug, Clone)]
+pub(crate) struct PlannedMigrationWrite {
+    /// Destination compose YAML path.
+    pub(crate) path: PathBuf,
+    /// Exact file contents observed when the migration was planned.
+    pub(crate) original: String,
+    /// Computed v1 -> v2 migration result.
+    pub(crate) outcome: MigrationOutcome,
+}
+
+/// Planning context required to verify byte-identical rendered `.sbatch`
+/// scripts across a v1 -> v2 migration.
+pub(crate) struct MigrationEquivalenceContext<'a> {
+    /// Resolved default cache directory for planning.
+    pub(crate) cache_dir: &'a Path,
+    /// Active interpolation variables for loading specs.
+    pub(crate) interpolation_vars: &'a BTreeMap<String, String>,
+    /// Active resource profiles from settings.
+    pub(crate) resource_profiles: &'a BTreeMap<String, ResourceProfile>,
+}
+
+/// Returns the sibling `.v1.bak` backup path used before a lossy v1 -> v2 write.
+#[must_use]
+pub(crate) fn backup_path_for_v1_migration(path: &Path) -> PathBuf {
+    let mut bak_os = path.as_os_str().to_os_string();
+    bak_os.push(".v1.bak");
+    PathBuf::from(bak_os)
+}
+
+fn rollback_migration_writes(written_files: &[(&Path, &str)], created_backups: &[PathBuf]) {
+    for &(path, original) in written_files.iter().rev() {
+        let _ = crate::secure_io::write_atomic_preserving_mode(path, original.as_bytes(), false);
+    }
+    for backup in created_backups.iter().rev() {
+        let _ = fs::remove_file(backup);
+    }
+}
+
+/// Applies planned v1 -> v2 migration writes atomically across all changed
+/// files, re-verifying original bytes before writing, creating `.v1.bak`
+/// backups exclusively matching the source file's mode, and rolling back all
+/// prior writes if any file fails.
+///
+/// # Errors
+///
+/// Returns an error if any changed file was modified on disk since planning, if
+/// a `.v1.bak` backup already exists for a lossy migration, or if writing fails.
+pub(crate) fn apply_migration_writes(
+    planned_writes: &[PlannedMigrationWrite],
+) -> Result<Vec<Option<PathBuf>>> {
+    // Re-verify every changed file on disk matches the bytes we planned from.
+    for entry in planned_writes {
+        if !entry.outcome.changed {
+            continue;
+        }
+        let current = fs::read(&entry.path).with_context(|| {
+            format!(
+                "failed to re-read {} before applying lint --migrate",
+                entry.path.display()
+            )
+        })?;
+        if current != entry.original.as_bytes() {
+            bail!(
+                "{} changed on disk while planning lint --migrate; aborting without modifying files",
+                entry.path.display()
+            );
+        }
+    }
+
+    let mut written_files: Vec<(&Path, &str)> = Vec::new();
+    let mut created_backups: Vec<PathBuf> = Vec::new();
+    let mut backups_by_file: Vec<Option<PathBuf>> = Vec::with_capacity(planned_writes.len());
+
+    for entry in planned_writes {
+        if !entry.outcome.changed {
+            backups_by_file.push(None);
+            continue;
+        }
+        let backup_path = if entry.outcome.lost_comments_or_anchors {
+            let backup_path = backup_path_for_v1_migration(&entry.path);
+            if let Err(err) = crate::secure_io::write_new_file_matching_source_mode(
+                entry.path.as_path(),
+                backup_path.as_path(),
+                entry.original.as_bytes(),
+            ) {
+                rollback_migration_writes(&written_files, &created_backups);
+                if err.kind() == std::io::ErrorKind::AlreadyExists {
+                    bail!(
+                        "refusing to overwrite existing v1 backup {} before lossy migration; move or remove it and retry",
+                        backup_path.display()
+                    );
+                }
+                return Err(err).with_context(|| {
+                    format!(
+                        "failed to write v1 backup before lossy migration to {}",
+                        backup_path.display()
+                    )
+                });
+            }
+            created_backups.push(backup_path.clone());
+            Some(backup_path)
+        } else {
+            None
+        };
+
+        if let Err(err) = crate::secure_io::write_atomic_preserving_mode(
+            &entry.path,
+            entry.outcome.text.as_bytes(),
+            false,
+        ) {
+            rollback_migration_writes(&written_files, &created_backups);
+            return Err(err).with_context(|| {
+                format!("failed to write migrated spec to {}", entry.path.display())
+            });
+        }
+        written_files.push((entry.path.as_path(), entry.original.as_str()));
+        backups_by_file.push(backup_path);
+    }
+
+    Ok(backups_by_file)
+}
+
+/// Mandatory byte-equality safety gate for `lint --migrate`: for any
+/// standalone complete spec (not an overlay fragment or unresolved `extends`
+/// file), renders the `.sbatch` script from both the pre-migration v1 AST and
+/// the migrated v2 YAML text and refuses to proceed if a single byte differs.
+///
+/// # Errors
+///
+/// Returns an error if the pre-migration YAML fails to parse, if the migrated
+/// v2 YAML fails validation/rendering, or if the rendered `.sbatch` scripts differ.
+pub(crate) fn verify_migrated_sbatch_equivalence(
+    path: &Path,
+    original_v1: &str,
+    migrated_v2: &str,
+    ctx: &MigrationEquivalenceContext<'_>,
+) -> Result<()> {
+    let mut pre_value: serde_norway::Value =
+        serde_norway::from_str(original_v1).context("parse pre-migration YAML")?;
+    let Some(root) = pre_value.as_mapping() else {
+        return Ok(());
+    };
+    // Skip partial overlay fragments (no services/steps) or files referencing
+    // external `extends:` that may still be v1 on disk before the full stack
+    // is written.
+    let has_services = root.contains_key("services") || root.contains_key("steps");
+    let has_extends = root.contains_key("extends")
+        || root
+            .get("services")
+            .or_else(|| root.get("steps"))
+            .and_then(serde_norway::Value::as_mapping)
+            .is_some_and(|svcs| {
+                svcs.values()
+                    .any(|s| s.as_mapping().is_some_and(|m| m.contains_key("extends")))
+            });
+    if !has_services || has_extends {
+        return Ok(());
+    }
+
+    let _ = upgrade_v1_authoring_yaml_value(&mut pre_value)?;
+    let pre_yaml = serde_norway::to_string(&pre_value)?;
+
+    let render_from_str = |yaml: &str| -> Result<String> {
+        let spec =
+            ComposeSpec::load_with_interpolation_vars_from_str(path, yaml, ctx.interpolation_vars)?;
+        let plan = build_plan_with_options(
+            path,
+            spec,
+            PlanOptions {
+                cache_dir_default: Some(ctx.cache_dir.to_path_buf()),
+                resource_profiles: ctx.resource_profiles.clone(),
+                allow_missing_spec_path: true,
+                ..PlanOptions::default()
+            },
+        )?;
+        let runtime_plan = build_runtime_plan(&plan);
+        render_script_with_options(&runtime_plan, &RenderOptions::default())
+    };
+
+    // Only enforce byte equality when the pre-migration spec itself is complete
+    // enough to plan & render (e.g., no unset required `${VAR}` in this shell).
+    let Ok(pre_sbatch) = render_from_str(&pre_yaml) else {
+        return Ok(());
+    };
+    let post_sbatch = render_from_str(migrated_v2).with_context(|| {
+        format!(
+            "lint --migrate safety gate: migrated v2 YAML for {} failed validation/rendering",
+            path.display()
+        )
+    })?;
+    if pre_sbatch != post_sbatch {
+        bail!(
+            "lint --migrate safety gate refused to overwrite {}: rendered .sbatch script changed after v1 -> v2 migration",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 /// Migrates a v1 (`v0.4.x`) compose YAML document string to v2 (`v0.5.0+`),
@@ -3038,5 +3240,181 @@ services:
         assert!(out.contains("      time: 05:00:00\n"), "{out}");
         // EOF without trailing newline still quoted cleanly.
         assert!(out.ends_with("      time: \"12:34\""), "{out}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_migration_writes_checks_unchanged_preserves_mode_and_rolls_back_on_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let first = tmpdir.path().join("first.yaml");
+        let second = tmpdir.path().join("second.yaml");
+        let orig_first = "version: \"1\"\nx-slurm:\n  # comment\n  time: \"00:10:00\"\n";
+        let orig_second = "version: \"1\"\nx-slurm:\n  # comment 2\n  time: \"00:15:00\"\n";
+        fs::write(&first, orig_first).expect("write first");
+        fs::write(&second, orig_second).expect("write second");
+        fs::set_permissions(&first, fs::Permissions::from_mode(0o600)).expect("chmod first");
+
+        // 1. Mid-flight disk change aborts before modifying any file.
+        let planned_stale = vec![PlannedMigrationWrite {
+            path: first.clone(),
+            original: "stale-bytes".to_string(),
+            outcome: MigrationOutcome {
+                text: "version: \"2\"\n".to_string(),
+                changed: true,
+                lost_comments_or_anchors: false,
+                notes: Vec::new(),
+            },
+        }];
+        let err = apply_migration_writes(&planned_stale)
+            .expect_err("changed file on disk must abort migration");
+        assert!(err.to_string().contains("changed on disk"), "{err:#}");
+        assert_eq!(fs::read_to_string(&first).unwrap(), orig_first);
+
+        // 2. Pre-existing `.v1.bak` on second file refuses to clobber and rolls
+        //    back first file + removes first file's newly created `.v1.bak`.
+        let second_bak = backup_path_for_v1_migration(&second);
+        fs::write(&second_bak, "precious-existing-backup").expect("write existing bak");
+        let planned_pair = vec![
+            PlannedMigrationWrite {
+                path: first.clone(),
+                original: orig_first.to_string(),
+                outcome: MigrationOutcome {
+                    text: "version: \"2\"\nslurm:\n  time: \"00:10:00\"\n".to_string(),
+                    changed: true,
+                    lost_comments_or_anchors: true,
+                    notes: Vec::new(),
+                },
+            },
+            PlannedMigrationWrite {
+                path: second.clone(),
+                original: orig_second.to_string(),
+                outcome: MigrationOutcome {
+                    text: "version: \"2\"\nslurm:\n  time: \"00:15:00\"\n".to_string(),
+                    changed: true,
+                    lost_comments_or_anchors: true,
+                    notes: Vec::new(),
+                },
+            },
+        ];
+        let err = apply_migration_writes(&planned_pair)
+            .expect_err("pre-existing .v1.bak must not be overwritten");
+        assert!(
+            err.to_string()
+                .contains("refusing to overwrite existing v1 backup"),
+            "{err:#}"
+        );
+        assert_eq!(
+            fs::read_to_string(&first).unwrap(),
+            orig_first,
+            "first file must be rolled back to original contents"
+        );
+        assert!(
+            !backup_path_for_v1_migration(&first).exists(),
+            "newly created backup for rolled-back first file must be removed"
+        );
+        assert_eq!(
+            fs::read_to_string(&second_bak).unwrap(),
+            "precious-existing-backup",
+            "pre-existing .v1.bak must stay untouched"
+        );
+
+        // 3. Removing conflicting backup lets migration succeed and keeps 0600 on `.v1.bak`.
+        fs::remove_file(&second_bak).expect("remove existing bak");
+        let backups = apply_migration_writes(&planned_pair).expect("migration succeeds");
+        let first_bak = backups[0].as_ref().expect("first backup path");
+        let bak_mode = fs::metadata(first_bak)
+            .expect("bak meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            bak_mode, 0o600,
+            "backup of 0600 compose file must keep 0600 mode"
+        );
+    }
+
+    #[test]
+    fn apply_migration_writes_skips_unchanged_files_and_handles_lossless_writes() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let unchanged = tmpdir.path().join("v2.yaml");
+        let lossless = tmpdir.path().join("v1.yaml");
+        fs::write(&unchanged, "version: \"2\"\n").expect("write v2");
+        fs::write(&lossless, "version: \"1\"\n").expect("write v1");
+
+        let planned = vec![
+            PlannedMigrationWrite {
+                path: unchanged.clone(),
+                original: "version: \"2\"\n".to_string(),
+                outcome: MigrationOutcome {
+                    text: "version: \"2\"\n".to_string(),
+                    changed: false,
+                    lost_comments_or_anchors: false,
+                    notes: Vec::new(),
+                },
+            },
+            PlannedMigrationWrite {
+                path: lossless.clone(),
+                original: "version: \"1\"\n".to_string(),
+                outcome: MigrationOutcome {
+                    text: "version: \"2\"\n".to_string(),
+                    changed: true,
+                    lost_comments_or_anchors: false,
+                    notes: Vec::new(),
+                },
+            },
+        ];
+
+        let backups = apply_migration_writes(&planned).expect("lossless migration");
+        assert_eq!(backups, vec![None, None]);
+        assert!(!backup_path_for_v1_migration(&lossless).exists());
+        assert_eq!(fs::read_to_string(&lossless).unwrap(), "version: \"2\"\n");
+    }
+
+    #[test]
+    fn verify_migrated_sbatch_equivalence_accepts_identical_and_rejects_drift() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let compose = tmpdir.path().join("compose.yaml");
+        let cache = tmpdir.path().join("cache");
+        let vars = BTreeMap::new();
+        let profiles = BTreeMap::new();
+        let ctx = MigrationEquivalenceContext {
+            cache_dir: &cache,
+            interpolation_vars: &vars,
+            resource_profiles: &profiles,
+        };
+
+        let original_v1 = r#"version: "1"
+name: demo
+x-slurm:
+  time: "00:10:00"
+services:
+  app:
+    image: alpine:3.20
+    command: [echo, hello]
+"#;
+        let outcome = migrate_v1_yaml_text_detailed(original_v1).expect("migrate");
+        assert!(outcome.changed);
+        verify_migrated_sbatch_equivalence(&compose, original_v1, &outcome.text, &ctx)
+            .expect("identical rendered sbatch must pass");
+
+        let drifted_v2 = outcome.text.replace("00:10:00", "00:20:00");
+        let err = verify_migrated_sbatch_equivalence(&compose, original_v1, &drifted_v2, &ctx)
+            .expect_err("drifted rendered sbatch must be rejected");
+        assert!(
+            err.to_string().contains("rendered .sbatch script changed"),
+            "{err:#}"
+        );
+
+        // Overlay fragments without services are skipped cleanly.
+        let overlay = "x-slurm:\n  time: \"00:10:00\"\n";
+        verify_migrated_sbatch_equivalence(
+            &compose,
+            overlay,
+            "slurm:\n  time: \"00:20:00\"\n",
+            &ctx,
+        )
+        .expect("partial overlay skips equivalence check");
     }
 }

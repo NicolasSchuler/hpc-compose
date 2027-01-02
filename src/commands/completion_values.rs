@@ -111,12 +111,15 @@ fn service_candidates(context: Option<&ResolvedContext>, files: &[PathBuf]) -> B
     }
     let mut names = BTreeSet::new();
     for path in paths {
-        if let Ok(found) = service_names_from_yaml(&path) {
-            for (name, reset) in found {
-                if reset {
-                    names.remove(&name);
+        if let Ok(found) = hpc_compose::spec::extract_service_names_best_effort(&path) {
+            for entry in found {
+                if !valid_candidate(&entry.name) {
+                    continue;
+                }
+                if entry.reset {
+                    names.remove(&entry.name);
                 } else {
-                    names.insert(name);
+                    names.insert(entry.name);
                 }
             }
         }
@@ -212,33 +215,6 @@ fn compose_path_for_completion(
     }
     let candidate = env::current_dir().ok()?.join("compose.yaml");
     candidate.is_file().then_some(candidate)
-}
-
-fn service_names_from_yaml(path: &Path) -> Result<Vec<(String, bool)>> {
-    let raw = fs::read_to_string(path)
-        .with_context(|| format!("failed to read compose file {}", path.display()))?;
-    let value: serde_norway::Value = serde_norway::from_str(&raw)
-        .with_context(|| format!("failed to parse compose file {}", path.display()))?;
-    let Some(services) = value
-        .get("services")
-        .or_else(|| value.get("steps"))
-        .and_then(serde_norway::Value::as_mapping)
-    else {
-        return Ok(Vec::new());
-    };
-    let mut names = Vec::new();
-    for (key, svc_val) in services {
-        if let Some(name) = key.as_str()
-            && valid_candidate(name)
-        {
-            let is_reset = matches!(
-                svc_val,
-                serde_norway::Value::Tagged(tagged) if tagged.tag == "!reset"
-            );
-            names.push((name.to_string(), is_reset));
-        }
-    }
-    Ok(names)
 }
 
 /// Reads tracked submission records strictly from the selected compose file's

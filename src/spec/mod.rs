@@ -49,6 +49,7 @@ pub use observability::{
     PhaseWatchdogOverride, WatchdogAction, WatchdogConfig, WatchdogResourceConfig,
 };
 pub use parse::OverlayProvenance;
+pub(crate) use parse::extract_service_names_best_effort;
 pub(crate) use raw_options::{raw_options, raw_options_are_opaque};
 pub use service::{
     CommandSpec, DependencyCondition, DependsOnConditionSpec, DependsOnSpec, PrepareSpec,

@@ -1,16 +1,120 @@
-//! Host-platform awareness helpers.
+//! Host-platform and filesystem mount awareness helpers.
 //!
 //! `hpc-compose` supports authoring (`new`/`plan`/`validate`/`render`) on
 //! developer machines including macOS, while real submission requires a Linux
 //! Slurm host. [`is_macos`] lets commands tailor guidance (e.g. explain that
 //! missing Slurm tooling is *expected* on macOS rather than a misconfiguration)
 //! instead of emitting raw "install Slurm" failures on the authoring platform.
+//! [`detect_shared_fs_type`] inspects Linux `/proc/mounts` to recognize shared
+//! cluster filesystems (`nfs`, `lustre`, `gpfs`, `beegfs`, etc.).
+
+use std::path::Path;
+
+/// Known shared cluster filesystem types reported in Linux `/proc/mounts`.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const SHARED_FS_TYPES: &[&str] = &[
+    "nfs",
+    "nfs4",
+    "lustre",
+    "gpfs",
+    "beegfs",
+    "fhgfs",
+    "ceph",
+    "panfs",
+    "wekafs",
+    "glusterfs",
+    "spectrumscale",
+];
 
 /// Returns `true` when the current host is macOS, which `hpc-compose` supports
 /// for authoring only (not for runtime submission).
 #[must_use]
 pub(crate) fn is_macos() -> bool {
     cfg!(target_os = "macos")
+}
+
+/// Detects whether `path` resides on a known cluster shared filesystem using
+/// `/proc/mounts` on Linux.
+#[must_use]
+pub(crate) fn detect_shared_fs_type(path: &Path) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let proc_mounts = std::fs::read_to_string("/proc/mounts").ok()?;
+        detect_shared_fs_from_mounts(path, &proc_mounts).map(str::to_string)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Parses Linux `/proc/mounts` text and returns the canonical shared filesystem
+/// type covering the deepest matching mount point for `path`, if any.
+#[cfg(any(target_os = "linux", test))]
+#[must_use]
+pub(crate) fn detect_shared_fs_from_mounts<'a>(
+    path: &Path,
+    proc_mounts: &'a str,
+) -> Option<&'a str> {
+    let normalized = crate::path_util::normalize_path(path.to_path_buf());
+    let mut best: Option<(usize, &'a str)> = None;
+    for line in proc_mounts.lines() {
+        let mut fields = line.split_whitespace();
+        let _device = fields.next()?;
+        let Some(mount_point_raw) = fields.next() else {
+            continue;
+        };
+        let Some(fs_type) = fields.next() else {
+            continue;
+        };
+        let mount_point = Path::new(mount_point_raw);
+        if normalized.starts_with(mount_point) {
+            let depth = mount_point.as_os_str().len();
+            if best.is_none_or(|(best_depth, _)| depth >= best_depth) {
+                best = Some((depth, fs_type));
+            }
+        }
+    }
+    best.and_then(|(_, fs_type)| {
+        SHARED_FS_TYPES
+            .iter()
+            .copied()
+            .find(|known| known.eq_ignore_ascii_case(fs_type))
+    })
+}
+
+#[cfg(test)]
+mod mount_tests {
+    use super::*;
+
+    #[test]
+    fn detect_shared_fs_from_mounts_picks_deepest_matching_mount() {
+        let mounts = concat!(
+            "tmpfs /tmp tmpfs rw 0 0\n",
+            "10.0.0.1:/export /home nfs4 rw 0 0\n",
+            "badline\n",
+            "onlytwo /fields\n",
+            "10.0.0.2@o2ib:/lustre /home/scratch lustre rw 0 0\n",
+            "/dev/sda1 /local ext4 rw 0 0\n",
+        );
+        assert_eq!(
+            detect_shared_fs_from_mounts(Path::new("/home/alice/cache"), mounts),
+            Some("nfs4")
+        );
+        assert_eq!(
+            detect_shared_fs_from_mounts(Path::new("/home/scratch/alice/cache"), mounts),
+            Some("lustre")
+        );
+        assert_eq!(
+            detect_shared_fs_from_mounts(Path::new("/local/work"), mounts),
+            None
+        );
+        assert_eq!(
+            detect_shared_fs_from_mounts(Path::new("/unmatched/path"), mounts),
+            None
+        );
+    }
 }
 
 #[cfg(test)]

@@ -376,67 +376,10 @@ fn ws_find_on_path() -> bool {
     env::split_paths(&path_var).any(|dir| dir.join("ws_find").is_file())
 }
 
-/// Detects whether `path` resides on a known cluster shared filesystem using
-/// `/proc/mounts` on Linux.
-fn detect_shared_fs_type(path: &Path) -> Option<String> {
-    #[cfg(target_os = "linux")]
-    {
-        let proc_mounts = std::fs::read_to_string("/proc/mounts").ok()?;
-        detect_shared_fs_from_mounts(path, &proc_mounts).map(str::to_string)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = path;
-        None
-    }
-}
-
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn detect_shared_fs_from_mounts<'a>(path: &Path, proc_mounts: &'a str) -> Option<&'a str> {
-    const SHARED_FS_TYPES: &[&str] = &[
-        "nfs",
-        "nfs4",
-        "lustre",
-        "gpfs",
-        "beegfs",
-        "fhgfs",
-        "ceph",
-        "panfs",
-        "wekafs",
-        "glusterfs",
-        "spectrumscale",
-    ];
-    let normalized = crate::path_util::normalize_path(path.to_path_buf());
-    let mut best: Option<(usize, &'a str)> = None;
-    for line in proc_mounts.lines() {
-        let mut fields = line.split_whitespace();
-        let _device = fields.next()?;
-        let Some(mount_point_raw) = fields.next() else {
-            continue;
-        };
-        let Some(fs_type) = fields.next() else {
-            continue;
-        };
-        let mount_point = Path::new(mount_point_raw);
-        if normalized.starts_with(mount_point) {
-            let depth = mount_point.as_os_str().len();
-            if best.is_none_or(|(best_depth, _)| depth >= best_depth) {
-                best = Some((depth, fs_type));
-            }
-        }
-    }
-    best.and_then(|(_, fs_type)| {
-        SHARED_FS_TYPES
-            .iter()
-            .copied()
-            .find(|known| known.eq_ignore_ascii_case(fs_type))
-    })
-}
-
 /// Produces the warning message and remediation text when `slurm.cache_dir`
-/// resolves under `$HOME` (`CLI-14`), naming concrete detected shared storage
-/// paths (`$WORK`, `$SCRATCH`, `ws_find`) and softening wording to quota
-/// advice when Linux confirms `$HOME` is already on a shared cluster FS.
+/// resolves under `$HOME`, naming concrete detected shared storage paths
+/// (`$WORK`, `$SCRATCH`, `ws_find`) and softening wording to quota advice when
+/// Linux confirms `$HOME` is already on a shared cluster FS.
 pub(crate) fn cache_dir_home_advice(
     cache_dir: &Path,
     defaulted: bool,
@@ -447,7 +390,7 @@ pub(crate) fn cache_dir_home_advice(
     } else {
         "resolves under HOME"
     };
-    let shared_fs = detect_shared_fs_type(cache_dir);
+    let shared_fs = crate::platform::detect_shared_fs_type(cache_dir);
     let message = match shared_fs.as_deref() {
         Some(fs_type) => format!(
             "cache directory {verb}: {} (mounted on {fs_type}; shared across nodes, but HOME quotas are often small for container images)",
@@ -1055,34 +998,6 @@ services:
             validate_compose_input_paths(std::slice::from_ref(&empty)).expect_err("empty YAML");
         assert_eq!(crate::exit::exit_code_for(&empty_err), 2);
         assert!(empty_err.to_string().contains("is empty"));
-    }
-
-    #[test]
-    fn detect_shared_fs_from_mounts_picks_deepest_matching_mount() {
-        let mounts = concat!(
-            "tmpfs /tmp tmpfs rw 0 0\n",
-            "10.0.0.1:/export /home nfs4 rw 0 0\n",
-            "badline\n",
-            "onlytwo /fields\n",
-            "10.0.0.2@o2ib:/lustre /home/scratch lustre rw 0 0\n",
-            "/dev/sda1 /local ext4 rw 0 0\n",
-        );
-        assert_eq!(
-            detect_shared_fs_from_mounts(Path::new("/home/alice/cache"), mounts),
-            Some("nfs4")
-        );
-        assert_eq!(
-            detect_shared_fs_from_mounts(Path::new("/home/scratch/alice/cache"), mounts),
-            Some("lustre")
-        );
-        assert_eq!(
-            detect_shared_fs_from_mounts(Path::new("/local/work"), mounts),
-            None
-        );
-        assert_eq!(
-            detect_shared_fs_from_mounts(Path::new("/unmatched/path"), mounts),
-            None
-        );
     }
 
     #[test]

@@ -2406,6 +2406,52 @@ fn string_key(value: &str) -> Value {
     Value::String(value.to_string())
 }
 
+/// One service entry returned by [`extract_service_names_best_effort`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BestEffortServiceEntry {
+    /// Service key declared under `services:` (or legacy `steps:`).
+    pub(crate) name: String,
+    /// `true` when the service carries the `!reset` overlay deletion tag.
+    pub(crate) reset: bool,
+}
+
+/// Extracts top-level service names from a compose YAML file without running
+/// variable interpolation or full schema validation.
+///
+/// Supports both `services:` and legacy `steps:` sections and preserves
+/// `!reset` overlay markers so callers merging `-f` stacks (such as shell
+/// completion) can handle unresolved `${VAR}` references cleanly.
+///
+/// # Errors
+///
+/// Returns an error if `path` cannot be read or is not valid YAML.
+pub(crate) fn extract_service_names_best_effort(
+    path: &Path,
+) -> Result<Vec<BestEffortServiceEntry>> {
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("failed to read compose file {}", path.display()))?;
+    let value: Value = serde_norway::from_str(&raw)
+        .with_context(|| format!("failed to parse compose file {}", path.display()))?;
+    let Some(services) = value
+        .get("services")
+        .or_else(|| value.get("steps"))
+        .and_then(Value::as_mapping)
+    else {
+        return Ok(Vec::new());
+    };
+    let mut entries = Vec::with_capacity(services.len());
+    for (key, svc_val) in services {
+        if let Some(name) = key.as_str() {
+            let reset = matches!(svc_val, Value::Tagged(tagged) if tagged.tag == "!reset");
+            entries.push(BestEffortServiceEntry {
+                name: name.to_string(),
+                reset,
+            });
+        }
+    }
+    Ok(entries)
+}
+
 #[cfg(test)]
 mod extends_tests {
     use super::*;
@@ -2720,6 +2766,48 @@ services:
         assert!(
             format!("{err:#}").contains(&dot_path.display().to_string()),
             "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn extract_service_names_best_effort_handles_services_steps_reset_and_unresolved_vars() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let compose = dir.path().join("compose.yaml");
+        fs::write(
+            &compose,
+            "services:\n  db: !reset\n  trainer:\n    image: ${UNSET_IMAGE}\n",
+        )
+        .expect("write compose");
+        assert_eq!(
+            extract_service_names_best_effort(&compose).expect("extract services"),
+            vec![
+                BestEffortServiceEntry {
+                    name: "db".into(),
+                    reset: true,
+                },
+                BestEffortServiceEntry {
+                    name: "trainer".into(),
+                    reset: false,
+                },
+            ]
+        );
+
+        let steps = dir.path().join("steps.yaml");
+        fs::write(&steps, "steps:\n  prep:\n    image: alpine\n").expect("write steps");
+        assert_eq!(
+            extract_service_names_best_effort(&steps).expect("extract steps"),
+            vec![BestEffortServiceEntry {
+                name: "prep".into(),
+                reset: false,
+            }]
+        );
+
+        let empty = dir.path().join("empty.yaml");
+        fs::write(&empty, "name: only-name\n").expect("write empty");
+        assert!(
+            extract_service_names_best_effort(&empty)
+                .expect("extract empty")
+                .is_empty()
         );
     }
 }
