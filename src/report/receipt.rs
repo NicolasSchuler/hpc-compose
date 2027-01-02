@@ -25,7 +25,7 @@ use crate::insight::run_telemetry::{RunHealthTone, SamplingAdequacyTier, format_
 use crate::job::{AllocationEvidence, JobState, PhaseSourceKind, format_uptime_pct_floor};
 
 use super::series::{
-    ARCHIVE_ROOT_PLACEHOLDER, LANE_NOT_STARTED, ReportServiceLane, SingleRunReportModel,
+    ARCHIVE_ROOT_PLACEHOLDER, ReportServiceLane, ServiceLaneStatus, SingleRunReportModel,
     WINDOW_LABEL_SEPARATOR, format_duration_short, format_energy_wh, run_health_for_model,
     sampling_adequacy_for_model,
 };
@@ -105,9 +105,71 @@ enum ReceiptVerdict {
     Partial,
 }
 
+/// Closed set of metric row labels printed on terminal, SVG, and Markdown receipts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReceiptMetricLabel {
+    WallTime,
+    GpuTime,
+    CpuTime,
+    GpuEnergy,
+    GpuIdle,
+    EstCo2GpuOnly,
+    TelemetryUptime,
+    Time,
+    Memory,
+    GpuMemory,
+    Sampling,
+    GpuUtil,
+    CpuUtil,
+    PeakVram,
+    PeakPower,
+}
+
+impl ReceiptMetricLabel {
+    const fn receipt_label(self) -> &'static str {
+        match self {
+            Self::WallTime => "WALL TIME",
+            Self::GpuTime => "GPU TIME",
+            Self::CpuTime => "CPU TIME",
+            Self::GpuEnergy => "GPU ENERGY",
+            Self::GpuIdle => "GPU IDLE",
+            Self::EstCo2GpuOnly => "EST. CO2 (GPU only)",
+            Self::TelemetryUptime => "TELEMETRY UPTIME",
+            Self::Time => "TIME",
+            Self::Memory => "MEMORY",
+            Self::GpuMemory => "GPU MEMORY",
+            Self::Sampling => "SAMPLING",
+            Self::GpuUtil => "GPU UTIL",
+            Self::CpuUtil => "CPU UTIL",
+            Self::PeakVram => "PEAK VRAM",
+            Self::PeakPower => "PEAK POWER",
+        }
+    }
+
+    const fn markdown_label(self) -> &'static str {
+        match self {
+            Self::WallTime => "Wall time",
+            Self::GpuTime => "GPU time",
+            Self::CpuTime => "CPU time",
+            Self::GpuEnergy => "GPU energy",
+            Self::GpuIdle => "GPU idle",
+            Self::EstCo2GpuOnly => "Est. CO2 (GPU only)",
+            Self::TelemetryUptime => "Telemetry uptime",
+            Self::Time => "Time",
+            Self::Memory => "Memory",
+            Self::GpuMemory => "GPU memory",
+            Self::Sampling => "Sampling",
+            Self::GpuUtil => "GPU util",
+            Self::CpuUtil => "CPU util",
+            Self::PeakVram => "Peak VRAM",
+            Self::PeakPower => "Peak power",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ReceiptRow {
-    label: String,
+    label: ReceiptMetricLabel,
     value: String,
     /// Optional indented sub-line rendered beneath the row when a breakdown
     /// would overflow a single fixed-width receipt row.
@@ -117,27 +179,27 @@ struct ReceiptRow {
 }
 
 impl ReceiptRow {
-    fn new(label: &str, value: String) -> Self {
+    fn new(label: ReceiptMetricLabel, value: String) -> Self {
         Self {
-            label: label.to_string(),
+            label,
             value,
             note: None,
             note_caution: false,
         }
     }
 
-    fn with_note(label: &str, value: String, note: String) -> Self {
+    fn with_note(label: ReceiptMetricLabel, value: String, note: String) -> Self {
         Self {
-            label: label.to_string(),
+            label,
             value,
             note: Some(note),
             note_caution: false,
         }
     }
 
-    fn with_caution_note(label: &str, value: String, note: String) -> Self {
+    fn with_caution_note(label: ReceiptMetricLabel, value: String, note: String) -> Self {
         Self {
-            label: label.to_string(),
+            label,
             value,
             note: Some(note),
             note_caution: true,
@@ -171,8 +233,8 @@ struct ReceiptServiceLine {
 /// a signal) is not read as failed from its exit code.
 fn service_line(lane: &ReportServiceLane) -> ReceiptServiceLine {
     let duration = format_duration_short((lane.end_rel_s - lane.start_rel_s).max(0.0));
-    let (glyph, tone, mut detail) = match lane.status.as_str() {
-        "failed" => (
+    let (glyph, tone, mut detail) = match lane.status {
+        ServiceLaneStatus::Failed => (
             "✗",
             ServiceTone::Failed,
             match lane.exit_code.filter(|&code| code != 0) {
@@ -180,12 +242,14 @@ fn service_line(lane: &ReportServiceLane) -> ReceiptServiceLine {
                 None => duration,
             },
         ),
-        "exited" => ("✓", ServiceTone::Succeeded, duration),
-        "stopped" => ("■", ServiceTone::Neutral, format!("stopped · {duration}")),
-        LANE_NOT_STARTED => ("○", ServiceTone::Neutral, "not started".to_string()),
-        _ => ("●", ServiceTone::Active, duration),
+        ServiceLaneStatus::Exited => ("✓", ServiceTone::Succeeded, duration),
+        ServiceLaneStatus::Stopped => ("■", ServiceTone::Neutral, format!("stopped · {duration}")),
+        ServiceLaneStatus::NotStarted => ("○", ServiceTone::Neutral, "not started".to_string()),
+        ServiceLaneStatus::Running | ServiceLaneStatus::Ready => {
+            ("●", ServiceTone::Active, duration)
+        }
     };
-    if lane.restart_count > 0 && lane.status != LANE_NOT_STARTED {
+    if lane.restart_count > 0 && lane.status != ServiceLaneStatus::NotStarted {
         let _ = write!(detail, " · {}r", lane.restart_count);
     }
     ReceiptServiceLine {
@@ -354,7 +418,7 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
     // WHAT RAN. Past the limit, failed services are listed first and the rest
     // are counted, so a failure is never among the lines left out.
     let lanes = &model.service_lanes;
-    let is_failed = |lane: &ReportServiceLane| lane.status == "failed";
+    let is_failed = |lane: &ReportServiceLane| lane.status == ServiceLaneStatus::Failed;
     let (services, services_overflow): (Vec<ReceiptServiceLine>, Option<ReceiptNote>) =
         if lanes.len() <= MAX_SERVICE_LINES {
             (lanes.iter().map(service_line).collect(), None)
@@ -383,7 +447,7 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
     // WHAT IT COST.
     let mut cost_rows = Vec::new();
     cost_rows.push(ReceiptRow::new(
-        "WALL TIME",
+        ReceiptMetricLabel::WallTime,
         model
             .wall_seconds
             .map(format_duration_short)
@@ -396,7 +460,7 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
     ) {
         let gpu_hours = (gpus as f64 * wall_s) / 3600.0;
         cost_rows.push(ReceiptRow::new(
-            "GPU TIME",
+            ReceiptMetricLabel::GpuTime,
             format!(
                 "{gpus} GPU{} × {} = {gpu_hours:.2} GPU-h",
                 if gpus == 1 { "" } else { "s" },
@@ -432,7 +496,7 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
             format!("{core_hours:.2}")
         };
         cost_rows.push(ReceiptRow::new(
-            "CPU TIME",
+            ReceiptMetricLabel::CpuTime,
             format!(
                 "{cpus} CPU{} × {} = {formatted_hours} core-h",
                 if cpus == 1 { "" } else { "s" },
@@ -452,7 +516,7 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
             format!("{core_hours:.2}")
         };
         cost_rows.push(ReceiptRow::new(
-            "CPU TIME",
+            ReceiptMetricLabel::CpuTime,
             format!("{formatted_hours} core-h"),
         ));
     }
@@ -466,7 +530,7 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
             AllocationEvidence::LowerBound => format!("≥ {}", format_energy_wh(wh)),
             AllocationEvidence::PartialNodeScope => "— (partial scope)".to_string(),
         };
-        cost_rows.push(ReceiptRow::new("GPU ENERGY", energy_str));
+        cost_rows.push(ReceiptRow::new(ReceiptMetricLabel::GpuEnergy, energy_str));
     }
 
     let uncovered_s = summary.map_or(0.0, |s| s.uncovered_seconds).max(0.0);
@@ -505,15 +569,17 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
             let base = format!("{prefix}{}", idle_amount(idle_s));
             if let Some(ref detail) = planned_unplanned {
                 let inline = format!("{base} ({detail})");
-                if UnicodeWidthStr::width("GPU IDLE") + 2 + UnicodeWidthStr::width(inline.as_str())
+                if UnicodeWidthStr::width(ReceiptMetricLabel::GpuIdle.receipt_label())
+                    + 2
+                    + UnicodeWidthStr::width(inline.as_str())
                     <= TEXT_INNER_WIDTH
                 {
-                    ReceiptRow::new("GPU IDLE", inline)
+                    ReceiptRow::new(ReceiptMetricLabel::GpuIdle, inline)
                 } else {
-                    ReceiptRow::with_note("GPU IDLE", base, detail.clone())
+                    ReceiptRow::with_note(ReceiptMetricLabel::GpuIdle, base, detail.clone())
                 }
             } else {
-                ReceiptRow::new("GPU IDLE", base)
+                ReceiptRow::new(ReceiptMetricLabel::GpuIdle, base)
             }
         };
         let idle_row = match model.totals_evidence.idle_gpu {
@@ -532,11 +598,11 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
                     }
                     None => "unknown (partial telemetry)".to_string(),
                 };
-                ReceiptRow::new("GPU IDLE", text)
+                ReceiptRow::new(ReceiptMetricLabel::GpuIdle, text)
             }
             AllocationEvidence::LowerBound => make_idle_row("≥ "),
             AllocationEvidence::PartialNodeScope => {
-                ReceiptRow::new("GPU IDLE", "— (partial scope)".to_string())
+                ReceiptRow::new(ReceiptMetricLabel::GpuIdle, "— (partial scope)".to_string())
             }
         };
         cost_rows.push(idle_row);
@@ -554,7 +620,7 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
             }
             _ => "— (energy unavailable)".to_string(),
         };
-        cost_rows.push(ReceiptRow::new("EST. CO2 (GPU only)", co2_str));
+        cost_rows.push(ReceiptRow::new(ReceiptMetricLabel::EstCo2GpuOnly, co2_str));
     }
 
     // HOW MUCH WAS MEASURED.
@@ -562,7 +628,10 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
         Some(pct) => format!("{:.1}%", format_uptime_pct_floor(pct, uncovered_s)),
         None => "—".to_string(),
     };
-    let measured_rows = vec![ReceiptRow::new("TELEMETRY UPTIME", uptime_str)];
+    let measured_rows = vec![ReceiptRow::new(
+        ReceiptMetricLabel::TelemetryUptime,
+        uptime_str,
+    )];
     let has_totals = energy_wh.is_some() || idle_gpu_s.is_some();
     let evidence = [
         model.totals_evidence.gpu_energy,
@@ -634,7 +703,7 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
     let mut detail_rows = Vec::new();
     if uptime_pct.is_some() {
         detail_rows.push(ReceiptRow::new(
-            "SAMPLING",
+            ReceiptMetricLabel::Sampling,
             format!("every {}s", model.sampling.nominal_dt_s),
         ));
     }
@@ -652,7 +721,7 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
         let mean_s = gpu_mean.map_or_else(|| "—".to_string(), |v| format!("{v:.1}%"));
         let p95_s = gpu_p95.map_or_else(|| "—".to_string(), |v| format!("{v:.1}%"));
         detail_rows.push(ReceiptRow::new(
-            "GPU UTIL",
+            ReceiptMetricLabel::GpuUtil,
             format!("{mean_s} mean · {p95_s} p95"),
         ));
     } else if let Some(cpu_mean) = summary
@@ -667,7 +736,7 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
             .filter(|v| v.is_finite())
             .map_or_else(|| "—".to_string(), |v| format!("{v:.1}%"));
         detail_rows.push(ReceiptRow::new(
-            "CPU UTIL",
+            ReceiptMetricLabel::CpuUtil,
             format!("{cpu_mean:.1}% mean · {p95_s} p95"),
         ));
     }
@@ -726,7 +795,11 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
         let is_terminal =
             snapshot.scheduler.terminal || JobState::parse(&snapshot.scheduler.state).is_terminal();
         let row = if is_timeout || wall_s >= req_s as f64 {
-            ReceiptRow::with_caution_note("TIME", value, "Hit the time limit".to_string())
+            ReceiptRow::with_caution_note(
+                ReceiptMetricLabel::Time,
+                value,
+                "Hit the time limit".to_string(),
+            )
         } else if is_terminal
             && req_s > wall_u64
             && (req_s - wall_u64) >= 60
@@ -734,7 +807,7 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
         {
             let diff_s = req_s - wall_u64;
             ReceiptRow::with_note(
-                "TIME",
+                ReceiptMetricLabel::Time,
                 value,
                 format!(
                     "Ended {} before the {} limit",
@@ -743,7 +816,7 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
                 ),
             )
         } else {
-            ReceiptRow::new("TIME", value)
+            ReceiptRow::new(ReceiptMetricLabel::Time, value)
         };
         requested_vs_used_rows.push(row);
     }
@@ -761,7 +834,7 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
                 format_mib_as_gib(req_mib as f64, 1)
             )
         };
-        requested_vs_used_rows.push(ReceiptRow::new("MEMORY", value));
+        requested_vs_used_rows.push(ReceiptRow::new(ReceiptMetricLabel::Memory, value));
     }
     if !model.cpu_only_job
         && let (Some(used_mib), Some(tot_mib)) = (peak_vram_mib, total_vram_mib)
@@ -780,7 +853,7 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
                 format_mib_as_gib(tot_mib, 1)
             )
         };
-        requested_vs_used_rows.push(ReceiptRow::new("GPU MEMORY", value));
+        requested_vs_used_rows.push(ReceiptRow::new(ReceiptMetricLabel::GpuMemory, value));
     }
 
     if let Some(used_mib) = peak_vram_mib {
@@ -789,7 +862,7 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
             Some(tot_mib) => format!("{used_s} / {} GiB", format_mib_as_gib(tot_mib, 1)),
             None => format!("{used_s} GiB"),
         };
-        detail_rows.push(ReceiptRow::new("PEAK VRAM", vram_str));
+        detail_rows.push(ReceiptRow::new(ReceiptMetricLabel::PeakVram, vram_str));
     }
 
     if let Some(power_peak) = model.percentiles.power_peak.filter(|v| v.is_finite()) {
@@ -802,7 +875,7 @@ fn build_receipt_view(model: &SingleRunReportModel, co2_g_per_kwh: Option<f64>) 
             Some(limit) if limit > 0.0 => format!("{power_peak:.0} / {limit:.0} W"),
             _ => format!("{power_peak:.0} W"),
         };
-        detail_rows.push(ReceiptRow::new("PEAK POWER", power_str));
+        detail_rows.push(ReceiptRow::new(ReceiptMetricLabel::PeakPower, power_str));
     }
 
     let app_metrics = model
@@ -1220,7 +1293,7 @@ pub(crate) fn render_receipt_text_in(
     text_box.divider(&mut out);
     text_box.line(&mut out, GROUP_WHAT_IT_COST);
     for row in &view.cost_rows {
-        text_box.kv_line(&mut out, &row.label, &row.value);
+        text_box.kv_line(&mut out, row.label.receipt_label(), &row.value);
         if let Some(note) = &row.note {
             text_box.note_line(&mut out, note);
         }
@@ -1229,7 +1302,7 @@ pub(crate) fn render_receipt_text_in(
     text_box.divider(&mut out);
     text_box.line(&mut out, GROUP_HOW_MUCH_WAS_MEASURED);
     for row in &view.measured_rows {
-        text_box.kv_line(&mut out, &row.label, &row.value);
+        text_box.kv_line(&mut out, row.label.receipt_label(), &row.value);
     }
     if let Some(note) = &view.measured_note {
         text_box.note_line(&mut out, &note.text);
@@ -1245,7 +1318,7 @@ pub(crate) fn render_receipt_text_in(
             text_box.divider(&mut out);
             text_box.line(&mut out, GROUP_REQUESTED_VS_USED);
             for row in &view.requested_vs_used_rows {
-                text_box.kv_line(&mut out, &row.label, &row.value);
+                text_box.kv_line(&mut out, row.label.receipt_label(), &row.value);
                 if let Some(note) = &row.note {
                     text_box.note_line(&mut out, note);
                 }
@@ -1255,7 +1328,7 @@ pub(crate) fn render_receipt_text_in(
             text_box.divider(&mut out);
             text_box.line(&mut out, GROUP_DETAILS);
             for row in &view.detail_rows {
-                text_box.kv_line(&mut out, &row.label, &row.value);
+                text_box.kv_line(&mut out, row.label.receipt_label(), &row.value);
                 if let Some(note) = &row.note {
                     text_box.note_line(&mut out, note);
                 }
@@ -1723,7 +1796,7 @@ impl SvgBody<'_> {
         for row in rows {
             self.leader_row(&LeaderRow {
                 glyph: None,
-                label: &row.label,
+                label: row.label.receipt_label(),
                 label_fill: &pal.neutrals.text_secondary,
                 label_weight: 600,
                 value: &row.value,
@@ -2197,27 +2270,6 @@ fn escape_md_cell(text: &str) -> String {
     out
 }
 
-fn markdown_row_label(label: &str) -> &str {
-    match label {
-        "WALL TIME" => "Wall time",
-        "GPU TIME" => "GPU time",
-        "CPU TIME" => "CPU time",
-        "GPU ENERGY" => "GPU energy",
-        "GPU IDLE" => "GPU idle",
-        "EST. CO2 (GPU only)" => "Est. CO2 (GPU only)",
-        "TELEMETRY UPTIME" => "Telemetry uptime",
-        "TIME" => "Time",
-        "MEMORY" => "Memory",
-        "GPU MEMORY" => "GPU memory",
-        "SAMPLING" => "Sampling",
-        "GPU UTIL" => "GPU util",
-        "CPU UTIL" => "CPU util",
-        "PEAK VRAM" => "Peak VRAM",
-        "PEAK POWER" => "Peak power",
-        other => other,
-    }
-}
-
 fn push_md_table(out: &mut String, heading: &str, rows: &[(String, String)]) {
     if rows.is_empty() {
         return;
@@ -2294,7 +2346,7 @@ pub(crate) fn render_receipt_markdown(
                     Some(note) => format!("{} — {note}", row.value),
                     None => row.value.clone(),
                 };
-                (markdown_row_label(&row.label).to_string(), value)
+                (row.label.markdown_label().to_string(), value)
             })
             .collect()
     };
@@ -2315,7 +2367,7 @@ pub(crate) fn render_receipt_markdown(
             } else {
                 row.value.clone()
             };
-            (markdown_row_label(&row.label).to_string(), value)
+            (row.label.markdown_label().to_string(), value)
         })
         .collect();
     if let Some(note) = &view.sampling_note {
@@ -2765,10 +2817,10 @@ mod tests {
             // that never started.
             let lanes = &mut model.service_lanes;
             lanes[0].service = "vllm".to_string();
-            lanes[0].status = "stopped".to_string();
+            lanes[0].status = ServiceLaneStatus::Stopped;
             lanes[0].exit_code = Some(143);
             lanes[1].service = "idle-sidecar".to_string();
-            lanes[1].status = LANE_NOT_STARTED.to_string();
+            lanes[1].status = ServiceLaneStatus::NotStarted;
             lanes[1].exit_code = None;
         }
 
@@ -2814,7 +2866,11 @@ mod tests {
         model.service_lanes = (1..=10)
             .map(|index| ReportServiceLane {
                 service: format!("svc-{index:02}"),
-                status: if index >= 9 { "failed" } else { "exited" }.to_string(),
+                status: if index >= 9 {
+                    ServiceLaneStatus::Failed
+                } else {
+                    ServiceLaneStatus::Exited
+                },
                 exit_code: Some(if index >= 9 { 137 } else { 0 }),
                 ..template.clone()
             })
@@ -2839,7 +2895,7 @@ mod tests {
         assert!(svg.contains(">+2 more<"), "{svg}");
 
         for lane in &mut model.service_lanes {
-            lane.status = "failed".to_string();
+            lane.status = ServiceLaneStatus::Failed;
             lane.exit_code = Some(1);
         }
         let text = render_receipt_text(&model, &SUMMARY);
@@ -3613,30 +3669,36 @@ mod tests {
         let view = build_receipt_view(&model, Some(300.0));
         assert_eq!(view.verdict, ReceiptVerdict::Running);
         assert!(
-            view.cost_rows.iter().any(|r| r.label == "CPU TIME"
-                && r.value.contains("2 CPUs")
-                && r.value.contains("0.033 core-h")),
+            view.cost_rows
+                .iter()
+                .any(|r| r.label == ReceiptMetricLabel::CpuTime
+                    && r.value.contains("2 CPUs")
+                    && r.value.contains("0.033 core-h")),
             "{:?}",
             view.cost_rows
         );
         assert!(
-            view.requested_vs_used_rows.iter().any(|r| r.label == "TIME"
-                && r.note_caution
-                && r.note.as_deref() == Some("Hit the time limit")),
+            view.requested_vs_used_rows
+                .iter()
+                .any(|r| r.label == ReceiptMetricLabel::Time
+                    && r.note_caution
+                    && r.note.as_deref() == Some("Hit the time limit")),
             "{:?}",
             view.requested_vs_used_rows
         );
         assert!(
             view.requested_vs_used_rows
                 .iter()
-                .any(|r| r.label == "MEMORY" && r.value == "512 of 1000 MiB peak (51%)"),
+                .any(|r| r.label == ReceiptMetricLabel::Memory
+                    && r.value == "512 of 1000 MiB peak (51%)"),
             "{:?}",
             view.requested_vs_used_rows
         );
         assert!(
             view.requested_vs_used_rows
                 .iter()
-                .any(|r| r.label == "GPU MEMORY" && r.value == "256 of 512 MiB (50%)"),
+                .any(|r| r.label == ReceiptMetricLabel::GpuMemory
+                    && r.value == "256 of 512 MiB (50%)"),
             "{:?}",
             view.requested_vs_used_rows
         );
@@ -3676,7 +3738,7 @@ mod tests {
             view_ge
                 .cost_rows
                 .iter()
-                .any(|r| r.label == "CPU TIME" && r.value.contains("1.00 core-h")),
+                .any(|r| r.label == ReceiptMetricLabel::CpuTime && r.value.contains("1.00 core-h")),
             "{:?}",
             view_ge.cost_rows
         );
@@ -3701,7 +3763,7 @@ mod tests {
             view_acc_small
                 .cost_rows
                 .iter()
-                .any(|r| r.label == "CPU TIME" && r.value == "0.045 core-h"),
+                .any(|r| r.label == ReceiptMetricLabel::CpuTime && r.value == "0.045 core-h"),
             "{:?}",
             view_acc_small.cost_rows
         );
@@ -3725,7 +3787,7 @@ mod tests {
             view_acc_big
                 .cost_rows
                 .iter()
-                .any(|r| r.label == "CPU TIME" && r.value == "4.25 core-h"),
+                .any(|r| r.label == ReceiptMetricLabel::CpuTime && r.value == "4.25 core-h"),
             "{:?}",
             view_acc_big.cost_rows
         );
@@ -3763,26 +3825,34 @@ mod tests {
         assert_eq!(uni.clean(glyphs), glyphs);
         assert_eq!(ascii.clean(glyphs), "+ x ! ~ * # o x >= 1, 2 - 3 - 4");
 
-        // 4. markdown_row_label & escape_md_cell.
-        for (raw, expected) in [
-            ("WALL TIME", "Wall time"),
-            ("GPU TIME", "GPU time"),
-            ("CPU TIME", "CPU time"),
-            ("GPU ENERGY", "GPU energy"),
-            ("GPU IDLE", "GPU idle"),
-            ("EST. CO2 (GPU only)", "Est. CO2 (GPU only)"),
-            ("TELEMETRY UPTIME", "Telemetry uptime"),
-            ("TIME", "Time"),
-            ("MEMORY", "Memory"),
-            ("GPU MEMORY", "GPU memory"),
-            ("SAMPLING", "Sampling"),
-            ("GPU UTIL", "GPU util"),
-            ("CPU UTIL", "CPU util"),
-            ("PEAK VRAM", "Peak VRAM"),
-            ("PEAK POWER", "Peak power"),
-            ("CUSTOM METRIC", "CUSTOM METRIC"),
+        // 4. ReceiptMetricLabel mapping & escape_md_cell.
+        for (metric, expected_receipt, expected_md) in [
+            (ReceiptMetricLabel::WallTime, "WALL TIME", "Wall time"),
+            (ReceiptMetricLabel::GpuTime, "GPU TIME", "GPU time"),
+            (ReceiptMetricLabel::CpuTime, "CPU TIME", "CPU time"),
+            (ReceiptMetricLabel::GpuEnergy, "GPU ENERGY", "GPU energy"),
+            (ReceiptMetricLabel::GpuIdle, "GPU IDLE", "GPU idle"),
+            (
+                ReceiptMetricLabel::EstCo2GpuOnly,
+                "EST. CO2 (GPU only)",
+                "Est. CO2 (GPU only)",
+            ),
+            (
+                ReceiptMetricLabel::TelemetryUptime,
+                "TELEMETRY UPTIME",
+                "Telemetry uptime",
+            ),
+            (ReceiptMetricLabel::Time, "TIME", "Time"),
+            (ReceiptMetricLabel::Memory, "MEMORY", "Memory"),
+            (ReceiptMetricLabel::GpuMemory, "GPU MEMORY", "GPU memory"),
+            (ReceiptMetricLabel::Sampling, "SAMPLING", "Sampling"),
+            (ReceiptMetricLabel::GpuUtil, "GPU UTIL", "GPU util"),
+            (ReceiptMetricLabel::CpuUtil, "CPU UTIL", "CPU util"),
+            (ReceiptMetricLabel::PeakVram, "PEAK VRAM", "Peak VRAM"),
+            (ReceiptMetricLabel::PeakPower, "PEAK POWER", "Peak power"),
         ] {
-            assert_eq!(markdown_row_label(raw), expected);
+            assert_eq!(metric.receipt_label(), expected_receipt);
+            assert_eq!(metric.markdown_label(), expected_md);
         }
         assert_eq!(escape_md_cell(r"a\b|c<d"), r"a\\b\|c&lt;d");
 

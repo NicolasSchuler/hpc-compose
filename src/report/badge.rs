@@ -238,7 +238,9 @@ pub(crate) fn render_run_badge_svg(model: &SingleRunReportModel) -> String {
         } else {
             parts.push(format!("{pct:.1}% uptime"));
         }
-    } else if health.tone == RunHealthTone::Warning && health.short_reason.contains("not measured")
+    } else if health.tone == RunHealthTone::Warning
+        && model.sampling.sample_count == 0
+        && model.metrics_enabled
     {
         parts.push("not measured".to_string());
     }

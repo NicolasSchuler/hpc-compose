@@ -133,6 +133,37 @@ pub(crate) struct ReportOutputs<'a> {
     pub(crate) command: &'a str,
 }
 
+/// Comparison report output destinations paired with structured display flags.
+pub(crate) struct ComparisonOutputs<'a> {
+    pub(crate) html: Option<&'a Path>,
+    pub(crate) svg: Option<&'a Path>,
+    pub(crate) command: &'a str,
+    pub(crate) by_phase: bool,
+}
+
+impl<'a> ReportOutputs<'a> {
+    /// Attaches an explicit `--by-phase` flag for comparison HTML rendering.
+    #[must_use]
+    pub(crate) fn with_by_phase(self, by_phase: bool) -> ComparisonOutputs<'a> {
+        ComparisonOutputs {
+            html: self.html,
+            svg: self.svg,
+            command: self.command,
+            by_phase,
+        }
+    }
+}
+
+impl<'a> From<ReportOutputs<'a>> for ComparisonOutputs<'a> {
+    fn from(outputs: ReportOutputs<'a>) -> Self {
+        let by_phase = outputs
+            .command
+            .split_whitespace()
+            .any(|token| token == "--by-phase");
+        outputs.with_by_phase(by_phase)
+    }
+}
+
 /// Format for a run receipt printed to stdout (`--receipt` or `--format markdown`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReceiptStdoutFormat {
@@ -304,17 +335,25 @@ fn report_cli_command_in_window(
 }
 
 /// Load and compare the selected jobs once regardless of output formats.
-pub(crate) fn write_comparison(
+pub(crate) fn write_comparison<'a>(
     records: &[SubmissionRecord],
     archive_root: Option<&Path>,
     known_secrets: BTreeSet<String>,
     factor: Option<&str>,
-    outputs: ReportOutputs<'_>,
+    outputs: impl Into<ComparisonOutputs<'a>>,
 ) -> Result<()> {
+    let outputs = outputs.into();
     let model = load_comparison_model_redacted(records, archive_root, known_secrets, factor)?;
     let command = comparison_cli_command(outputs.command, archive_root, factor);
     if let Some(path) = outputs.html {
-        let html = html::render_comparison_html(&model, &format!("{command} --html <FILE>"));
+        let html = html::render_comparison_html_with_options(
+            &model,
+            &format!("{command} --html <FILE>"),
+            html::ComparisonHtmlOptions {
+                embedded_in_bundle: false,
+                by_phase_focus: outputs.by_phase,
+            },
+        );
         write_output_file(path, html.as_bytes())?;
     }
     if let Some(path) = outputs.svg {
@@ -701,7 +740,7 @@ mod tests {
         .expect("fixture model");
         let lane = |service: &str, ready_rel_s: Option<f64>| super::series::ReportServiceLane {
             service: service.to_string(),
-            status: "running".to_string(),
+            status: super::series::ServiceLaneStatus::Running,
             start_rel_s: 0.0,
             ready_rel_s,
             end_rel_s: 60.0,

@@ -12,11 +12,11 @@ use crate::insight::run_telemetry::{
 use crate::job::{AllocationEvidence, format_uptime_pct_floor};
 
 use super::comparison::{
-    CROWDED_RUN_COUNT, ComparisonReportModel, GroupMeanSeries, MIN_RUNS_PER_LEVEL_FOR_CI,
-    MetricAggregate, RunInclusionStatus, fixed,
+    AggregateSummaryKind, CROWDED_RUN_COUNT, ComparisonReportModel, GroupMeanSeries,
+    MIN_RUNS_PER_LEVEL_FOR_CI, MetricAggregate, OverlayMetricKind, RunInclusionStatus, fixed,
 };
 use super::series::{
-    LANE_NOT_STARTED, ReportPhaseBand, ReportServiceLane, SingleRunReportModel, TotalsEvidence,
+    ReportPhaseBand, ReportServiceLane, ServiceLaneStatus, SingleRunReportModel, TotalsEvidence,
     format_duration_short, format_energy_wh, merge_outage_windows, run_health_for_model,
     sampling_adequacy_for_model,
 };
@@ -1160,7 +1160,7 @@ fn draw_service_lanes(
     let any_failed = model
         .service_lanes
         .iter()
-        .any(|lane| lane.status == "failed");
+        .any(|lane| lane.status == ServiceLaneStatus::Failed);
     let job_ended =
         model.stats_output.inner.scheduler.terminal || model.stats_output.inner.scheduler.failed;
     let not_started_text = if job_ended {
@@ -1171,7 +1171,7 @@ fn draw_service_lanes(
     let any_not_started = model
         .service_lanes
         .iter()
-        .any(|lane| lane.status == LANE_NOT_STARTED);
+        .any(|lane| lane.status == ServiceLaneStatus::NotStarted);
     let mut key = String::from("light: starting · dark: ready");
     if any_without_probe {
         key.push_str(", or running (no readiness probe)");
@@ -1198,7 +1198,7 @@ fn draw_service_lanes(
             ty = ly + 7.0,
             name = xml_escape(&middle_ellipsis(&lane.service, service_label_max_chars())),
         );
-        if lane.status == LANE_NOT_STARTED {
+        if lane.status == ServiceLaneStatus::NotStarted {
             let _ = writeln!(
                 svg,
                 r#"  <rect x="{x0:.1}" y="{ly:.1}" width="{w:.1}" height="8" fill="none" stroke="{bd}" stroke-width="0.5" stroke-dasharray="2,2"/>"#,
@@ -1235,7 +1235,7 @@ fn draw_service_lanes(
                 bd = pal.neutrals.border_control,
             );
         }
-        let failed = lane.status == "failed";
+        let failed = lane.status == ServiceLaneStatus::Failed;
         if x_end > x_ready {
             let fill = if failed {
                 pal.neutrals.text_secondary.as_str()
@@ -1477,7 +1477,7 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
         .overlay
         .overlap_notes
         .iter()
-        .filter(|note| note.metric == "gpu_util_pct")
+        .filter(|note| note.metric == OverlayMetricKind::GpuUtilPct)
         .take(2)
         .map(|note| note.text.clone())
         .collect();
@@ -2071,7 +2071,7 @@ fn draw_level_rows(
         let by = cy + 5.0;
         if let Some((lo, hi)) = interval {
             let (x_lo, x_hi) = (to_x(lo.clamp(floor, ceil)), to_x(hi.clamp(floor, ceil)));
-            if agg.summary_kind == "ci95" {
+            if agg.summary_kind == AggregateSummaryKind::Ci95 {
                 let mut d = format!("M{x_lo:.1},{by:.1} H{x_hi:.1}");
                 if lo >= floor - 1e-9 {
                     let _ = write!(d, " M{x_lo:.1},{:.1} V{:.1}", by - 3.0, by + 3.0);
@@ -2408,15 +2408,17 @@ fn level_interval(agg: &MetricAggregate) -> (Option<f64>, Option<(f64, f64)>) {
     if !agg.comparable {
         return (None, None);
     }
-    match agg.summary_kind.as_str() {
-        "ci95" => (
+    match agg.summary_kind {
+        AggregateSummaryKind::Ci95 => (
             agg.mean,
             agg.mean
                 .zip(agg.ci95_half_width)
                 .map(|(m, h)| (m - h, m + h)),
         ),
-        "range_only" => (agg.mean, agg.min.zip(agg.max)),
-        _ => (agg.mean, None),
+        AggregateSummaryKind::RangeOnly => (agg.mean, agg.min.zip(agg.max)),
+        AggregateSummaryKind::IndividualOnly | AggregateSummaryKind::NotComparable => {
+            (agg.mean, None)
+        }
     }
 }
 
@@ -2704,7 +2706,7 @@ fn draw_level_panel(
                 let hi_clipped = hi > ceil + 1e-9;
                 let (y_lo, y_hi) = (to_y(lo.clamp(floor, ceil)), to_y(hi.clamp(floor, ceil)));
                 top = top.min(y_hi);
-                if agg.summary_kind == "ci95" {
+                if agg.summary_kind == AggregateSummaryKind::Ci95 {
                     let l = bar_x - 4.0;
                     let r = bar_x + 4.0;
                     let mut d = format!("M{bar_x:.1},{y_hi:.1} V{y_lo:.1}");
@@ -2873,7 +2875,7 @@ fn level_panel_caption_lines(
     } else {
         drawn_aggregates
             .iter()
-            .filter(|a| a.comparable && a.summary_kind == "ci95")
+            .filter(|a| a.comparable && a.summary_kind == AggregateSummaryKind::Ci95)
             .count()
     };
     let with_range = if drawn_aggregates.is_empty() {
@@ -2884,7 +2886,7 @@ fn level_panel_caption_lines(
     } else {
         drawn_aggregates
             .iter()
-            .filter(|a| a.comparable && a.summary_kind == "range_only")
+            .filter(|a| a.comparable && a.summary_kind == AggregateSummaryKind::RangeOnly)
             .count()
     };
     let rule = match (with_ci, with_range) {
@@ -3953,7 +3955,7 @@ mod tests {
             total_count: 4,
             comparable: true,
             not_comparable_reason: None,
-            summary_kind: "ci95".to_string(),
+            summary_kind: AggregateSummaryKind::Ci95,
             mean: Some(10.0),
             std_dev: Some(0.6),
             ci95_half_width: Some(1.5),
@@ -3963,10 +3965,10 @@ mod tests {
         };
         assert_eq!(level_interval(&base_agg), (Some(10.0), Some((8.5, 11.5))));
         let mut range_agg = base_agg.clone();
-        range_agg.summary_kind = "range_only".to_string();
+        range_agg.summary_kind = AggregateSummaryKind::RangeOnly;
         assert_eq!(level_interval(&range_agg), (Some(10.0), Some((8.0, 12.0))));
         let mut indiv_agg = base_agg.clone();
-        indiv_agg.summary_kind = "individual_only".to_string();
+        indiv_agg.summary_kind = AggregateSummaryKind::IndividualOnly;
         assert_eq!(level_interval(&indiv_agg), (Some(10.0), None));
         let mut nc_agg = base_agg;
         nc_agg.comparable = false;
@@ -4535,7 +4537,7 @@ mod tests {
         model.service_lanes = vec![
             ReportServiceLane {
                 service: "inference".to_string(),
-                status: "failed".to_string(),
+                status: ServiceLaneStatus::Failed,
                 start_rel_s: 5.0,
                 ready_rel_s: None,
                 end_rel_s: 40.0,
@@ -4545,7 +4547,7 @@ mod tests {
             },
             ReportServiceLane {
                 service: "benchmark".to_string(),
-                status: LANE_NOT_STARTED.to_string(),
+                status: ServiceLaneStatus::NotStarted,
                 start_rel_s: 60.0,
                 ready_rel_s: None,
                 end_rel_s: 60.0,
@@ -5078,13 +5080,16 @@ mod tests {
             super::super::series::ReportSource::Archive("bundle"),
         )
         .expect("comparison");
-        for metric in ["gpu_util_pct", "vram_used_gib"] {
+        for (metric, label) in [
+            (OverlayMetricKind::GpuUtilPct, "gpu_util_pct"),
+            (OverlayMetricKind::VramUsedGib, "vram_used_gib"),
+        ] {
             model
                 .overlay
                 .overlap_notes
                 .push(super::super::comparison::OverlapNote {
                     metric,
-                    text: format!("note about {metric}"),
+                    text: format!("note about {label}"),
                 });
         }
         model.overlay.overlap_notes.rotate_right(2);

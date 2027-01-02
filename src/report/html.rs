@@ -26,7 +26,7 @@ use crate::design_tokens::{
     ComparisonSeriesToken, ThemePalette, design_tokens, render_css_variables,
 };
 
-use super::comparison::ComparisonReportModel;
+use super::comparison::{ComparisonReportModel, VerdictStatus};
 use super::series::{ReportChainOfCustody, SingleRunReportModel};
 use super::svg::{render_comparison_column_svg, render_comparison_svg, render_single_run_svg};
 use super::xml::{escape_xml_inline, escape_xml_text as xml_escape};
@@ -220,21 +220,26 @@ fn custody_digests(custody: &ReportChainOfCustody) -> Vec<(String, String)> {
     digests
 }
 
-/// Renders a deterministic, zero-CDN, multi-run comparison offline interactive
-/// HTML report (`diff --html`).
-#[must_use]
-pub(crate) fn render_comparison_html(model: &ComparisonReportModel, cli_command: &str) -> String {
-    render_comparison_html_with_options(
-        model,
-        cli_command,
-        false,
-        cli_command.contains("--by-phase"),
-    )
+/// Rendering options for comparison offline HTML reports.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ComparisonHtmlOptions {
+    /// True only when embedded inside a sealed `jobs export --report` bundle.
+    pub(crate) embedded_in_bundle: bool,
+    /// True when `--by-phase` was requested so per-phase breakdown is featured
+    /// and expanded by default.
+    pub(crate) by_phase_focus: bool,
 }
 
 /// Renders a deterministic, zero-CDN, multi-run comparison offline interactive
-/// HTML report embedded directly inside a sealed `jobs export --report` bundle
-/// (`VIS-26`).
+/// HTML report (`diff --html`).
+#[cfg(test)]
+#[must_use]
+pub(crate) fn render_comparison_html(model: &ComparisonReportModel, cli_command: &str) -> String {
+    render_comparison_html_with_options(model, cli_command, ComparisonHtmlOptions::default())
+}
+
+/// Renders a deterministic, zero-CDN, multi-run comparison offline interactive
+/// HTML report embedded directly inside a sealed `jobs export --report` bundle.
 #[must_use]
 pub(crate) fn render_bundle_comparison_html(
     model: &ComparisonReportModel,
@@ -243,23 +248,27 @@ pub(crate) fn render_bundle_comparison_html(
     render_comparison_html_with_options(
         model,
         cli_command,
-        true,
-        cli_command.contains("--by-phase"),
+        ComparisonHtmlOptions {
+            embedded_in_bundle: true,
+            by_phase_focus: true,
+        },
     )
 }
 
-fn render_comparison_html_with_options(
+/// Renders a deterministic, zero-CDN, multi-run comparison offline interactive
+/// HTML report with explicit [`ComparisonHtmlOptions`].
+#[must_use]
+pub(crate) fn render_comparison_html_with_options(
     model: &ComparisonReportModel,
     cli_command: &str,
-    embedded_in_bundle: bool,
-    by_phase_focus: bool,
+    options: ComparisonHtmlOptions,
 ) -> String {
     let payload = ComparisonHtmlPayload {
         mode: "comparison",
         cli_command,
         tokens: ReportTokens::current(),
-        embedded_in_bundle,
-        by_phase_focus,
+        embedded_in_bundle: options.embedded_in_bundle,
+        by_phase_focus: options.by_phase_focus,
         model,
     };
     // With several experiments the page shows the figures of the one that is
@@ -381,11 +390,11 @@ fn prerender_comparison(model: &ComparisonReportModel) -> PrerenderedParts {
         };
     }
     // Tone and glyph as `VERDICT_TONES` of the script maps them.
-    let (tone, glyph) = match model.verdict.status.as_str() {
-        "significant" => ("ok", "✓"),
-        "confounded" => ("warn", "▲"),
-        "no_difference" => ("neutral", "●"),
-        _ => ("neutral", "◐"),
+    let (tone, glyph) = match model.verdict.status {
+        VerdictStatus::Significant => ("ok", "✓"),
+        VerdictStatus::Confounded => ("warn", "▲"),
+        VerdictStatus::NoDifference => ("neutral", "●"),
+        VerdictStatus::Inconclusive => ("neutral", "◐"),
     };
     let counted = model
         .run_inclusions
@@ -1345,9 +1354,18 @@ mod tests {
             &model,
             "hpc-compose diff --jobs 92001,92002 --archive-root .",
         );
-        let by_phase = render_comparison_html(
+        // Flag tokens inside `cli_command` must not implicitly toggle `by_phase_focus`.
+        let plain_with_flag_text = render_comparison_html(
             &model,
             "hpc-compose diff --jobs 92001,92002 --archive-root . --by-phase",
+        );
+        let by_phase = render_comparison_html_with_options(
+            &model,
+            "hpc-compose diff --jobs 92001,92002 --archive-root . --by-phase",
+            ComparisonHtmlOptions {
+                embedded_in_bundle: false,
+                by_phase_focus: true,
+            },
         );
         let bundled = render_bundle_comparison_html(
             &model,
@@ -1363,10 +1381,12 @@ mod tests {
             serde_json::from_str(raw).expect("valid payload JSON")
         };
         let p_plain = extract_payload(&plain);
+        let p_flag_text = extract_payload(&plain_with_flag_text);
         let p_phase = extract_payload(&by_phase);
         let p_bundle = extract_payload(&bundled);
         assert_eq!(p_plain["by_phase_focus"], false);
         assert_eq!(p_plain["embedded_in_bundle"], false);
+        assert_eq!(p_flag_text["by_phase_focus"], false);
         assert_eq!(p_phase["by_phase_focus"], true);
         assert_eq!(p_phase["embedded_in_bundle"], false);
         assert_eq!(p_bundle["by_phase_focus"], true);

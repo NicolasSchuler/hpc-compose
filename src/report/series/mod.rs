@@ -328,11 +328,29 @@ pub(crate) struct ReportPhaseBand {
     pub(crate) overrun: bool,
 }
 
+/// Lifecycle status of one service lane in the report timeline.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ServiceLaneStatus {
+    /// Service never started (no start, readiness, exit, or health fact).
+    NotStarted,
+    /// Service started and is still running without a recorded healthy state.
+    Running,
+    /// Service reported healthy and has not exited yet.
+    Ready,
+    /// Service exited cleanly (`completed_successfully == Some(true)`).
+    Exited,
+    /// Service stopped intentionally or finished without a non-zero exit code.
+    Stopped,
+    /// Service exited with a non-zero exit code without an intentional stop.
+    Failed,
+}
+
 /// One service lifecycle interval rendered in the service state lane.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub(crate) struct ReportServiceLane {
     pub(crate) service: String,
-    pub(crate) status: String,
+    pub(crate) status: ServiceLaneStatus,
     pub(crate) start_rel_s: f64,
     pub(crate) ready_rel_s: Option<f64>,
     pub(crate) end_rel_s: f64,
@@ -378,13 +396,24 @@ pub(crate) struct ReportLogFindings {
     pub(crate) warning_lines: usize,
 }
 
+fn serialize_log_severity<S: Serializer>(
+    severity: &LogSeverity,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.serialize_str(match severity {
+        LogSeverity::Error => "error",
+        LogSeverity::Warn => "warning",
+    })
+}
+
 /// One warning or error line of a log.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub(crate) struct ReportLogFindingLine {
     /// One-based line number in the log file.
     pub(crate) line_number: u64,
-    /// `error` or `warning`.
-    pub(crate) severity: &'static str,
+    /// `error` or `warning` on the wire.
+    #[serde(serialize_with = "serialize_log_severity")]
+    pub(crate) severity: LogSeverity,
     /// The line without terminal escape sequences.
     pub(crate) text: String,
 }
@@ -1201,7 +1230,7 @@ pub(crate) fn run_health_for_model(model: &SingleRunReportModel) -> RunHealth {
             model
                 .service_lanes
                 .iter()
-                .find(|lane| lane.status == "failed")
+                .find(|lane| lane.status == ServiceLaneStatus::Failed)
                 .map(|lane| match lane.exit_code {
                     Some(code) => format!("{} exit {code}", lane.service),
                     None => format!("{} failed", lane.service),
@@ -1879,9 +1908,6 @@ fn build_phase_bands(
     bands
 }
 
-/// Status of a service lane that never started: nothing of it is drawn.
-pub(crate) const LANE_NOT_STARTED: &str = "not_started";
-
 /// What joins the run's time and its analysis window in
 /// [`SingleRunReportModel::run_time_label`] (`… · window +00:50–+02:40 (1m 50s)`).
 pub(crate) const WINDOW_LABEL_SEPARATOR: &str = " · window ";
@@ -1891,7 +1917,7 @@ pub(crate) const WINDOW_LABEL_SEPARATOR: &str = " · window ";
 /// started or became ready before the window has a negative offset, so its
 /// readiness is stated as before the window instead of at its start. A
 /// service with no recorded start, readiness, end or exit code never
-/// started ([`LANE_NOT_STARTED`]) and gets an empty lane.
+/// started ([`ServiceLaneStatus::NotStarted`]) and gets an empty lane.
 fn build_service_lanes(
     runtime_state: Option<&ServiceRuntimeStateFile>,
     t0_unix: u64,
@@ -1915,19 +1941,19 @@ fn build_service_lanes(
             Some(StopReason::CompletedTrigger | StopReason::GracefulStop | StopReason::Cleanup)
         );
         let status = if never_started {
-            LANE_NOT_STARTED
+            ServiceLaneStatus::NotStarted
         } else if svc.completed_successfully == Some(true) {
-            "exited"
+            ServiceLaneStatus::Exited
         } else if intentional_stop {
-            "stopped"
+            ServiceLaneStatus::Stopped
         } else if svc.last_exit_code.is_some_and(|c| c != 0) {
-            "failed"
+            ServiceLaneStatus::Failed
         } else if svc.healthy == Some(true) {
-            "ready"
+            ServiceLaneStatus::Ready
         } else if svc.finished_at.is_some() {
-            "stopped"
+            ServiceLaneStatus::Stopped
         } else {
-            "running"
+            ServiceLaneStatus::Running
         };
         let (start_rel_s, end_rel_s) = if never_started {
             let end = rel(t_end_unix);
@@ -1937,7 +1963,7 @@ fn build_service_lanes(
         };
         lanes.push(ReportServiceLane {
             service: svc.service_name.clone(),
-            status: status.to_string(),
+            status,
             start_rel_s,
             ready_rel_s: svc.ready_at.map(rel),
             end_rel_s,
@@ -2241,8 +2267,8 @@ fn scan_log_findings(label: &str, path: &Path) -> Option<ReportLogFindings> {
         }
         let plain = strip_ansi_sequences(line);
         let (severity, kept, count) = match log_severity(&plain) {
-            Some(LogSeverity::Error) => ("error", &mut errors, &mut error_lines),
-            Some(LogSeverity::Warn) => ("warning", &mut warnings, &mut warning_lines),
+            Some(severity @ LogSeverity::Error) => (severity, &mut errors, &mut error_lines),
+            Some(severity @ LogSeverity::Warn) => (severity, &mut warnings, &mut warning_lines),
             None => continue,
         };
         *count += 1;
@@ -2696,7 +2722,7 @@ fn service_outcome_clause(lanes: &[ReportServiceLane], job_ended: bool) -> Optio
     const NAMED: usize = 3;
     let mut parts: Vec<String> = lanes
         .iter()
-        .filter(|lane| lane.status == "failed")
+        .filter(|lane| lane.status == ServiceLaneStatus::Failed)
         .map(|lane| match lane.exit_code {
             Some(code) => format!("{} failed (exit {code})", lane.service),
             None => format!("{} failed", lane.service),
@@ -2710,7 +2736,7 @@ fn service_outcome_clause(lanes: &[ReportServiceLane], job_ended: bool) -> Optio
     parts.extend(
         lanes
             .iter()
-            .filter(|lane| lane.status == LANE_NOT_STARTED)
+            .filter(|lane| lane.status == ServiceLaneStatus::NotStarted)
             .map(|lane| format!("{} {not_started}", lane.service)),
     );
     if parts.is_empty() {
@@ -3198,11 +3224,11 @@ mod tests {
         .unwrap();
         let lanes = build_service_lanes(Some(&state), 1000, 1100);
         assert_eq!(lanes.len(), 5);
-        assert_eq!(lanes[0].status, "exited");
-        assert_eq!(lanes[1].status, "failed");
-        assert_eq!(lanes[2].status, "ready");
-        assert_eq!(lanes[3].status, "stopped");
-        assert_eq!(lanes[4].status, "running");
+        assert_eq!(lanes[0].status, ServiceLaneStatus::Exited);
+        assert_eq!(lanes[1].status, ServiceLaneStatus::Failed);
+        assert_eq!(lanes[2].status, ServiceLaneStatus::Ready);
+        assert_eq!(lanes[3].status, ServiceLaneStatus::Stopped);
+        assert_eq!(lanes[4].status, ServiceLaneStatus::Running);
 
         // Log excerpts within canonical archive boundary.
         let tmp = tempfile::tempdir().unwrap();
@@ -3869,10 +3895,10 @@ mod tests {
         assert!(text.contains("; observed GPUs used 1.25 kWh"), "{text}");
     }
 
-    fn lane(service: &str, status: &str, exit_code: Option<i32>) -> ReportServiceLane {
+    fn lane(service: &str, status: ServiceLaneStatus, exit_code: Option<i32>) -> ReportServiceLane {
         ReportServiceLane {
             service: service.to_string(),
-            status: status.to_string(),
+            status,
             start_rel_s: 0.0,
             ready_rel_s: None,
             end_rel_s: 60.0,
@@ -3970,9 +3996,9 @@ mod tests {
         failed.scheduler.state = "FAILED".to_string();
         failed.scheduler.failed = true;
         let lanes = [
-            lane("cache", "exited", Some(0)),
-            lane("inference", "failed", Some(137)),
-            lane("benchmark", LANE_NOT_STARTED, None),
+            lane("cache", ServiceLaneStatus::Exited, Some(0)),
+            lane("inference", ServiceLaneStatus::Failed, Some(137)),
+            lane("benchmark", ServiceLaneStatus::NotStarted, None),
         ];
         let text = build_verdict_sentence(
             &failed,
@@ -3996,13 +4022,13 @@ mod tests {
 
         // Past three services the rest are counted, not named.
         let many: Vec<ReportServiceLane> = (0..5)
-            .map(|i| lane(&format!("worker{i}"), "failed", Some(1)))
+            .map(|i| lane(&format!("worker{i}"), ServiceLaneStatus::Failed, Some(1)))
             .collect();
         let clause = service_outcome_clause(&many, true).expect("clause");
         assert!(clause.ends_with("and 2 more"), "{clause}");
         assert_eq!(clause.matches("failed (exit 1)").count(), 3, "{clause}");
         // A job still running has services that have not started yet.
-        let waiting = [lane("benchmark", LANE_NOT_STARTED, None)];
+        let waiting = [lane("benchmark", ServiceLaneStatus::NotStarted, None)];
         assert_eq!(
             service_outcome_clause(&waiting, false).as_deref(),
             Some("benchmark not started yet")
@@ -4112,10 +4138,10 @@ mod tests {
         };
         // An analysis window from 1_050: the start before it keeps its sign.
         let lanes = build_service_lanes(Some(&state), 1_050, 1_160);
-        assert_eq!(lanes[0].status, "failed");
+        assert_eq!(lanes[0].status, ServiceLaneStatus::Failed);
         assert_eq!(lanes[0].start_rel_s, -40.0);
         assert_eq!(lanes[0].ready_rel_s, None);
-        assert_eq!(lanes[1].status, LANE_NOT_STARTED);
+        assert_eq!(lanes[1].status, ServiceLaneStatus::NotStarted);
         assert_eq!(lanes[1].start_rel_s, lanes[1].end_rel_s);
     }
 
@@ -4953,7 +4979,7 @@ mod tests {
 
         let app = &model.log_findings[0];
         assert_eq!((app.error_lines, app.warning_lines), (2, 7));
-        let listed: Vec<(u64, &str, &str)> = app
+        let listed: Vec<(u64, LogSeverity, &str)> = app
             .lines
             .iter()
             .map(|line| (line.line_number, line.severity, line.text.as_str()))
@@ -4962,13 +4988,16 @@ mod tests {
             listed,
             [
                 // Both errors, and the first three of the seven warnings.
-                (2, "warning", "WARNING slow batch 1"),
-                (3, "warning", "WARNING slow batch 2"),
-                (4, "warning", "WARNING slow batch 3"),
-                (10, "error", "ERROR CUDA out of memory"),
-                (11, "error", "Traceback (most recent call last):"),
+                (2, LogSeverity::Warn, "WARNING slow batch 1"),
+                (3, LogSeverity::Warn, "WARNING slow batch 2"),
+                (4, LogSeverity::Warn, "WARNING slow batch 3"),
+                (10, LogSeverity::Error, "ERROR CUDA out of memory"),
+                (11, LogSeverity::Error, "Traceback (most recent call last):"),
             ]
         );
+        let serialized = serde_json::to_value(&app.lines).expect("serialize log lines");
+        assert_eq!(serialized[0]["severity"], "warning");
+        assert_eq!(serialized[3]["severity"], "error");
         // The counts are the ones the files inventory states for the log.
         let entry = model
             .files_inventory
@@ -5653,11 +5682,11 @@ mod tests {
         let lanes = build_service_lanes(Some(&state), 1000, 1015);
         assert_eq!(lanes.len(), 2);
         assert_eq!(lanes[0].service, "server");
-        assert_eq!(lanes[0].status, "stopped");
+        assert_eq!(lanes[0].status, ServiceLaneStatus::Stopped);
         assert_eq!(lanes[0].exit_code, Some(143));
         assert_eq!(lanes[0].readiness_probe, Some(true));
         assert_eq!(lanes[1].service, "client");
-        assert_eq!(lanes[1].status, "exited");
+        assert_eq!(lanes[1].status, ServiceLaneStatus::Exited);
         assert!(service_outcome_clause(&lanes, true).is_none());
     }
 
@@ -6199,7 +6228,7 @@ mod tests {
             label: "app".to_string(),
             lines: vec![ReportLogFindingLine {
                 line_number: 1,
-                severity: "error",
+                severity: LogSeverity::Error,
                 text: format!("error {canary} on secret-integ-node"),
             }],
             error_lines: 1,
@@ -6879,7 +6908,7 @@ mod tests {
         fail_snap.scheduler.failed = true;
         let failed_lane = ReportServiceLane {
             service: "trainer".to_string(),
-            status: "failed".to_string(),
+            status: ServiceLaneStatus::Failed,
             start_rel_s: 0.0,
             ready_rel_s: None,
             end_rel_s: 30.0,

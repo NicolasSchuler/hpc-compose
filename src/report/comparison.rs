@@ -146,6 +146,72 @@ pub(crate) struct ConfounderSummary {
     pub(crate) differs_between_groups: bool,
 }
 
+/// Interval estimation kind for a factor-level [`MetricContrast`].
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum IntervalKind {
+    /// Two-sided 95 % Welch confidence interval (`n >= 3` per level).
+    WelchCi95,
+    /// Pairwise min/max range (`n < 3` on at least one level, not 1 vs 1).
+    PairwiseRange,
+    /// Single run per level (no interval).
+    SinglePair,
+}
+
+/// Percentage interval computation method for [`MetricContrast`].
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PctIntervalMethod {
+    /// Log-ratio Welch 95 % CI on strictly positive non-percentage metrics.
+    LogRatioWelch,
+    /// Linear scaling fallback / pairwise range scaling.
+    LinearApprox,
+}
+
+/// Closed identifier of the comparison verdict sentence.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum VerdictId {
+    Significant,
+    NoDifference,
+    RangeOnly,
+    SinglePair,
+    Confounded,
+    TooFewRuns,
+    NoFactor,
+    SingleLevel,
+    NoMetrics,
+}
+
+/// Closed visual/semantic status of a [`ComparisonVerdict`].
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum VerdictStatus {
+    Significant,
+    Confounded,
+    Inconclusive,
+    NoDifference,
+}
+
+/// Statistical summary kind for a [`MetricAggregate`].
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AggregateSummaryKind {
+    Ci95,
+    RangeOnly,
+    IndividualOnly,
+    NotComparable,
+}
+
+/// Overlay telemetry series identifier for [`OverlapNote`].
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum OverlayMetricKind {
+    GpuUtilPct,
+    GpuPowerW,
+    VramUsedGib,
+}
+
 /// Treatment-versus-baseline difference of one metric between two levels of
 /// the primary factor, over counted runs only.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -169,7 +235,7 @@ pub(crate) struct MetricContrast {
     /// `welch_ci95` (both levels have at least
     /// [`MIN_RUNS_PER_LEVEL_FOR_CI`] runs), `pairwise_range`, or
     /// `single_pair` (one run per level, no interval).
-    pub(crate) interval_kind: String,
+    pub(crate) interval_kind: IntervalKind,
     /// Bounds on `treatment − baseline` in metric units.
     pub(crate) interval_low: Option<f64>,
     pub(crate) interval_high: Option<f64>,
@@ -183,7 +249,7 @@ pub(crate) struct MetricContrast {
     /// `"log_ratio_welch"` for Welch 95 % ratio intervals on positive metrics,
     /// or `"linear_approx"` for linear scaling fallback / pairwise ranges.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) pct_interval_method: Option<String>,
+    pub(crate) pct_interval_method: Option<PctIntervalMethod>,
     /// Runs the baseline level lacks for a Welch 95 % interval.
     pub(crate) runs_to_add_base: usize,
     /// Runs the treatment level lacks for a Welch 95 % interval.
@@ -210,9 +276,9 @@ pub(crate) struct ComparisonVerdict {
     /// Which sentence this is: `significant`, `no_difference`, `range_only`,
     /// `single_pair`, `confounded`, `too_few_runs`, `no_factor`,
     /// `single_level`, or `no_metrics`.
-    pub(crate) id: String,
+    pub(crate) id: VerdictId,
     /// `significant`, `confounded`, `inconclusive`, or `no_difference`.
-    pub(crate) status: String,
+    pub(crate) status: VerdictStatus,
     /// The verdict as one sentence that reads on its own.
     pub(crate) headline: String,
     /// What is missing for a firmer statement; empty when nothing is.
@@ -317,7 +383,7 @@ pub(crate) struct MetricAggregate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) max: Option<f64>,
     /// `"ci95"`, `"range_only"`, `"individual_only"`, or `"not_comparable"`.
-    pub(crate) summary_kind: String,
+    pub(crate) summary_kind: AggregateSummaryKind,
     /// True when a counted run's value of this total is a lower bound.
     pub(crate) lower_bound: bool,
 }
@@ -328,7 +394,7 @@ pub(crate) struct MetricAggregate {
 pub(crate) struct OverlapNote {
     /// The trace it is about: `gpu_util_pct`, `gpu_power_w` or
     /// `vram_used_gib`, as the field of [`AlignedOverlayRun`] is named.
-    pub(crate) metric: &'static str,
+    pub(crate) metric: OverlayMetricKind,
     pub(crate) text: String,
 }
 
@@ -2188,17 +2254,21 @@ fn metric_contrast(
             let df = se2.powi(2)
                 / (se_treat.powi(2) / (n_treat - 1) as f64 + se_base.powi(2) / (n_base - 1) as f64);
             let half = student_t_975((df.floor() as usize).max(1)) * se2.sqrt();
-            ("welch_ci95", Some(diff - half), Some(diff + half))
+            (
+                IntervalKind::WelchCi95,
+                Some(diff - half),
+                Some(diff + half),
+            )
         } else {
-            ("welch_ci95", Some(diff), Some(diff))
+            (IntervalKind::WelchCi95, Some(diff), Some(diff))
         }
     } else if n_base == 1 && n_treat == 1 {
-        ("single_pair", None, None)
+        (IntervalKind::SinglePair, None, None)
     } else {
         let (base_min, base_max) = min_max(base);
         let (treat_min, treat_max) = min_max(treat);
         (
-            "pairwise_range",
+            IntervalKind::PairwiseRange,
             Some(treat_min - base_max),
             Some(treat_max - base_min),
         )
@@ -2216,24 +2286,24 @@ fn metric_contrast(
             .map(|b| round4(b / mean_base.abs() * 100.0))
     };
     let (interval_low_pct, interval_high_pct, pct_interval_method) =
-        if interval_kind == "welch_ci95" && spec.unit != "%" {
+        if interval_kind == IntervalKind::WelchCi95 && spec.unit != "%" {
             if let Some((lo_pct, hi_pct)) = log_ratio_welch_ci95_pct(base, treat) {
                 (
                     Some(lo_pct),
                     Some(hi_pct),
-                    Some("log_ratio_welch".to_string()),
+                    Some(PctIntervalMethod::LogRatioWelch),
                 )
             } else {
                 let lo = as_pct(interval_low);
                 let hi = as_pct(interval_high);
-                let method = lo.and(hi).map(|_| "linear_approx".to_string());
+                let method = lo.and(hi).map(|_| PctIntervalMethod::LinearApprox);
                 (lo, hi, method)
             }
         } else {
             let lo = as_pct(interval_low);
             let hi = as_pct(interval_high);
             let method = (spec.unit != "%" && lo.is_some() && hi.is_some())
-                .then(|| "linear_approx".to_string());
+                .then_some(PctIntervalMethod::LinearApprox);
             (lo, hi, method)
         };
     Some(MetricContrast {
@@ -2250,7 +2320,7 @@ fn metric_contrast(
         delta_pct: (mean_base != 0.0).then(|| round4(diff / mean_base.abs() * 100.0)),
         speedup_x: (spec.duration && mean_base > 0.0 && mean_treat > 0.0)
             .then(|| round4(mean_base / mean_treat)),
-        interval_kind: interval_kind.to_string(),
+        interval_kind,
         interval_low: interval_low.map(round4),
         interval_high: interval_high.map(round4),
         interval_low_pct,
@@ -2294,10 +2364,10 @@ fn runs_phrase(c: &MetricContrast) -> String {
 /// points for a metric that is itself a percentage, metric units when the
 /// baseline mean is zero). `None` for a single pair, which has no interval.
 pub(crate) fn interval_phrase(c: &MetricContrast) -> Option<String> {
-    let lead = match c.interval_kind.as_str() {
-        "welch_ci95" => "95 % CI",
-        "pairwise_range" => "range",
-        _ => return None,
+    let lead = match c.interval_kind {
+        IntervalKind::WelchCi95 => "95 % CI",
+        IntervalKind::PairwiseRange => "range",
+        IntervalKind::SinglePair => return None,
     };
     let (low, high) = (c.interval_low?, c.interval_high?);
     let (low, high, unit) = if c.unit == "%" {
@@ -2395,7 +2465,7 @@ fn certainty_parenthesis(c: &MetricContrast) -> String {
 /// ratio CIs, the log-ratio percentage bounds so opposite-sign intervals
 /// (such as strongly bimodal positive distributions) never claim significance.
 fn excludes_zero(c: &MetricContrast) -> bool {
-    if c.interval_kind != "welch_ci95" {
+    if c.interval_kind != IntervalKind::WelchCi95 {
         return false;
     }
     let abs_bounds = c.interval_low.zip(c.interval_high);
@@ -2485,7 +2555,13 @@ fn no_factor_verdict(hint: FactorHint<'_>) -> ComparisonVerdict {
             listed_paths(candidates)
         ),
     };
-    verdict("no_factor", "inconclusive", headline, detail, Vec::new())
+    verdict(
+        VerdictId::NoFactor,
+        VerdictStatus::Inconclusive,
+        headline,
+        detail,
+        Vec::new(),
+    )
 }
 
 struct VerdictInputs<'a> {
@@ -2541,15 +2617,15 @@ fn append_verdict_context(
 }
 
 fn verdict(
-    id: &str,
-    status: &str,
+    id: VerdictId,
+    status: VerdictStatus,
     headline: String,
     detail: String,
     reasons: Vec<String>,
 ) -> ComparisonVerdict {
     ComparisonVerdict {
-        id: id.to_string(),
-        status: status.to_string(),
+        id,
+        status,
         headline,
         detail,
         reasons,
@@ -2580,8 +2656,8 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
         .collect();
     if included < 2 {
         return verdict(
-            "too_few_runs",
-            "inconclusive",
+            VerdictId::TooFewRuns,
+            VerdictStatus::Inconclusive,
             format!(
                 "Too few runs to compare: {included} of {total} {} counted, and at least two are \
                  needed.",
@@ -2597,8 +2673,8 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
     let factor = factor_short_name(factor_path);
     if inputs.groups.populated_level_count() < 2 {
         return verdict(
-            "single_level",
-            "inconclusive",
+            VerdictId::SingleLevel,
+            VerdictStatus::Inconclusive,
             format!("Every counted run uses the same {factor}, so there is nothing to compare."),
             String::new(),
             exclusion_reasons,
@@ -2611,8 +2687,8 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
         .collect();
     let Some(first) = primary.first().copied() else {
         return verdict(
-            "no_metrics",
-            "inconclusive",
+            VerdictId::NoMetrics,
+            VerdictStatus::Inconclusive,
             format!(
                 "Wall time, GPU energy and GPU utilization are missing for at least one {factor} \
                  level, so the levels cannot be compared."
@@ -2699,7 +2775,7 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
                 format!("{} and the {others} listed", plain.join(", ")),
             )
         };
-        let scope = if first.interval_kind == "single_pair" {
+        let scope = if first.interval_kind == IntervalKind::SinglePair {
             "in this one pair of runs"
         } else {
             "in these runs"
@@ -2709,8 +2785,8 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
             detail.push_str(&format!(" For a 95 % CI, also add {needed}."));
         }
         return verdict(
-            "confounded",
-            "confounded",
+            VerdictId::Confounded,
+            VerdictStatus::Confounded,
             format!(
                 "{} {scope}{}, but {named_text} also differ{} between the two groups, so the {} \
                  cannot be attributed to {factor} alone.",
@@ -2779,12 +2855,14 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
             .collect();
         let ci_unclear: Vec<String> = pair
             .iter()
-            .filter(|c| !c.confounded && !excludes_zero(c) && c.interval_kind == "welch_ci95")
+            .filter(|c| {
+                !c.confounded && !excludes_zero(c) && c.interval_kind == IntervalKind::WelchCi95
+            })
             .map(|c| c.prose_label.clone())
             .collect();
         let underpowered: Vec<String> = pair
             .iter()
-            .filter(|c| !c.confounded && c.interval_kind != "welch_ci95")
+            .filter(|c| !c.confounded && c.interval_kind != IntervalKind::WelchCi95)
             .map(|c| c.prose_label.clone())
             .collect();
         let confounded_others: Vec<String> = pair
@@ -2869,8 +2947,8 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
             )
         };
         return verdict(
-            "significant",
-            "significant",
+            VerdictId::Significant,
+            VerdictStatus::Significant,
             headline,
             detail,
             evidence_lines,
@@ -2879,14 +2957,14 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
     let ci_metrics: Vec<&MetricContrast> = pair
         .iter()
         .copied()
-        .filter(|c| !c.confounded && c.interval_kind == "welch_ci95")
+        .filter(|c| !c.confounded && c.interval_kind == IntervalKind::WelchCi95)
         .collect();
-    if first.interval_kind == "welch_ci95" && !ci_metrics.is_empty() {
+    if first.interval_kind == IntervalKind::WelchCi95 && !ci_metrics.is_empty() {
         let labels: Vec<String> = ci_metrics.iter().map(|c| c.prose_label.clone()).collect();
         let underpowered: Vec<&MetricContrast> = pair
             .iter()
             .copied()
-            .filter(|c| !c.confounded && c.interval_kind != "welch_ci95")
+            .filter(|c| !c.confounded && c.interval_kind != IntervalKind::WelchCi95)
             .collect();
         let confounded_others: Vec<String> = pair
             .iter()
@@ -2931,8 +3009,8 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
             pair_sampling_warning.as_deref(),
         );
         return verdict(
-            "no_difference",
-            "no_difference",
+            VerdictId::NoDifference,
+            VerdictStatus::NoDifference,
             format!(
                 "No clear difference between {factor}={} and {factor}={}: the 95 % Welch \
                  interval{} for {} include{} zero ({}).",
@@ -2947,7 +3025,7 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
             evidence_lines,
         );
     }
-    if first.interval_kind == "single_pair" {
+    if first.interval_kind == IntervalKind::SinglePair {
         let detail = match needed {
             Some(n) => format!(
                 "One run per level shows a difference, not how certain it is: add {n} for a 95 % \
@@ -2961,8 +3039,8 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
             pair_sampling_warning.as_deref(),
         );
         return verdict(
-            "single_pair",
-            "inconclusive",
+            VerdictId::SinglePair,
+            VerdictStatus::Inconclusive,
             format!(
                 "{} in this one pair of runs.",
                 observed_difference(first, &factor)
@@ -2981,8 +3059,8 @@ fn build_verdict(inputs: &VerdictInputs<'_>) -> ComparisonVerdict {
         pair_sampling_warning.as_deref(),
     );
     verdict(
-        "range_only",
-        "inconclusive",
+        VerdictId::RangeOnly,
+        VerdictStatus::Inconclusive,
         format!(
             "{} in these runs{}.",
             observed_difference(first, &factor),
@@ -3014,15 +3092,15 @@ fn describe_contrast(c: &MetricContrast) -> String {
             .unwrap_or_default()
     };
     let bound_unit = if percentage { "pp" } else { c.unit.as_str() };
-    let interval = match (c.interval_kind.as_str(), c.interval_low, c.interval_high) {
-        ("welch_ci95", Some(lo), Some(hi)) => {
+    let interval = match (c.interval_kind, c.interval_low, c.interval_high) {
+        (IntervalKind::WelchCi95, Some(lo), Some(hi)) => {
             format!(
                 ", 95 % CI {} … {} {bound_unit}",
                 signed(lo, 2),
                 signed(hi, 2)
             )
         }
-        ("pairwise_range", Some(lo), Some(hi)) => {
+        (IntervalKind::PairwiseRange, Some(lo), Some(hi)) => {
             format!(", range {} … {} {bound_unit}", signed(lo, 2), signed(hi, 2))
         }
         _ => ", single pair".to_string(),
@@ -3784,7 +3862,7 @@ fn compute_metric_aggregate(
         ci95_half_width: None,
         min: None,
         max: None,
-        summary_kind: "individual_only".to_string(),
+        summary_kind: AggregateSummaryKind::IndividualOnly,
         lower_bound: any_lower_bound(metric, &contributors),
     };
 
@@ -3794,7 +3872,7 @@ fn compute_metric_aggregate(
         return MetricAggregate {
             comparable: false,
             not_comparable_reason: Some(reason),
-            summary_kind: "not_comparable".to_string(),
+            summary_kind: AggregateSummaryKind::NotComparable,
             ..blank
         };
     }
@@ -3804,7 +3882,7 @@ fn compute_metric_aggregate(
         return MetricAggregate {
             comparable: false,
             not_comparable_reason: Some(reason),
-            summary_kind: "not_comparable".to_string(),
+            summary_kind: AggregateSummaryKind::NotComparable,
             ..blank
         };
     }
@@ -3830,7 +3908,7 @@ fn compute_metric_aggregate(
     if k < MIN_RUNS_PER_LEVEL_FOR_CI {
         // Never a 95 % CI below three runs: the range only.
         return MetricAggregate {
-            summary_kind: "range_only".to_string(),
+            summary_kind: AggregateSummaryKind::RangeOnly,
             ..described
         };
     }
@@ -3841,7 +3919,7 @@ fn compute_metric_aggregate(
     MetricAggregate {
         std_dev: Some(round4(std_dev)),
         ci95_half_width: Some(round4(ci95)),
-        summary_kind: "ci95".to_string(),
+        summary_kind: AggregateSummaryKind::Ci95,
         ..described
     }
 }
@@ -4031,10 +4109,12 @@ fn level_means(
 /// observed points), whose lines would otherwise hide each other.
 fn overlap_notes(runs: &[AlignedOverlayRun]) -> Vec<OverlapNote> {
     type Pick = fn(&AlignedOverlayRun) -> &Vec<Option<f64>>;
-    let metrics: [(&'static str, &str, Pick); 3] = [
-        ("gpu_util_pct", "GPU %", |r| &r.gpu_util_pct),
-        ("gpu_power_w", "Power W", |r| &r.gpu_power_w),
-        ("vram_used_gib", "VRAM GiB", |r| &r.vram_used_gib),
+    let metrics: [(OverlayMetricKind, &str, Pick); 3] = [
+        (OverlayMetricKind::GpuUtilPct, "GPU %", |r| &r.gpu_util_pct),
+        (OverlayMetricKind::GpuPowerW, "Power W", |r| &r.gpu_power_w),
+        (OverlayMetricKind::VramUsedGib, "VRAM GiB", |r| {
+            &r.vram_used_gib
+        }),
     ];
     let mut notes = Vec::new();
     for (metric, label, pick) in metrics {
@@ -4492,12 +4572,12 @@ mod tests {
         );
         assert_eq!((wall.n_base, wall.n_treat), (1, 2));
         assert_eq!((wall.runs_to_add_base, wall.runs_to_add_treat), (2, 1));
-        assert_eq!(wall.interval_kind, "pairwise_range");
+        assert_eq!(wall.interval_kind, IntervalKind::PairwiseRange);
         assert!(wall.confounded);
         assert_eq!(model.contrasts.len(), 6);
 
-        assert_eq!(model.verdict.id, "confounded");
-        assert_eq!(model.verdict.status, "confounded");
+        assert_eq!(model.verdict.id, VerdictId::Confounded);
+        assert_eq!(model.verdict.status, VerdictStatus::Confounded);
         assert!(
             model.verdict.headline.starts_with("Wall time is ")
                 && model
@@ -4543,7 +4623,7 @@ mod tests {
             !overlay
                 .overlap_notes
                 .iter()
-                .any(|n| n.metric == "gpu_power_w")
+                .any(|n| n.metric == OverlayMetricKind::GpuPowerW)
         );
 
         // Aggregates keep their contract.
@@ -4553,7 +4633,7 @@ mod tests {
             .find(|a| a.metric == "gpu_energy_wh" && a.group_label == "all included runs")
             .unwrap();
         assert_eq!((energy.included_count, energy.total_count), (3, 4));
-        assert_eq!(energy.summary_kind, "ci95");
+        assert_eq!(energy.summary_kind, AggregateSummaryKind::Ci95);
         assert!(!energy.lower_bound);
         let per_level: Vec<&str> = model
             .aggregates
@@ -4584,7 +4664,7 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(welch.interval_kind, "welch_ci95");
+        assert_eq!(welch.interval_kind, IntervalKind::WelchCi95);
         assert_eq!((welch.mean_base, welch.mean_treat), (12.0, 6.0));
         assert_eq!(welch.delta_pct, Some(-50.0));
         assert_eq!(welch.speedup_x, Some(2.0));
@@ -4597,8 +4677,8 @@ mod tests {
         // Log-ratio Welch 95 % CI on strictly positive values respects
         // denominator variance and stays above −100 %.
         assert_eq!(
-            welch.pct_interval_method.as_deref(),
-            Some("log_ratio_welch")
+            welch.pct_interval_method,
+            Some(PctIntervalMethod::LogRatioWelch)
         );
         let (expected_lo_pct, expected_hi_pct) =
             log_ratio_welch_ci95_pct(&[10.0, 12.0, 14.0], &[5.0, 6.0, 7.0]).unwrap();
@@ -4627,7 +4707,7 @@ mod tests {
         );
 
         let range = metric_contrast(spec, ("a", &[10.0, 20.0]), ("b", &[12.0]), true).unwrap();
-        assert_eq!(range.interval_kind, "pairwise_range");
+        assert_eq!(range.interval_kind, IntervalKind::PairwiseRange);
         assert_eq!(
             (range.interval_low, range.interval_high),
             (Some(-8.0), Some(2.0))
@@ -4652,7 +4732,7 @@ mod tests {
 
         let energy = &metric_specs()[1].spec;
         let pair = metric_contrast(energy, ("a", &[0.0]), ("b", &[4.0]), false).unwrap();
-        assert_eq!(pair.interval_kind, "single_pair");
+        assert_eq!(pair.interval_kind, IntervalKind::SinglePair);
         assert_eq!((pair.interval_low, pair.interval_high), (None, None));
         assert_eq!(pair.delta_pct, None, "zero baseline has no relative change");
         assert_eq!(pair.speedup_x, None, "energy is not a duration");
@@ -4716,8 +4796,8 @@ mod tests {
         ];
         let v = analyze(TP, &lonely, &[]).verdict;
         assert_eq!(
-            (v.id.as_str(), v.status.as_str()),
-            ("too_few_runs", "inconclusive")
+            (v.id, v.status),
+            (VerdictId::TooFewRuns, VerdictStatus::Inconclusive)
         );
         assert_eq!(
             v.headline,
@@ -4730,7 +4810,7 @@ mod tests {
             level_run("2", "2", 9.0, true),
         ];
         let v = analyze(None, &pair, &[]).verdict;
-        assert_eq!(v.id, "no_factor");
+        assert_eq!(v.id, VerdictId::NoFactor);
         assert_eq!(
             v.headline,
             "No primary factor is selected, so the runs are described but not compared."
@@ -4745,7 +4825,7 @@ mod tests {
             level_run("2", "1", 9.0, true),
         ];
         let v = analyze(TP, &same, &[]).verdict;
-        assert_eq!(v.id, "single_level");
+        assert_eq!(v.id, VerdictId::SingleLevel);
         assert_eq!(
             v.headline,
             "Every counted run uses the same TP, so there is nothing to compare."
@@ -4758,7 +4838,7 @@ mod tests {
             run.gpu_util_mean_pct = None;
         }
         let v = analyze(TP, &blank, &[]).verdict;
-        assert_eq!(v.id, "no_metrics");
+        assert_eq!(v.id, VerdictId::NoMetrics);
         assert!(v.headline.contains("missing for at least one TP level"));
     }
 
@@ -4769,8 +4849,8 @@ mod tests {
         let analysis = analyze(TP, &separated(), &[]);
         let v = &analysis.verdict;
         assert_eq!(
-            (v.id.as_str(), v.status.as_str()),
-            ("significant", "significant")
+            (v.id, v.status),
+            (VerdictId::Significant, VerdictStatus::Significant)
         );
         assert_eq!(
             v.headline,
@@ -4788,7 +4868,7 @@ mod tests {
             analysis
                 .contrasts
                 .iter()
-                .all(|c| c.interval_kind == "welch_ci95")
+                .all(|c| c.interval_kind == IntervalKind::WelchCi95)
         );
 
         // With a Welch interval on every metric and none excluding zero the
@@ -4803,8 +4883,8 @@ mod tests {
         ];
         let v = analyze(TP, &overlapping, &[]).verdict;
         assert_eq!(
-            (v.id.as_str(), v.status.as_str()),
-            ("no_difference", "no_difference")
+            (v.id, v.status),
+            (VerdictId::NoDifference, VerdictStatus::NoDifference)
         );
         assert_eq!(
             v.headline,
@@ -4817,8 +4897,8 @@ mod tests {
     fn verdict_states_the_range_and_the_runs_to_add_below_three_runs_per_level() {
         let v = analyze(TP, &few(), &[]).verdict;
         assert_eq!(
-            (v.id.as_str(), v.status.as_str()),
-            ("range_only", "inconclusive")
+            (v.id, v.status),
+            (VerdictId::RangeOnly, VerdictStatus::Inconclusive)
         );
         assert_eq!(
             v.headline,
@@ -4840,7 +4920,7 @@ mod tests {
             level_run("5", "2", 52.0, true),
         ];
         let analysis = analyze(TP, &uneven, &[]);
-        assert_eq!(analysis.verdict.id, "range_only");
+        assert_eq!(analysis.verdict.id, VerdictId::RangeOnly);
         assert_eq!(
             analysis.verdict.detail,
             "Too few runs for a 95 % CI: add 1 TP=2 run."
@@ -4849,7 +4929,7 @@ mod tests {
             analysis
                 .contrasts
                 .iter()
-                .all(|c| c.interval_kind == "pairwise_range")
+                .all(|c| c.interval_kind == IntervalKind::PairwiseRange)
         );
 
         let pair = [
@@ -4858,8 +4938,8 @@ mod tests {
         ];
         let v = analyze(TP, &pair, &[]).verdict;
         assert_eq!(
-            (v.id.as_str(), v.status.as_str()),
-            ("single_pair", "inconclusive")
+            (v.id, v.status),
+            (VerdictId::SinglePair, VerdictStatus::Inconclusive)
         );
         assert_eq!(
             v.headline,
@@ -4948,7 +5028,7 @@ mod tests {
             rejected.reason,
             "is not set in job 94002 and has one value in the other runs"
         );
-        assert_eq!(m.verdict.id, "no_factor");
+        assert_eq!(m.verdict.id, VerdictId::NoFactor);
         assert_eq!(
             m.verdict.headline,
             "The runs are described but not compared: --factor services.app.environment.TP_SIZE \
@@ -5013,7 +5093,7 @@ mod tests {
         rows.push(matrix_row("resources", "x-slurm.gpus", &split("1", "4")));
         let analysis = analyze(TP, &few(), &rows);
         let v = &analysis.verdict;
-        assert_eq!(v.id, "confounded");
+        assert_eq!(v.id, VerdictId::Confounded);
         assert!(
             v.headline.contains(
                 ", but the GPU model, x-slurm.gpus and 31 other recorded fields also differ \
@@ -5058,8 +5138,8 @@ mod tests {
         assert!(analysis.contrasts.iter().all(|c| c.confounded));
         let v = &analysis.verdict;
         assert_eq!(
-            (v.id.as_str(), v.status.as_str()),
-            ("confounded", "confounded")
+            (v.id, v.status),
+            (VerdictId::Confounded, VerdictStatus::Confounded)
         );
         assert_eq!(
             v.headline,
@@ -5091,8 +5171,8 @@ mod tests {
         );
         let v = analyze(TP, &separated(), &[split]).verdict;
         assert_eq!(
-            (v.id.as_str(), v.status.as_str()),
-            ("confounded", "confounded")
+            (v.id, v.status),
+            (VerdictId::Confounded, VerdictStatus::Confounded)
         );
         assert!(
             v.headline.starts_with(
@@ -5143,7 +5223,7 @@ mod tests {
         );
         let analysis = analyze(TP, &balanced_runs, &[balanced]);
         assert!(analysis.contrasts.iter().all(|c| !c.confounded));
-        assert_eq!(analysis.verdict.id, "range_only");
+        assert_eq!(analysis.verdict.id, VerdictId::RangeOnly);
         assert_eq!(
             analysis.confounder_count, 1,
             "listed, but not between groups"
@@ -5337,7 +5417,7 @@ mod tests {
         assert!(analysis.factor_rows[0].differs_among_included);
         assert_eq!(analysis.confounder_count, 0);
         assert_eq!(analysis.measurement_tolerance_count, 1);
-        assert_eq!(analysis.verdict.id, "significant");
+        assert_eq!(analysis.verdict.id, VerdictId::Significant);
         assert!(analysis.contrasts.iter().all(|c| !c.confounded));
 
         // A tail of 40 s on one run of level 2 is beyond max(10 s, 1 % of
@@ -5355,7 +5435,7 @@ mod tests {
         );
         assert_eq!(analysis.confounders[0].plain_label, "unobserved tail");
         assert_eq!(analysis.measurement_tolerance_count, 0);
-        assert_eq!(analysis.verdict.id, "confounded");
+        assert_eq!(analysis.verdict.id, VerdictId::Confounded);
         assert!(
             analysis
                 .verdict
@@ -5371,7 +5451,7 @@ mod tests {
         let reduced = analyze_selection(&[long_tail], TP, two_candidates(), &runs, &selection);
         assert_eq!(reduced.factor_rows[0].role, FactorRole::MeasurementQuality);
         assert_eq!(reduced.confounder_count, 0);
-        assert_eq!(reduced.verdict.id, "range_only");
+        assert_eq!(reduced.verdict.id, VerdictId::RangeOnly);
         assert_eq!(
             reduced.verdict.detail,
             "Too few runs for a 95 % CI: add 1 TP=2 run."
@@ -5381,8 +5461,8 @@ mod tests {
                 .aggregates
                 .iter()
                 .find(|a| a.metric == "wall_seconds" && a.group_label == "factor=2")
-                .map(|a| (a.included_count, a.total_count, a.summary_kind.as_str())),
-            Some((2, 3, "range_only"))
+                .map(|a| (a.included_count, a.total_count, a.summary_kind)),
+            Some((2, 3, AggregateSummaryKind::RangeOnly))
         );
     }
 
@@ -5854,7 +5934,7 @@ mod tests {
         assert_eq!(
             notes,
             [OverlapNote {
-                metric: "gpu_util_pct",
+                metric: OverlayMetricKind::GpuUtilPct,
                 text: "Runs a and b have identical GPU % traces; their lines overlap.".to_string(),
             }]
         );
@@ -5876,7 +5956,7 @@ mod tests {
         let r1 = mk_inc("1", 1.0, 10.0, true);
         let r2 = mk_inc("2", 1.0, 14.0, true);
         let agg2 = compute_metric_aggregate(energy, "all", &[&r1, &r2], 2);
-        assert_eq!(agg2.summary_kind, "range_only");
+        assert_eq!(agg2.summary_kind, AggregateSummaryKind::RangeOnly);
         assert!(agg2.ci95_half_width.is_none());
         assert_eq!(agg2.min, Some(10.0));
         assert_eq!(agg2.max, Some(14.0));
@@ -5885,7 +5965,7 @@ mod tests {
         // n = 3 -> exact t(0.975, 2) = 4.302653 95% CI.
         let r3 = mk_inc("3", 1.0, 12.0, true);
         let agg3 = compute_metric_aggregate(energy, "all", &[&r1, &r2, &r3], 4);
-        assert_eq!(agg3.summary_kind, "ci95");
+        assert_eq!(agg3.summary_kind, AggregateSummaryKind::Ci95);
         assert_eq!(agg3.included_count, 3);
         assert_eq!(agg3.total_count, 4);
         // s = 2.0, ci95 = 4.302653 * 2.0 / sqrt(3) = 4.968276
@@ -5897,7 +5977,7 @@ mod tests {
         let r_partial = mk_inc("4", 0.60, 8.0, true);
         let agg_uneq = compute_metric_aggregate(energy, "all", &[&r1, &r_partial], 2);
         assert!(!agg_uneq.comparable);
-        assert_eq!(agg_uneq.summary_kind, "not_comparable");
+        assert_eq!(agg_uneq.summary_kind, AggregateSummaryKind::NotComparable);
         assert_eq!(
             agg_uneq.not_comparable_reason.as_deref(),
             Some("not comparable (telemetry uptime differs: 60.0 … 100.0 %)")
@@ -5923,11 +6003,11 @@ mod tests {
 
         // n = 0 and n = 1 individual_only paths.
         let agg0 = compute_metric_aggregate(energy, "all", &[], 2);
-        assert_eq!(agg0.summary_kind, "individual_only");
+        assert_eq!(agg0.summary_kind, AggregateSummaryKind::IndividualOnly);
         assert!(agg0.mean.is_none());
 
         let agg1 = compute_metric_aggregate(energy, "all", &[&r1], 2);
-        assert_eq!(agg1.summary_kind, "individual_only");
+        assert_eq!(agg1.summary_kind, AggregateSummaryKind::IndividualOnly);
         assert_eq!(agg1.mean, Some(10.0));
 
         // Unknown uptime on an uptime-sensitive metric fails closed when k >= 2.
@@ -5937,7 +6017,10 @@ mod tests {
         };
         let agg_unknown = compute_metric_aggregate(energy, "all", &[&r1, &r_unknown], 2);
         assert!(!agg_unknown.comparable);
-        assert_eq!(agg_unknown.summary_kind, "not_comparable");
+        assert_eq!(
+            agg_unknown.summary_kind,
+            AggregateSummaryKind::NotComparable
+        );
         assert!(
             agg_unknown
                 .not_comparable_reason
@@ -6141,7 +6224,7 @@ mod tests {
             ),
         ];
         let three_a = analyze(TP, &three_levels, &rows);
-        assert_eq!(three_a.verdict.id, "confounded");
+        assert_eq!(three_a.verdict.id, VerdictId::Confounded);
         assert!(
             three_a.verdict.headline.contains("GPU model"),
             "{}",
@@ -6189,7 +6272,7 @@ mod tests {
             }
         }
         let mixed_a = analyze(TP, &mixed, &[]);
-        assert_eq!(mixed_a.verdict.id, "no_difference");
+        assert_eq!(mixed_a.verdict.id, VerdictId::NoDifference);
         assert!(
             !mixed_a.verdict.detail.contains("add ."),
             "{}",
@@ -6708,7 +6791,7 @@ mod tests {
 
         let analysis = analyze(Some("runtime.backend"), &runs, &rows);
         assert_eq!(analysis.confounder_count, 0, "{:?}", analysis.confounders);
-        assert_eq!(analysis.verdict.id, "range_only");
+        assert_eq!(analysis.verdict.id, VerdictId::RangeOnly);
         assert!(
             !analysis
                 .verdict
@@ -6740,7 +6823,7 @@ mod tests {
         ));
         let confounded = analyze(Some("runtime.backend"), &runs, &with_real);
         assert_eq!(confounded.confounder_count, 1);
-        assert_eq!(confounded.verdict.id, "confounded");
+        assert_eq!(confounded.verdict.id, VerdictId::Confounded);
         assert!(
             confounded.verdict.headline.contains("vllm registry digest"),
             "{}",
@@ -6821,7 +6904,7 @@ mod tests {
                 !agg.comparable,
                 "{withheld} aggregate must be not_comparable"
             );
-            assert_eq!(agg.summary_kind, "not_comparable");
+            assert_eq!(agg.summary_kind, AggregateSummaryKind::NotComparable);
             assert!(
                 agg.not_comparable_reason
                     .as_deref()
@@ -6830,7 +6913,7 @@ mod tests {
                 agg.not_comparable_reason
             );
         }
-        assert_eq!(analysis.verdict.id, "no_difference");
+        assert_eq!(analysis.verdict.id, VerdictId::NoDifference);
         assert!(
             analysis
                 .sampling_interval_warning
@@ -6891,7 +6974,7 @@ mod tests {
                     !agg.comparable,
                     "{withheld} ({group_label}) must be not_comparable"
                 );
-                assert_eq!(agg.summary_kind, "not_comparable");
+                assert_eq!(agg.summary_kind, AggregateSummaryKind::NotComparable);
                 assert_eq!(
                     agg.not_comparable_reason.as_deref(),
                     Some(
@@ -7262,8 +7345,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            high_var.pct_interval_method.as_deref(),
-            Some("log_ratio_welch")
+            high_var.pct_interval_method,
+            Some(PctIntervalMethod::LogRatioWelch)
         );
         assert!(
             high_var.interval_low_pct.unwrap() > -100.0,
@@ -7280,8 +7363,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            with_zero.pct_interval_method.as_deref(),
-            Some("linear_approx")
+            with_zero.pct_interval_method,
+            Some(PctIntervalMethod::LinearApprox)
         );
 
         // n = 2 per group hides Hedges' g.
@@ -7374,7 +7457,7 @@ mod tests {
         let wall = &metric_specs()[0].spec;
         let contrast = metric_contrast(wall, ("base", &base), ("treat", &treat), false)
             .expect("bimodal contrast");
-        assert_eq!(contrast.interval_kind, "welch_ci95");
+        assert_eq!(contrast.interval_kind, IntervalKind::WelchCi95);
         assert!(
             contrast.interval_high.is_some_and(|hi| hi < 0.0),
             "expected strictly negative arithmetic CI: {contrast:?}"
@@ -7557,7 +7640,7 @@ mod tests {
                 .any(|c| c.metric == "gpu_energy_wh" && c.treatment_level == "4"),
             "TP=4 vs TP=1 GPU energy contrast must be withheld"
         );
-        assert_eq!(partial.verdict.id, "significant");
+        assert_eq!(partial.verdict.id, VerdictId::Significant);
         assert!(
             !partial.verdict.detail.contains("were withheld")
                 && !partial.verdict.detail.contains("7 samples"),
@@ -7945,27 +8028,43 @@ mod tests {
 
         // 2. build_verdict: singular & plural underpowered + confounded_others (both significant and no_difference).
         let mk_contrast =
-            |metric: &str, prose: &str, kind: &str, sig: bool, conf: bool| MetricContrast {
+            |metric: &str, prose: &str, kind: IntervalKind, sig: bool, conf: bool| MetricContrast {
                 metric: metric.to_string(),
                 label: prose.to_string(),
                 prose_label: prose.to_string(),
                 unit: "s".to_string(),
                 baseline_level: "1".to_string(),
                 treatment_level: "2".to_string(),
-                n_base: if kind == "welch_ci95" { 3 } else { 2 },
-                n_treat: if kind == "welch_ci95" { 3 } else { 2 },
+                n_base: if kind == IntervalKind::WelchCi95 {
+                    3
+                } else {
+                    2
+                },
+                n_treat: if kind == IntervalKind::WelchCi95 {
+                    3
+                } else {
+                    2
+                },
                 mean_base: 100.0,
                 mean_treat: if sig { 50.0 } else { 99.0 },
                 delta_pct: Some(if sig { -50.0 } else { -1.0 }),
                 speedup_x: Some(if sig { 2.0 } else { 1.01 }),
-                interval_kind: kind.to_string(),
+                interval_kind: kind,
                 interval_low: Some(if sig { -60.0 } else { -10.0 }),
                 interval_high: Some(if sig { -40.0 } else { 8.0 }),
                 interval_low_pct: Some(if sig { -60.0 } else { -10.0 }),
                 interval_high_pct: Some(if sig { -40.0 } else { 8.0 }),
                 pct_interval_method: None,
-                runs_to_add_base: if kind == "welch_ci95" { 0 } else { 1 },
-                runs_to_add_treat: if kind == "welch_ci95" { 0 } else { 1 },
+                runs_to_add_base: if kind == IntervalKind::WelchCi95 {
+                    0
+                } else {
+                    1
+                },
+                runs_to_add_treat: if kind == IntervalKind::WelchCi95 {
+                    0
+                } else {
+                    1
+                },
                 hedges_g: None,
                 lower_bound: false,
                 base_lower_bound: false,
@@ -7983,12 +8082,24 @@ mod tests {
             selection: &sel,
             groups: &groups,
             contrasts: &[
-                mk_contrast("wall_seconds", "wall time", "welch_ci95", true, false),
-                mk_contrast("gpu_energy_wh", "GPU energy", "range", false, false),
+                mk_contrast(
+                    "wall_seconds",
+                    "wall time",
+                    IntervalKind::WelchCi95,
+                    true,
+                    false,
+                ),
+                mk_contrast(
+                    "gpu_energy_wh",
+                    "GPU energy",
+                    IntervalKind::PairwiseRange,
+                    false,
+                    false,
+                ),
                 mk_contrast(
                     "gpu_util_mean_pct",
                     "GPU utilization",
-                    "welch_ci95",
+                    IntervalKind::WelchCi95,
                     false,
                     true,
                 ),
@@ -7997,7 +8108,7 @@ mod tests {
             confounder_rows: &[],
             factor_consequence_labels: &[],
         });
-        assert_eq!(sig_singular.id, "significant");
+        assert_eq!(sig_singular.id, VerdictId::Significant);
         assert!(sig_singular.detail.contains("has too few runs"));
         assert!(sig_singular.detail.contains("is confounded"));
 
@@ -8008,12 +8119,24 @@ mod tests {
             selection: &sel,
             groups: &groups,
             contrasts: &[
-                mk_contrast("wall_seconds", "wall time", "welch_ci95", true, false),
-                mk_contrast("gpu_energy_wh", "GPU energy", "range", false, false),
+                mk_contrast(
+                    "wall_seconds",
+                    "wall time",
+                    IntervalKind::WelchCi95,
+                    true,
+                    false,
+                ),
+                mk_contrast(
+                    "gpu_energy_wh",
+                    "GPU energy",
+                    IntervalKind::PairwiseRange,
+                    false,
+                    false,
+                ),
                 mk_contrast(
                     "gpu_util_mean_pct",
                     "GPU utilization",
-                    "range",
+                    IntervalKind::PairwiseRange,
                     false,
                     false,
                 ),
@@ -8031,12 +8154,24 @@ mod tests {
             selection: &sel,
             groups: &groups,
             contrasts: &[
-                mk_contrast("wall_seconds", "wall time", "welch_ci95", true, false),
-                mk_contrast("gpu_energy_wh", "GPU energy", "welch_ci95", false, true),
+                mk_contrast(
+                    "wall_seconds",
+                    "wall time",
+                    IntervalKind::WelchCi95,
+                    true,
+                    false,
+                ),
+                mk_contrast(
+                    "gpu_energy_wh",
+                    "GPU energy",
+                    IntervalKind::WelchCi95,
+                    false,
+                    true,
+                ),
                 mk_contrast(
                     "gpu_util_mean_pct",
                     "GPU utilization",
-                    "welch_ci95",
+                    IntervalKind::WelchCi95,
                     false,
                     true,
                 ),
@@ -8054,12 +8189,24 @@ mod tests {
             selection: &sel,
             groups: &groups,
             contrasts: &[
-                mk_contrast("wall_seconds", "wall time", "welch_ci95", false, false),
-                mk_contrast("gpu_energy_wh", "GPU energy", "range", false, false),
+                mk_contrast(
+                    "wall_seconds",
+                    "wall time",
+                    IntervalKind::WelchCi95,
+                    false,
+                    false,
+                ),
+                mk_contrast(
+                    "gpu_energy_wh",
+                    "GPU energy",
+                    IntervalKind::PairwiseRange,
+                    false,
+                    false,
+                ),
                 mk_contrast(
                     "gpu_util_mean_pct",
                     "GPU utilization",
-                    "welch_ci95",
+                    IntervalKind::WelchCi95,
                     false,
                     true,
                 ),
@@ -8068,7 +8215,7 @@ mod tests {
             confounder_rows: &[],
             factor_consequence_labels: &[],
         });
-        assert_eq!(nodiff_singular.id, "no_difference");
+        assert_eq!(nodiff_singular.id, VerdictId::NoDifference);
         assert!(nodiff_singular.detail.contains("has too few runs"));
         assert!(nodiff_singular.detail.contains("is confounded"));
 
@@ -8079,12 +8226,24 @@ mod tests {
             selection: &sel,
             groups: &groups,
             contrasts: &[
-                mk_contrast("wall_seconds", "wall time", "welch_ci95", false, false),
-                mk_contrast("gpu_energy_wh", "GPU energy", "welch_ci95", false, true),
+                mk_contrast(
+                    "wall_seconds",
+                    "wall time",
+                    IntervalKind::WelchCi95,
+                    false,
+                    false,
+                ),
+                mk_contrast(
+                    "gpu_energy_wh",
+                    "GPU energy",
+                    IntervalKind::WelchCi95,
+                    false,
+                    true,
+                ),
                 mk_contrast(
                     "gpu_util_mean_pct",
                     "GPU utilization",
-                    "welch_ci95",
+                    IntervalKind::WelchCi95,
                     false,
                     true,
                 ),
@@ -8093,7 +8252,7 @@ mod tests {
             confounder_rows: &[],
             factor_consequence_labels: &[],
         });
-        assert_eq!(nodiff_plural.id, "no_difference");
+        assert_eq!(nodiff_plural.id, VerdictId::NoDifference);
         assert!(nodiff_plural.detail.contains("are confounded"));
 
         // 3. analyze_selection & pair_sampling_warning when selected_factor is a sampling interval
