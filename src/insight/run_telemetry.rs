@@ -1540,7 +1540,6 @@ impl LoadedRunTelemetry {
     /// Derives the single-source requested-versus-used resource comparison
     /// reusing this run's already-loaded `slurm.jsonl` rows when `full_detail`
     /// is enabled (avoiding any extra filesystem read).
-    #[allow(dead_code)] // Layer-3 entrypoint consumed by report and stats renderers.
     #[must_use]
     pub(crate) fn requested_vs_used(
         &self,
@@ -1585,7 +1584,6 @@ const MAX_FALLBACK_STATE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Single-source requested-versus-used resource comparison for a job run
 /// (walltime, host RSS vs requested memory, and GPU memory vs capacity).
-#[allow(dead_code)] // Layer-3 DTO consumed by stats and report renderers.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct RequestedVsUsedSummary {
     /// Observed wall-clock duration in seconds (`phases` conservation total or summary wall time).
@@ -1608,7 +1606,6 @@ pub(crate) struct RequestedVsUsedSummary {
 
 /// Options controlling how [`derive_requested_vs_used`] resolves resource
 /// limits and peak RSS for a [`StatsSnapshot`].
-#[allow(dead_code)] // Layer-3 options struct consumed by stats and report renderers.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct RequestedVsUsedOptions<'a> {
     /// Whether the GPU collector covers the full allocation.
@@ -1649,7 +1646,6 @@ fn snapshot_metrics_enabled_flag(snapshot: &StatsSnapshot) -> Option<bool> {
 
 /// Returns `true` when the job's recorded configuration snapshot explicitly
 /// disabled metrics (`slurm.metrics: false` or `slurm.metrics.enabled: false`).
-#[allow(dead_code)] // Layer-3 entrypoint consumed by stats and report renderers.
 #[must_use]
 pub(crate) fn metrics_explicitly_off(snapshot: &StatsSnapshot) -> bool {
     snapshot_metrics_enabled_flag(snapshot) == Some(false)
@@ -1657,7 +1653,6 @@ pub(crate) fn metrics_explicitly_off(snapshot: &StatsSnapshot) -> bool {
 
 /// Resolves the timestamp at which workload execution ended (before teardown)
 /// using phase boundaries first, then bounded/symlink-safe runtime state.
-#[allow(dead_code)] // Layer-3 entrypoint consumed by stats and report renderers.
 #[must_use]
 pub(crate) fn work_end_unix(
     snapshot: &StatsSnapshot,
@@ -1755,7 +1750,6 @@ fn load_runtime_state_for_snapshot_bounded(
 /// for a [`StatsSnapshot`], parsing `config_snapshot_yaml` at most once and
 /// using the bounded, symlink-safe `slurm.jsonl` reader when disk scanning is
 /// requested.
-#[allow(dead_code)] // Layer-3 entrypoint consumed by stats and report renderers.
 #[must_use]
 pub(crate) fn derive_requested_vs_used(
     snapshot: &StatsSnapshot,
