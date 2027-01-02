@@ -40,14 +40,14 @@ For setup and quality gates, see
 
 ## Add a CLI command
 
-1. `src/cli/commands.rs`: add the variant to the family enum it belongs to
+1. `src/cli/commands/`: add the variant to the family enum it belongs to
    (`AuthoringCommand`, `SubmissionCommand`, `ObservationCommand`, `ReportsCommand`,
    `LifecycleCommand` or `AccessCommand`), with help text.
 2. `src/cli/help.rs`: list a new top-level command in exactly one `WORKFLOW_GROUPS` entry.
 3. `src/commands/<family>.rs`: dispatch it. Families never call each other.
 4. `src/commands/runtime/<file>.rs`, or the matching file in `src/commands/`: write the handler.
 5. `src/commands/mod.rs`: decide in `offline_rejection_reason` whether it works with `--offline`.
-6. `src/output/`: add the text output in the file for its topic, such as `status.rs`, `jobs.rs` or `stats.rs`.
+6. `src/output/`: add the text output in the module for its topic, such as `status/`, `jobs/` or `stats/`.
 7. `src/output/contract.rs`: for `--format json`, add the envelope and an `output_schemas!`
    entry, then regenerate the schemas.
 8. `agent-command-policy.toml`: classify its effects and authorization tier, then
@@ -62,19 +62,19 @@ Tests in `src/cli/help.rs`, `src/output/contract.rs`, `tests/agent_policy.rs` an
 
 This covers `slurm.*` and `services.<name>.*`.
 
-1. `src/spec/slurm.rs`, `src/spec/service.rs` or the file for its topic: add the typed field.
+1. `src/spec/slurm/`, `src/spec/service.rs` or the file for its topic: add the typed field.
    Prefer an enum or a validated type over a plain string.
 2. `src/spec/validation.rs`: a new top-level or service key also goes in `ROOT_ALLOWED_KEYS`
    or `SERVICE_ALLOWED_KEYS`. Add checks for its value here or in the type's `validate`.
 3. If the value ends up in an `#SBATCH` line, call `validate_sbatch_safe_string`.
    It rejects line breaks. **No test reminds you.**
-4. `src/spec/raw_options.rs`: reject the same option in `submit_args` or `extra_srun_args`.
+4. `src/spec/raw_options/`: reject the same option in `submit_args` or `extra_srun_args`.
 5. `src/spec/effective.rs`: include it in the effective configuration that `config` prints.
 6. `src/planner/`: only if the value needs normalizing or depends on other fields.
 7. `src/render/sbatch.rs` for a job directive, or `src/render/command.rs` for an `srun` argument.
 8. `src/job/model.rs`: comparisons hide a setting's value unless `public_config_value` allows it.
    Add the field to `RESOURCE_FIELDS` or `SERVICE_RESOURCE_FIELDS` only if its value is never
-   private. If it can hold a secret, check `src/redaction.rs` too. **No test reminds you.**
+   private. If it can hold a secret, check `src/redaction/` too. **No test reminds you.**
 9. `schema/hpc-compose.schema.json`: edit by hand.
 10. `docs/src/spec-reference.md`, and an example if it helps.
 
@@ -90,7 +90,7 @@ enum values with the Rust types.
    belong in `src/lint/resource_checks/`, which `preflight` and `up` also run.
 3. `docs/src/lint-rules.md`: add one table row that starts with the code. The test in
    `src/findings.rs` compares this table with `LINT_RULES`.
-4. `src/lint_fix.rs`: only if the fix is certain and keeps the meaning of the file.
+4. `src/lint_fix/`: only if the fix is certain and keeps the meaning of the file.
    Add a `SuggestedFix` variant and use `LintFinding::from_rule_with_fix`.
 5. Test one spec that triggers the rule and one close case that must not.
 
@@ -101,15 +101,16 @@ enum values with the Rust types.
 2. `src/report/mod.rs`: declare the module, add a field to `SingleRunArtifactOutputs`
    and handle it in `write_single_run_artifacts`. Comparison reports use `ReportOutputs`
    and `write_comparison`.
-3. `src/cli/commands.rs`: add the option to `Stats`, and to `Diff` if it can compare runs.
-4. `src/commands/reports.rs` and `src/commands/runtime/inspect.rs`: pass the option through.
+3. `src/cli/commands/`: add the option to `Stats`, and to `Diff` if it can compare runs.
+4. `src/commands/reports.rs`, `src/commands/runtime/stats.rs`, and `src/commands/runtime/diff.rs`: pass the option through.
 5. `docs/src/runtime-observability.md` and `docs/src/cli-reference.md`: document it, then
    regenerate the manual pages.
 6. `tests/report_single_run.rs` or `tests/report_comparison.rs`: check the content, that
    repeated runs give the same bytes, and that private values stay out.
 
-The HTML report's script and styles are in `src/report/assets/`. Render visual changes
-and look at the result before you submit them.
+The HTML report's scripts and styles live in `src/report/assets/` (`assets/app/*.js`,
+`assets/ports/*.js`, and `assets/report.css`). Render visual changes and look at the result
+before you submit them.
 
 ## Add a metrics collector
 
@@ -119,7 +120,7 @@ same `gpu.jsonl` rows as NVIDIA GPUs. A new kind of signal touches every step be
 **Collect it in the job:**
 
 1. `src/spec/observability.rs`: add a `MetricsCollector` variant.
-2. `src/spec/slurm.rs`: decide in `metrics_collectors` and `effective_metrics_collectors`
+2. `src/spec/slurm/`: decide in `metrics_collectors` and `effective_metrics_collectors`
    whether it is on by default. `src/commands/runtime/mod.rs` has a default list as well.
 3. `src/tracked_paths.rs`: add a `MetricsFile` variant and include it in `MetricsFile::ALL`.
    Use it everywhere instead of writing the file name again.
@@ -132,19 +133,19 @@ same `gpu.jsonl` rows as NVIDIA GPUs. A new kind of signal touches every step be
 
 **Read and show it:**
 
-1. `src/job/sampler_protocol.rs`: define the row type. Readers in `src/job/telemetry.rs`,
-   `src/job/telemetry_summary.rs` and `src/job/stats.rs` use it.
-2. `src/insight/run_telemetry.rs` and `src/insight/files.rs`: calculate totals once, here,
+1. `src/job/sampler_protocol/`: define the row type. Readers in `src/job/telemetry.rs`,
+   `src/job/telemetry_summary/` and `src/job/stats/` use it.
+2. `src/insight/run_telemetry/` and `src/insight/files.rs`: calculate totals once, here,
    so that `watch`, `stats` and reports agree.
-3. `src/watch_ui/`: update `sampler.rs`, `telemetry.rs` and `charts.rs`.
-4. `src/report/`: update `series.rs`, `svg.rs`, `html.rs` and `assets/`.
-5. `src/output/stats.rs`: add text, CSV and JSON Lines output, then regenerate the schemas.
+3. `src/watch_ui/`: update `sampler/`, `telemetry/` and `charts/`.
+4. `src/report/`: update `series/`, `svg/`, `html.rs` and `assets/`.
+5. `src/output/stats/`: add text, CSV and JSON Lines output, then regenerate the schemas.
 
 **Share it safely:**
 
-1. `src/job/bundle/allowlist.rs`: exports leave out a metrics file until you add it to
+1. `src/job/bundle/allowlist/`: exports leave out a metrics file until you add it to
    `ALLOWLISTED_METRIC_FILES`.
-2. `src/job/bundle/export.rs`: replace node names, user names and device IDs with pseudonyms.
+2. `src/job/bundle/export/`: replace node names, user names and device IDs with pseudonyms.
 3. `schema/hpc-compose.schema.json` and `docs/src/telemetry-methodology.md`: add the
    collector name and explain how the value is measured and what a gap means.
 
@@ -155,8 +156,8 @@ This is the largest change. Agree on the design in an issue first.
 1. `src/spec/compose.rs`: add the `RuntimeBackend` variant and answer each capability method,
    such as `is_containerized`, `uses_sif`, `supports_bind_mounts` and `supports_image_prepare`.
    Elsewhere, ask these methods instead of comparing with a variant.
-2. `src/context.rs`: add the tool to `ResolvedBinaries`, the settings and the defaults.
-   `src/cli/commands.rs` needs the matching `--<tool>-bin` option on each command that uses it.
+2. `src/context/`: add the tool to `ResolvedBinaries`, the settings and the defaults.
+   `src/cli/commands/` needs the matching `--<tool>-bin` option on each command that uses it.
 3. `src/prepare/backend.rs`: implement `ContainerPrepareBackend`, or reuse the SIF
    implementation. Select it in `src/prepare.rs` and pass its options through `src/prepare/options.rs`.
 4. `src/runtime_plan.rs` and `src/planner/`: set the image format and cache paths.

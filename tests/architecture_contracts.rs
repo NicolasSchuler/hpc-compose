@@ -2024,6 +2024,183 @@ fn report_submodules_form_strict_acyclic_dag() {
 }
 
 #[test]
+fn redaction_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("redaction");
+    assert!(
+        facade_super_refs.is_empty(),
+        "redaction submodules must import directly from sibling submodules rather than through the mod.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "redaction submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    for leaf in ["hostlist", "secrets"] {
+        let deps = &graph[leaf];
+        assert!(
+            deps.is_empty(),
+            "layer-0 redaction leaf `{leaf}` must have zero sibling dependencies, found {deps:?}"
+        );
+    }
+
+    let patterns_deps = &graph["patterns"];
+    assert!(
+        patterns_deps.iter().all(|dep| dep == "secrets"),
+        "layer-1 `redaction::patterns` may depend only on `secrets`, found {patterns_deps:?}"
+    );
+
+    let publish_deps = &graph["publish"];
+    assert!(
+        publish_deps
+            .iter()
+            .all(|dep| matches!(dep.as_str(), "hostlist" | "patterns" | "secrets")),
+        "layer-2 `redaction::publish` may depend only on `hostlist`, `patterns`, and `secrets`, found {publish_deps:?}"
+    );
+}
+
+#[test]
+fn context_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("context");
+    assert!(
+        facade_super_refs.is_empty(),
+        "context submodules must import directly from sibling submodules rather than through the mod.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "context submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    let binaries_deps = &graph["binaries"];
+    assert!(
+        binaries_deps.is_empty(),
+        "layer-0 context leaf `binaries` must have zero sibling dependencies, found {binaries_deps:?}"
+    );
+
+    let settings_deps = &graph["settings"];
+    assert!(
+        settings_deps.iter().all(|dep| dep == "binaries"),
+        "layer-1 `context::settings` may depend only on `binaries`, found {settings_deps:?}"
+    );
+
+    let resolve_deps = &graph["resolve"];
+    assert!(
+        resolve_deps
+            .iter()
+            .all(|dep| matches!(dep.as_str(), "binaries" | "settings")),
+        "layer-2 `context::resolve` may depend only on `binaries` and `settings`, found {resolve_deps:?}"
+    );
+}
+
+#[test]
+fn lint_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("lint");
+    assert!(
+        facade_super_refs.is_empty(),
+        "lint submodules must import directly from sibling submodules rather than through the mod.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "lint submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    for check in [
+        "dependencies",
+        "hostname",
+        "observability",
+        "resource_checks",
+        "script_limits",
+        "secrets",
+        "storage_paths",
+    ] {
+        let deps = &graph[check];
+        assert!(
+            deps.is_empty(),
+            "lint check submodule `{check}` must have zero sibling dependencies, found {deps:?}"
+        );
+    }
+
+    let SubmoduleGraph {
+        graph: rc_graph,
+        facade_super_refs: rc_facade_refs,
+    } = build_submodule_graph("lint/resource_checks");
+    assert!(
+        rc_facade_refs.is_empty(),
+        "lint::resource_checks submodules must import directly from sibling submodules rather than through the mod.rs facade: {rc_facade_refs:?}"
+    );
+    let rc_sccs = tarjan_sccs(&rc_graph);
+    assert!(
+        rc_sccs.is_empty(),
+        "lint::resource_checks submodules must form an acyclic DAG, found cycles: {rc_sccs:?}"
+    );
+    assert!(
+        rc_graph["limitations"].is_empty(),
+        "layer-0 `lint::resource_checks::limitations` must have zero sibling dependencies, found {:?}",
+        rc_graph["limitations"]
+    );
+    assert!(
+        rc_graph["estimates"].iter().all(|dep| dep == "limitations"),
+        "layer-1 `lint::resource_checks::estimates` may depend only on `limitations`, found {:?}",
+        rc_graph["estimates"]
+    );
+    for check in ["conflicts", "openmp"] {
+        assert!(
+            rc_graph[check]
+                .iter()
+                .all(|dep| matches!(dep.as_str(), "estimates" | "limitations")),
+            "layer-2 `lint::resource_checks::{check}` may depend only on `estimates` and `limitations`, found {:?}",
+            rc_graph[check]
+        );
+    }
+}
+
+#[test]
+fn lint_fix_submodules_form_strict_acyclic_dag() {
+    let SubmoduleGraph {
+        graph,
+        facade_super_refs,
+    } = build_submodule_graph("lint_fix");
+    assert!(
+        facade_super_refs.is_empty(),
+        "lint_fix submodules must import directly from sibling submodules rather than through the mod.rs facade: {facade_super_refs:?}"
+    );
+
+    let sccs = tarjan_sccs(&graph);
+    assert!(
+        sccs.is_empty(),
+        "lint_fix submodules must form an acyclic DAG, found cycles: {sccs:?}"
+    );
+
+    let yaml_scan_deps = &graph["yaml_scan"];
+    assert!(
+        yaml_scan_deps.is_empty(),
+        "layer-0 lint_fix leaf `yaml_scan` must have zero sibling dependencies, found {yaml_scan_deps:?}"
+    );
+
+    for rewriter in ["complete_on", "depends_on", "migrate"] {
+        let deps = &graph[rewriter];
+        assert!(
+            deps.iter().all(|dep| dep == "yaml_scan"),
+            "layer-1 `lint_fix::{rewriter}` may depend only on `yaml_scan`, found {deps:?}"
+        );
+    }
+}
+
+#[test]
 fn scanner_excludes_suffix_test_files_and_cfg_test_items() {
     let report_dir = repo_src_dir().join("report");
     let report_submodules = discover_submodules(&report_dir);
