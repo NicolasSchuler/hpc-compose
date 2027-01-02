@@ -1,0 +1,64 @@
+[project]
+name = "hpc-compose-tooling"
+dynamic = ["version"]
+description = "Zero-dependency Python 3.11+ developer, release, and evaluation scripts for hpc-compose"
+requires-python = ">=3.11"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+extend-exclude = [
+    "target",
+    ".tmp",
+    "companions/*/target",
+    "companions/*/*/.build",
+    "paper",
+]
+
+[tool.ruff.lint]
+# Retain Ruff's default checks and enforce standard style, pyflakes, import-sorting,
+# pyupgrade, flake8-bugbear, and pycodestyle rules across all Python tooling.
+extend-select = ["E", "F", "I", "UP", "B", "W"]
+# Existing scripts and benchmark templates intentionally contain long shell/LaTeX/SVG lines.
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "analyze_campaign",
+    "bump_version",
+    "check_coverage",
+    "devcluster_case_assert",
+    "eval_baselines",
+    "gen_pa11y_urls",
+    "generate_agent_assets",
+    "generate_site_guides",
+    "hpc_compose_repo_probe",
+    "load_generators",
+    "package_skill",
+    "plot_phase_breakdown",
+    "render_release_notes",
+    "run_campaign",
+    "update_homebrew_formula",
+    "verify_integrity",
+]
+
+[tool.mypy]
+python_version = "3.11"
+mypy_path = ["scripts", "scripts/benchmark"]
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+check_untyped_defs = true
+no_implicit_optional = true
+explicit_package_bases = true
+exclude = [
+    "^target/",
+    "^\\.tmp/",
+    "^companions/.*/target/",
+    "^companions/.*/\\.build/",
+    "^paper/",
+]
+
+[[tool.mypy.overrides]]
+module = ["openai", "torch"]
+ignore_missing_imports = true
