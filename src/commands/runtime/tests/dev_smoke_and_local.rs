@@ -16,12 +16,10 @@ use super::super::dev::{
     infer_dev_watch_targets, write_dev_restart_request,
 };
 use super::super::jobs::jobs_list;
-#[cfg(not(target_os = "linux"))]
-use super::super::local::ensure_local_host_supported;
 use super::super::local::{
-    active_local_supervisor, ensure_local_plan_supported, generate_local_job_id, kill_pid,
-    print_tracked_submission, rollback_local_tracking, spawn_local_supervisor,
-    warn_local_ignored_scheduler_settings, write_local_runtime_state_stub,
+    active_local_supervisor, ensure_local_host_supported, ensure_local_plan_supported,
+    generate_local_job_id, kill_pid, print_tracked_submission, rollback_local_tracking,
+    spawn_local_supervisor, warn_local_ignored_scheduler_settings, write_local_runtime_state_stub,
 };
 use super::super::smoke_test::{
     evaluate_preemption_snapshot, evaluate_smoke_snapshot, validate_preemption_contract,
@@ -1004,7 +1002,9 @@ fn local_submit_support_and_warning_helpers_cover_non_linux_paths() {
             .contains("only single-host specs")
     );
 
-    if env::consts::OS != "linux" {
+    if env::consts::OS == "linux" {
+        ensure_local_host_supported().expect("linux host should be supported");
+    } else {
         let err = ensure_local_host_supported().expect_err("non-linux");
         assert!(err.to_string().contains("only supported on Linux hosts"));
     }
