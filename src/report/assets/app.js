@@ -45,13 +45,6 @@ function fmtBytes(n) {
   return (v >= 100 ? v.toFixed(0) : v.toFixed(1)) + " " + units[i];
 }
 
-function fmtSigned(v, digits, unit) {
-  if (v == null || !isFinite(v)) return ND;
-  const mag = Math.abs(v).toFixed(digits);
-  const sign = Number(mag) === 0 ? "" : (v > 0 ? "+" : "−");
-  return sign + mag + (unit || "");
-}
-
 function maxOf(values, floor) {
   let m = floor;
   for (const v of values) {
@@ -441,7 +434,7 @@ function embeddedPaperSvg(selector) {
 // The figure the export button saves and its file name; the comparison page
 // names its scope and width.
 let exportFigure = () => ({
-  svg: payload.paper_svg || embeddedPaperSvg(null),
+  svg: embeddedPaperSvg(null),
   name: payload.mode === "comparison" ? "hpc-compose-comparison.svg" : ("hpc-compose-job-" + payload.model.job_id + ".svg")
 });
 

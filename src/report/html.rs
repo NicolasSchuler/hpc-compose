@@ -625,7 +625,7 @@ fn render_html_shell<T: Serialize>(content: &PageContent, payload: &T, app_js: &
       <button id="hpc-figure-download" class="btn btn-primary" type="button">Download SVG</button>
       <button id="hpc-figure-close" class="btn" type="button">Close</button>
     </div>
-    <div class="paper-mat">
+    <div class="paper-mat" data-theme="light">
       <div class="paper-caption no-print">The figure that prints and downloads: a vector file with fixed fonts and colors, the same for the same data.</div>
       <div id="hpc-svg-host" class="svg-host">{paper_svg}</div>
     </div>
@@ -1590,6 +1590,58 @@ mod tests {
         for hex in ["#111820", "#1D1D1F", "#D8DFE8", "#E2E2E7"] {
             assert!(!APP_JS.contains(hex), "{hex} is hardcoded in the script");
         }
+    }
+
+    #[test]
+    fn report_assets_use_design_tokens_and_omit_removed_dead_symbols() {
+        let archive = single_run_archive();
+        let html = single_run_page(archive.path());
+        assert!(
+            html.contains(r#"<div class="paper-mat" data-theme="light">"#),
+            "paper mat must pin light theme tokens for dark-mode legibility"
+        );
+        assert!(
+            REPORT_CSS.contains(".fig-warn{color:var(--attn-degraded-label)}"),
+            "warning caption must use generated degraded label token"
+        );
+        assert!(
+            REPORT_CSS.contains(
+                ".u-select{background:color-mix(in srgb,var(--fresh-auth-glyph) 14%,transparent);"
+            ),
+            "brush selection tint must derive from --fresh-auth-glyph"
+        );
+        let has_hex_color = REPORT_CSS.match_indices('#').any(|(idx, _)| {
+            let tail = &REPORT_CSS[idx + 1..];
+            let hex_len = tail.bytes().take_while(u8::is_ascii_hexdigit).count();
+            let boundary = tail
+                .as_bytes()
+                .get(hex_len)
+                .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'-' && *b != b'_');
+            boundary && matches!(hex_len, 3 | 4 | 6 | 8)
+        });
+        assert!(
+            !has_hex_color,
+            "report.css should use generated design-token CSS variables rather than hardcoded hex colors"
+        );
+        assert!(
+            !APP_JS.contains("function fmtSigned("),
+            "unused fmtSigned helper should stay removed"
+        );
+        assert!(
+            !APP_JS.contains("payload.paper_svg"),
+            "dead payload.paper_svg fallback should stay removed"
+        );
+        for dead_selector in [".dot-ok", ".dot-err", ".kpi-bound"] {
+            assert!(
+                !REPORT_CSS.contains(dead_selector),
+                "dead selector {dead_selector} should stay removed"
+            );
+        }
+        assert!(
+            REPORT_CSS.contains(".pill-explore.off{visibility:hidden}")
+                && APP_JS.contains("ovMark.classList.toggle(\"off\", defaultAnchor);"),
+            "live exploratory alignment pill visibility toggle must remain intact"
+        );
     }
 
     #[test]
