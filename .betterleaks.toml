@@ -1,0 +1,15 @@
+title = "hpc-compose betterleaks config"
+
+# Ignore synthetic credential, key, and URL fixtures inside dedicated unit and
+# contract test files while keeping all production code, scripts, and docs scanned.
+prefilter = '''
+matchesAny(attributes["path"], [
+  `(?:^|/)tests/`,
+  `_tests\.rs$`,
+  `(?:^|/)tests\.rs$`,
+  `(?:^|/)companions/hpc-compose-bar/macos/Sources/HpcComposeBarCoreChecks/`,
+])
+'''
+
+[extend]
+useDefault = true

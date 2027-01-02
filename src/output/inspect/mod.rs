@@ -272,8 +272,9 @@ mod tests {
         use crate::planner::{ImageSource, PreparedImageSpec, ServicePlacement};
         use crate::spec::{RuntimeConfig, ServiceFailurePolicy, ServiceSlurmConfig, SlurmConfig};
 
-        let secret_values = BTreeSet::from(["db-pass-9876".to_string()]);
-        let dsn = "postgres://u:db-pass-9876@db/prod";
+        let pass = "db-pass-9876";
+        let secret_values = BTreeSet::from([pass.to_string()]);
+        let dsn = format!("postgres://u:{pass}@db/prod");
         let plan = RuntimePlan {
             name: "demo".to_string(),
             cache_dir: PathBuf::from("/shared/cache"),
