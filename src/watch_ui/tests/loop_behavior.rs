@@ -1067,7 +1067,9 @@ fn watch_loop_adopts_finished_run_when_live_job_reaches_terminal_state() {
     initial_snap.scheduler.terminal = false;
 
     struct WaitForTerminalEvents {
-        ticks: usize,
+        started: Instant,
+        refreshed: bool,
+        seen_frames: Vec<String>,
     }
     impl WatchEventSource for WaitForTerminalEvents {
         fn poll_event(
@@ -1075,20 +1077,32 @@ fn watch_loop_adopts_finished_run_when_live_job_reaches_terminal_state() {
             _timeout: Duration,
             _mode: InputMode,
         ) -> Result<Option<WatchInput>> {
-            self.ticks += 1;
-            if self.ticks <= 8 {
-                std::thread::sleep(Duration::from_millis(35));
-                Ok(None)
-            } else {
-                Ok(Some(normal(WatchKey::Quit)))
+            // Drain captured frames so we quit immediately once the held COMPLETED
+            // view has rendered, while allowing up to 3s under heavy CI/llvm-cov load.
+            self.seen_frames.extend(display_test_hooks::take_capture());
+            display_test_hooks::begin_capture();
+            if self.seen_frames.iter().any(|f| f.contains("COMPLETED"))
+                || self.started.elapsed() >= Duration::from_secs(3)
+            {
+                return Ok(Some(normal(WatchKey::Quit)));
             }
+            if !self.refreshed {
+                self.refreshed = true;
+                return Ok(Some(normal(WatchKey::Redraw)));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            Ok(None)
         }
     }
 
     let mut prefs = test_prefs();
     prefs.data_refresh = Some(Duration::from_millis(30));
-    let mut events = WaitForTerminalEvents { ticks: 0 };
-    let (res, _frames) = with_watch_test_display((120, 30), || {
+    let mut events = WaitForTerminalEvents {
+        started: Instant::now(),
+        refreshed: false,
+        seen_frames: Vec::new(),
+    };
+    let (res, trailing_frames) = with_watch_test_display((120, 30), || {
         run_watch_ui_loop(
             &record,
             &options,
@@ -1107,6 +1121,11 @@ fn watch_loop_adopts_finished_run_when_live_job_reaches_terminal_state() {
         )
     });
     let res = res.expect("terminal transition loop");
+    events.seen_frames.extend(trailing_frames);
+    assert!(
+        events.seen_frames.iter().any(|f| f.contains("COMPLETED")),
+        "expected held terminal COMPLETED frame before quit"
+    );
     assert!(
         matches!(res.outcome, WatchOutcome::Completed(_)),
         "{:?}",
@@ -1127,7 +1146,8 @@ fn watch_loop_recovers_from_initial_state_error_and_exits_on_terminal_with_hold_
 
     struct RecoverThenFinishEvents {
         state_path: PathBuf,
-        ticks: usize,
+        started: Instant,
+        repaired: bool,
     }
     impl WatchEventSource for RecoverThenFinishEvents {
         fn poll_event(
@@ -1135,10 +1155,11 @@ fn watch_loop_recovers_from_initial_state_error_and_exits_on_terminal_with_hold_
             _timeout: Duration,
             _mode: InputMode,
         ) -> Result<Option<WatchInput>> {
-            self.ticks += 1;
-            if self.ticks == 1 {
-                // Repair state.json to COMPLETED so the worker recovers, clears status_error
-                // (invalidating the renderer), and HoldOnExit::Never exits automatically.
+            if !self.repaired {
+                self.repaired = true;
+                // Repair state.json to COMPLETED and nudge the worker with Ctrl-L so it
+                // recovers immediately, clears status_error (invalidating the renderer),
+                // and HoldOnExit::Never exits automatically.
                 fs::write(
                     &self.state_path,
                     serde_json::json!({
@@ -1150,9 +1171,10 @@ fn watch_loop_recovers_from_initial_state_error_and_exits_on_terminal_with_hold_
                     .to_string(),
                 )
                 .expect("write recovered state");
+                return Ok(Some(normal(WatchKey::Redraw)));
             }
-            if self.ticks <= 12 {
-                std::thread::sleep(Duration::from_millis(30));
+            if self.started.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(20));
                 Ok(None)
             } else {
                 Ok(Some(normal(WatchKey::Quit)))
@@ -1164,7 +1186,8 @@ fn watch_loop_recovers_from_initial_state_error_and_exits_on_terminal_with_hold_
     prefs.data_refresh = Some(Duration::from_millis(25));
     let mut events = RecoverThenFinishEvents {
         state_path,
-        ticks: 0,
+        started: Instant::now(),
+        repaired: false,
     };
     let (res, _frames) = with_watch_test_display((120, 30), || {
         run_watch_ui_loop(
