@@ -1,17 +1,30 @@
 //! Host-side readiness probe description and execution used by doctor
 //! workflows.
 
+use crate::interrupt::{InterruptedError, is_interrupted};
+use crate::process_probe::{self, ProbeError, ProbeOptions};
 use crate::readiness_analysis::{EffectiveReadiness, effective_readiness};
 use crate::spec::ReadinessSpec;
 use anyhow::{Context, Result, bail};
 use regex::Regex;
 use serde::Serialize;
 use std::fs;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
+
+const READINESS_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const TCP_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+const HTTP_PROBE_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const HTTP_PROBE_REQUEST_TIMEOUT_SECS: u64 = 2;
+const HTTP_PROBE_PROCESS_TIMEOUT: Duration = Duration::from_secs(5);
+const HTTP_PROBE_MAX_OUTPUT_BYTES: usize = 16 * 1024;
+const LOG_READINESS_WINDOW_BYTES: usize = 256 * 1024;
+const LOG_READINESS_CHUNK_BYTES: usize = 64 * 1024;
+const LOG_READINESS_MAX_BYTES_PER_POLL: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -125,18 +138,14 @@ pub(crate) fn run_readiness_probe(
     let mut diagnostics = Vec::new();
     let timeout = Duration::from_secs(description.timeout_seconds);
     let passed = match &description.target {
-        ReadinessProbeTarget::Sleep { seconds } => {
-            thread::sleep(Duration::from_secs(*seconds));
-            diagnostics.push(format!("slept for {seconds}s"));
-            true
-        }
+        ReadinessProbeTarget::Sleep { seconds } => wait_for_sleep(*seconds, &mut diagnostics)?,
         ReadinessProbeTarget::Tcp { host, port } => {
-            wait_for_tcp(host, *port, timeout, &mut diagnostics)
+            wait_for_tcp(host, *port, timeout, &mut diagnostics)?
         }
         ReadinessProbeTarget::Http {
             url,
             expected_status,
-        } => wait_for_http(url, *expected_status, timeout, &mut diagnostics),
+        } => wait_for_http(url, *expected_status, timeout, &mut diagnostics)?,
         ReadinessProbeTarget::Log { pattern, log_file } => {
             let path = log_file
                 .as_ref()
@@ -151,16 +160,57 @@ pub(crate) fn run_readiness_probe(
     })
 }
 
-fn wait_for_tcp(host: &str, port: u16, timeout: Duration, diagnostics: &mut Vec<String>) -> bool {
+fn readiness_interrupted_error() -> anyhow::Error {
+    InterruptedError::new("readiness probe", "").into()
+}
+
+fn sleep_interruptible(duration: Duration) -> Result<()> {
+    if is_interrupted() {
+        return Err(readiness_interrupted_error());
+    }
+    if duration.is_zero() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    loop {
+        if is_interrupted() {
+            return Err(readiness_interrupted_error());
+        }
+        let remaining = duration.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        thread::sleep(remaining.min(READINESS_POLL_INTERVAL));
+    }
+}
+
+fn wait_for_sleep(seconds: u64, diagnostics: &mut Vec<String>) -> Result<bool> {
+    sleep_interruptible(Duration::from_secs(seconds))?;
+    diagnostics.push(format!("slept for {seconds}s"));
+    Ok(true)
+}
+
+fn wait_for_tcp(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    diagnostics: &mut Vec<String>,
+) -> Result<bool> {
     let started = Instant::now();
     let address = (host, port);
     loop {
+        if is_interrupted() {
+            return Err(readiness_interrupted_error());
+        }
         match address.to_socket_addrs() {
             Ok(addrs) => {
                 for addr in addrs {
-                    if TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok() {
+                    if is_interrupted() {
+                        return Err(readiness_interrupted_error());
+                    }
+                    if TcpStream::connect_timeout(&addr, TCP_CONNECT_TIMEOUT).is_ok() {
                         diagnostics.push(format!("connected to {host}:{port}"));
-                        return true;
+                        return Ok(true);
                     }
                 }
             }
@@ -168,9 +218,9 @@ fn wait_for_tcp(host: &str, port: u16, timeout: Duration, diagnostics: &mut Vec<
         }
         if started.elapsed() >= timeout {
             diagnostics.push(format!("timed out waiting for {host}:{port}"));
-            return false;
+            return Ok(false);
         }
-        thread::sleep(Duration::from_millis(250));
+        sleep_interruptible(READINESS_POLL_INTERVAL)?;
     }
 }
 
@@ -179,77 +229,221 @@ fn wait_for_http(
     expected_status: u16,
     timeout: Duration,
     diagnostics: &mut Vec<String>,
-) -> bool {
+) -> Result<bool> {
+    wait_for_http_with_bin(
+        "curl",
+        url,
+        expected_status,
+        timeout,
+        ProbeOptions {
+            timeout: HTTP_PROBE_PROCESS_TIMEOUT,
+            max_output_bytes: HTTP_PROBE_MAX_OUTPUT_BYTES,
+        },
+        diagnostics,
+    )
+}
+
+fn wait_for_http_with_bin(
+    curl_bin: &str,
+    url: &str,
+    expected_status: u16,
+    timeout: Duration,
+    probe_options: ProbeOptions,
+    diagnostics: &mut Vec<String>,
+) -> Result<bool> {
     let started = Instant::now();
+    let expected_code = expected_status.to_string();
+    let request_timeout = HTTP_PROBE_REQUEST_TIMEOUT_SECS.to_string();
     loop {
-        match Command::new("curl")
+        if is_interrupted() {
+            return Err(readiness_interrupted_error());
+        }
+        let mut command = Command::new(curl_bin);
+        command
             .arg("--silent")
             .arg("--output")
             .arg("/dev/null")
             .arg("--write-out")
             .arg("%{http_code}")
             .arg("--max-time")
-            .arg("2")
-            .arg(url)
-            .output()
-        {
+            .arg(&request_timeout)
+            .arg(url);
+        match process_probe::run(&mut command, "curl", probe_options) {
             Ok(output) => {
+                if is_interrupted() {
+                    return Err(readiness_interrupted_error());
+                }
                 let code = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                if code == expected_status.to_string() {
+                if code == expected_code {
                     diagnostics.push(format!("received HTTP {code} from {url}"));
-                    return true;
+                    return Ok(true);
                 }
                 if !code.is_empty() && code != "000" {
                     diagnostics.push(format!("received HTTP {code}; expected {expected_status}"));
                 }
             }
+            Err(err @ ProbeError::TimedOut { .. }) => {
+                if is_interrupted() {
+                    return Err(readiness_interrupted_error());
+                }
+                diagnostics.push(format!("curl probe timed out: {err}"));
+            }
+            Err(err @ ProbeError::OutputLimitExceeded { .. }) => {
+                diagnostics.push(format!("curl probe output exceeded limit: {err}"));
+                return Ok(false);
+            }
             Err(err) => {
                 diagnostics.push(format!("failed to execute curl: {err}"));
-                return false;
+                return Ok(false);
             }
         }
         if started.elapsed() >= timeout {
             diagnostics.push(format!(
                 "timed out waiting for HTTP {expected_status} from {url}"
             ));
-            return false;
+            return Ok(false);
         }
-        thread::sleep(Duration::from_millis(500));
+        sleep_interruptible(HTTP_PROBE_POLL_INTERVAL)?;
     }
+}
+
+/// Appends `chunk` into `window` while keeping `window.len() <= max_bytes`.
+///
+/// When trimming old prefix bytes, prefers aligning the new front right after
+/// a newline so line-anchored regexes (`(?m)^...`) never falsely match a
+/// truncated mid-line suffix; falls back to a UTF-8 char boundary when a
+/// single line exceeds the window.
+fn append_to_rolling_window(window: &mut Vec<u8>, chunk: &[u8], max_bytes: usize) {
+    if max_bytes == 0 {
+        window.clear();
+        return;
+    }
+    if chunk.len() >= max_bytes {
+        let mut start = chunk.len() - max_bytes;
+        if start > 0
+            && let Some(rel) = chunk[start - 1..].iter().position(|&b| b == b'\n')
+        {
+            start = start - 1 + rel + 1;
+        } else {
+            while start < chunk.len() && (chunk[start] & 0xC0) == 0x80 {
+                start += 1;
+            }
+        }
+        window.clear();
+        window.extend_from_slice(&chunk[start..]);
+        return;
+    }
+    let overflow = window
+        .len()
+        .saturating_add(chunk.len())
+        .saturating_sub(max_bytes);
+    if overflow > 0 {
+        let drain_end = if let Some(rel) = window[overflow - 1..].iter().position(|&b| b == b'\n') {
+            overflow - 1 + rel + 1
+        } else {
+            let mut end = overflow;
+            while end < window.len() && (window[end] & 0xC0) == 0x80 {
+                end += 1;
+            }
+            end
+        };
+        window.drain(..drain_end);
+    }
+    window.extend_from_slice(chunk);
 }
 
 fn wait_for_log(
     pattern: &str,
-    path: &PathBuf,
+    path: &Path,
     timeout: Duration,
     diagnostics: &mut Vec<String>,
 ) -> Result<bool> {
-    use std::io::{Read, Seek, SeekFrom};
+    wait_for_log_with_limits(
+        pattern,
+        path,
+        timeout,
+        LOG_READINESS_WINDOW_BYTES,
+        LOG_READINESS_CHUNK_BYTES,
+        LOG_READINESS_MAX_BYTES_PER_POLL,
+        diagnostics,
+    )
+}
+
+fn wait_for_log_with_limits(
+    pattern: &str,
+    path: &Path,
+    timeout: Duration,
+    window_bytes: usize,
+    chunk_bytes: usize,
+    max_bytes_per_poll: u64,
+    diagnostics: &mut Vec<String>,
+) -> Result<bool> {
     let regex = Regex::new(pattern)
         .with_context(|| format!("log readiness pattern '{pattern}' is not a valid regex"))?;
     let started = Instant::now();
-    // Read only the appended tail each poll instead of re-reading the whole file,
-    // so total IO is O(file_size) rather than O(file_size x polls).
-    let mut content: Vec<u8> = Vec::new();
+    let window_cap = window_bytes.max(1);
+    let read_cap = chunk_bytes.min(window_cap).max(1);
+    let poll_budget = max_bytes_per_poll.max(read_cap as u64);
+    // Keep only a bounded rolling tail window in memory so large logs never OOM
+    // and each poll performs bounded chunk reads instead of an unbounded read_to_end.
+    let mut window: Vec<u8> = Vec::with_capacity(window_cap.min(64 * 1024));
+    let mut chunk = vec![0u8; read_cap];
     let mut offset: u64 = 0;
+
     loop {
+        if is_interrupted() {
+            return Err(readiness_interrupted_error());
+        }
+        let mut reached_eof = true;
         match fs::File::open(path) {
             Ok(mut file) => {
                 // Restart if the file was truncated/rotated below what we consumed.
                 let len = file.metadata().map(|meta| meta.len()).unwrap_or(offset);
                 if len < offset {
-                    content.clear();
+                    window.clear();
                     offset = 0;
                 }
                 if file.seek(SeekFrom::Start(offset)).is_ok() {
-                    offset += file.read_to_end(&mut content).unwrap_or(0) as u64;
-                }
-                if regex.is_match(&String::from_utf8_lossy(&content)) {
-                    diagnostics.push(format!("matched pattern in {}", path.display()));
-                    return Ok(true);
+                    let mut read_this_poll: u64 = 0;
+                    let mut checked_window = false;
+                    while read_this_poll < poll_budget {
+                        if is_interrupted() {
+                            return Err(readiness_interrupted_error());
+                        }
+                        let remaining_budget =
+                            usize::try_from(poll_budget - read_this_poll).unwrap_or(read_cap);
+                        let max_read = read_cap.min(remaining_budget);
+                        let read = match file.read(&mut chunk[..max_read]) {
+                            Ok(0) => {
+                                reached_eof = true;
+                                break;
+                            }
+                            Ok(n) => n,
+                            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                            Err(err) => bail!(
+                                "failed to read readiness log file {}: {err}",
+                                path.display()
+                            ),
+                        };
+                        offset = offset.saturating_add(read as u64);
+                        read_this_poll = read_this_poll.saturating_add(read as u64);
+                        append_to_rolling_window(&mut window, &chunk[..read], window_cap);
+                        checked_window = true;
+                        if regex.is_match(&String::from_utf8_lossy(&window)) {
+                            diagnostics.push(format!("matched pattern in {}", path.display()));
+                            return Ok(true);
+                        }
+                        if read_this_poll >= poll_budget {
+                            reached_eof = false;
+                        }
+                    }
+                    if !checked_window && regex.is_match(&String::from_utf8_lossy(&window)) {
+                        diagnostics.push(format!("matched pattern in {}", path.display()));
+                        return Ok(true);
+                    }
                 }
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
             Err(err) => bail!(
                 "failed to read readiness log file {}: {err}",
                 path.display()
@@ -262,7 +456,9 @@ fn wait_for_log(
             ));
             return Ok(false);
         }
-        thread::sleep(Duration::from_millis(250));
+        if reached_eof {
+            sleep_interruptible(READINESS_POLL_INTERVAL)?;
+        }
     }
 }
 
@@ -459,22 +655,28 @@ mod tests {
             listener.local_addr().expect("addr").port()
         };
         let mut diag = Vec::new();
-        assert!(!wait_for_tcp(
-            "127.0.0.1",
-            unused_port,
-            Duration::from_millis(300),
-            &mut diag,
-        ));
+        assert!(
+            !wait_for_tcp(
+                "127.0.0.1",
+                unused_port,
+                Duration::from_millis(300),
+                &mut diag,
+            )
+            .expect("tcp timeout should not error")
+        );
         assert!(diag.iter().any(|d| d.contains("timed out waiting")));
 
         // TCP probe with an unresolvable host records the resolution error.
         let mut resolve_diag = Vec::new();
-        assert!(!wait_for_tcp(
-            "definitely-invalid-host-name.invalid",
-            80,
-            Duration::ZERO,
-            &mut resolve_diag,
-        ));
+        assert!(
+            !wait_for_tcp(
+                "definitely-invalid-host-name.invalid",
+                80,
+                Duration::ZERO,
+                &mut resolve_diag,
+            )
+            .expect("tcp resolve timeout should not error")
+        );
         assert!(
             resolve_diag
                 .iter()
@@ -522,12 +724,15 @@ mod tests {
             }
         });
         let mut http_diag = Vec::new();
-        assert!(!wait_for_http(
-            &format!("http://127.0.0.1:{err_port}/ready"),
-            200,
-            Duration::ZERO,
-            &mut http_diag,
-        ));
+        assert!(
+            !wait_for_http(
+                &format!("http://127.0.0.1:{err_port}/ready"),
+                200,
+                Duration::ZERO,
+                &mut http_diag,
+            )
+            .expect("http status mismatch should not error")
+        );
         assert!(
             http_diag
                 .iter()
@@ -594,5 +799,149 @@ mod tests {
             .expect("rotated log should match")
         );
         writer.join().expect("join rotator");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn http_readiness_enforces_curl_timeout_and_output_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let slow_curl = dir.path().join("slow-curl");
+        crate::platform::write_test_script(&slow_curl, "#!/bin/sh\nsleep 10\n");
+        let mut timeout_diag = Vec::new();
+        let started = Instant::now();
+        let passed = wait_for_http_with_bin(
+            slow_curl.to_str().expect("utf8 path"),
+            "http://127.0.0.1:9/health",
+            200,
+            Duration::ZERO,
+            ProbeOptions {
+                timeout: Duration::from_millis(100),
+                max_output_bytes: 1024,
+            },
+            &mut timeout_diag,
+        )
+        .expect("bounded curl timeout should return Ok(false)");
+        assert!(!passed);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "hanging curl must terminate promptly at probe timeout"
+        );
+        assert!(
+            timeout_diag
+                .iter()
+                .any(|d| d.contains("curl probe timed out"))
+        );
+
+        let verbose_curl = dir.path().join("verbose-curl");
+        crate::platform::write_test_script(
+            &verbose_curl,
+            "#!/bin/sh\nprintf '0123456789abcdef0123456789abcdef'\n",
+        );
+        let mut limit_diag = Vec::new();
+        let passed = wait_for_http_with_bin(
+            verbose_curl.to_str().expect("utf8 path"),
+            "http://127.0.0.1:9/health",
+            200,
+            Duration::from_secs(2),
+            ProbeOptions {
+                timeout: Duration::from_secs(5),
+                max_output_bytes: 8,
+            },
+            &mut limit_diag,
+        )
+        .expect("oversized curl output should return Ok(false)");
+        assert!(!passed);
+        assert!(
+            limit_diag
+                .iter()
+                .any(|d| d.contains("curl probe output exceeded limit"))
+        );
+    }
+
+    #[test]
+    fn readiness_loops_abort_promptly_when_interrupted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing_log = dir.path().join("never-appears.log");
+        let _interrupt = crate::interrupt::test_support::SimulatedInterrupt::start();
+
+        let sleep_err = wait_for_sleep(30, &mut Vec::new()).expect_err("sleep interrupted");
+        assert!(sleep_err.downcast_ref::<InterruptedError>().is_some());
+
+        let tcp_err = wait_for_tcp("127.0.0.1", 1, Duration::from_secs(30), &mut Vec::new())
+            .expect_err("tcp interrupted");
+        assert!(tcp_err.downcast_ref::<InterruptedError>().is_some());
+
+        let http_err = wait_for_http(
+            "http://127.0.0.1:1/health",
+            200,
+            Duration::from_secs(30),
+            &mut Vec::new(),
+        )
+        .expect_err("http interrupted");
+        assert!(http_err.downcast_ref::<InterruptedError>().is_some());
+
+        let log_err = wait_for_log(
+            "READY",
+            &missing_log,
+            Duration::from_secs(30),
+            &mut Vec::new(),
+        )
+        .expect_err("log interrupted");
+        assert!(log_err.downcast_ref::<InterruptedError>().is_some());
+    }
+
+    #[test]
+    fn log_readiness_rolling_window_bounds_memory_and_preserves_boundary_matches() {
+        // Rolling window stays strictly capped and aligns on newlines to avoid
+        // false line-start matches from trimmed mid-line suffixes.
+        let mut window = Vec::new();
+        for chunk in ["prefix_ok\n", "noise_line_one\n", "noise_line_two\n"] {
+            append_to_rolling_window(&mut window, chunk.as_bytes(), 24);
+            assert!(window.len() <= 24, "window exceeded cap: {}", window.len());
+        }
+        let anchored = Regex::new("(?m)^ok$").expect("regex");
+        assert!(!anchored.is_match(&String::from_utf8_lossy(&window)));
+
+        // End-to-end wait_for_log_with_limits matches across chunk boundaries in
+        // a file many times larger than the rolling window.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let large_log = dir.path().join("large.log");
+        let mut payload = String::new();
+        for i in 0..200 {
+            payload.push_str(&format!("boot progress line {i:04} padding_ok\n"));
+        }
+        payload.push_str("SERVER_READY_TOKEN\n");
+        fs::write(&large_log, &payload).expect("write large log");
+
+        let mut diag = Vec::new();
+        assert!(
+            wait_for_log_with_limits(
+                "(?m)^SERVER_READY_TOKEN$",
+                &large_log,
+                Duration::from_secs(2),
+                64,
+                17,
+                128,
+                &mut diag,
+            )
+            .expect("match across chunk boundary")
+        );
+        assert!(diag.iter().any(|d| d.contains("matched pattern")));
+
+        // Line-anchored `^ok$` must NOT falsely match `padding_ok\n` even when
+        // trimmed through a small rolling window.
+        let mut false_match_diag = Vec::new();
+        assert!(
+            !wait_for_log_with_limits(
+                "(?m)^ok$",
+                &large_log,
+                Duration::ZERO,
+                32,
+                13,
+                1024 * 1024,
+                &mut false_match_diag,
+            )
+            .expect("non-matching scan should complete cleanly")
+        );
     }
 }

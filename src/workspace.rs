@@ -24,10 +24,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::process_probe::{self, ProbeError, ProbeOptions, ProbeOutput};
 use crate::time_util::{SECONDS_PER_DAY, SECONDS_PER_HOUR};
 
 /// File name of the persisted workspace state, stored in the same directory
@@ -46,6 +48,8 @@ pub(crate) const DEFAULT_WORKSPACE_DURATION_DAYS: u32 = 30;
 pub(crate) const DEFAULT_STATE_PROFILE_KEY: &str = "default";
 
 const WORKSPACE_STATE_SCHEMA_VERSION: u32 = 1;
+const WORKSPACE_TOOL_TIMEOUT: Duration = Duration::from_secs(30);
+const WORKSPACE_TOOL_MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 
 /// Persisted resolved workspace facts, keyed by settings profile name.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -204,25 +208,54 @@ pub(crate) struct WorkspaceTools {
     pub(crate) ws_list: String,
 }
 
-fn run_tool(bin: &str, args: &[&str]) -> Result<std::process::Output> {
-    Command::new(bin).args(args).output().with_context(|| {
-        format!(
-            "failed to run `{bin} {}`: are the hpc-workspace tools installed and on PATH \
-             (override the path with the matching --ws-*-bin flag)?",
-            args.join(" ")
-        )
-    })
+fn run_tool(bin: &str, args: &[&str]) -> Result<ProbeOutput> {
+    run_tool_with_options(
+        bin,
+        args,
+        ProbeOptions {
+            timeout: WORKSPACE_TOOL_TIMEOUT,
+            max_output_bytes: WORKSPACE_TOOL_MAX_OUTPUT_BYTES,
+        },
+    )
 }
 
-fn ensure_success(bin: &str, args: &[&str], output: &std::process::Output) -> Result<()> {
+fn run_tool_with_options(bin: &str, args: &[&str], options: ProbeOptions) -> Result<ProbeOutput> {
+    let mut command = Command::new(bin);
+    command.args(args);
+    let command_name = Path::new(bin)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(bin);
+    let invocation = if args.is_empty() {
+        bin.to_string()
+    } else {
+        format!("{bin} {}", args.join(" "))
+    };
+    match process_probe::run(&mut command, command_name, options) {
+        Ok(output) => Ok(output),
+        Err(err @ ProbeError::Unavailable { .. }) => Err(err).with_context(|| {
+            format!(
+                "failed to run `{invocation}`: are the hpc-workspace tools installed and on PATH \
+                 (override the path with the matching --ws-*-bin flag)?"
+            )
+        }),
+        Err(err) => Err(err).with_context(|| format!("failed to run `{invocation}`")),
+    }
+}
+
+fn ensure_success(bin: &str, args: &[&str], output: &ProbeOutput) -> Result<()> {
     if output.status.success() {
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     let detail = stderr.trim();
+    let invocation = if args.is_empty() {
+        bin.to_string()
+    } else {
+        format!("{bin} {}", args.join(" "))
+    };
     bail!(
-        "`{bin} {}` exited with {}{}",
-        args.join(" "),
+        "`{invocation}` exited with {}{}",
         output.status,
         if detail.is_empty() {
             String::new()
@@ -932,5 +965,52 @@ id: empty-vals
 
         let records = vec![record_with("111", "/scratch/ws/cache", None)];
         assert!(job_ids_blocking_release(&records, Path::new("")).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_tool_enforces_timeout_and_output_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let slow_ws = dir.path().join("ws_find_slow");
+        crate::platform::write_test_script(&slow_ws, "#!/bin/sh\nsleep 10\n");
+        let started = std::time::Instant::now();
+        let timeout_err = run_tool_with_options(
+            slow_ws.to_str().expect("utf8 path"),
+            &["demo"],
+            ProbeOptions {
+                timeout: Duration::from_millis(100),
+                max_output_bytes: 1024,
+            },
+        )
+        .expect_err("hanging workspace tool must time out");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "hanging workspace tool must terminate promptly at probe timeout"
+        );
+        assert!(matches!(
+            timeout_err.downcast_ref::<ProbeError>(),
+            Some(ProbeError::TimedOut { .. })
+        ));
+        assert!(timeout_err.to_string().contains("failed to run"));
+
+        let verbose_ws = dir.path().join("ws_list_verbose");
+        crate::platform::write_test_script(
+            &verbose_ws,
+            "#!/bin/sh\nprintf '0123456789abcdef\\n'\n",
+        );
+        let limit_err = run_tool_with_options(
+            verbose_ws.to_str().expect("utf8 path"),
+            &[],
+            ProbeOptions {
+                timeout: Duration::from_secs(5),
+                max_output_bytes: 8,
+            },
+        )
+        .expect_err("oversized workspace tool output must fail");
+        assert!(matches!(
+            limit_err.downcast_ref::<ProbeError>(),
+            Some(ProbeError::OutputLimitExceeded { .. })
+        ));
+        assert!(limit_err.to_string().contains("failed to run"));
     }
 }

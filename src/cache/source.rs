@@ -30,6 +30,7 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use regex::Regex;
@@ -38,6 +39,7 @@ use sha2::{Digest, Sha256};
 use crate::cache::dataset::{
     StagedInputAction, StagedInputKind, StagedInputProof, StagedInputSpec, ensure_staged_input,
 };
+use crate::process_probe::{self, ProbeOptions};
 
 /// The synthetic URI marker recorded in a source snapshot's manifest. A
 /// snapshot's identity is its content hash (carried in the spec `revision`), so
@@ -50,6 +52,8 @@ const SOURCE_SNAPSHOT_URI: &str = "source-tree";
 /// evolve later without silently colliding with snapshots from an older layout.
 const SOURCE_HASH_DOMAIN: &[u8] = b"hpc-compose-source-v1\0";
 const MAX_CAPTURE_ATTEMPTS: usize = 3;
+const GIT_LIST_TIMEOUT: Duration = Duration::from_secs(30);
+const GIT_LIST_MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 #[error("source changed while it was being captured (expected {expected}, copied {copied})")]
@@ -375,7 +379,24 @@ fn warn_hpcignore_exclusions(excluded: &[String]) {
 /// git is unavailable. Tracked files are reported at their current on-disk bytes;
 /// untracked-but-not-ignored files are included; `.gitignore`d paths are not.
 fn git_listed_files(root: &Path, excluded: &[PathBuf]) -> Option<Vec<String>> {
-    let mut command = Command::new("git");
+    git_listed_files_with(
+        "git",
+        root,
+        excluded,
+        ProbeOptions {
+            timeout: GIT_LIST_TIMEOUT,
+            max_output_bytes: GIT_LIST_MAX_OUTPUT_BYTES,
+        },
+    )
+}
+
+fn git_listed_files_with(
+    git_bin: &str,
+    root: &Path,
+    excluded: &[PathBuf],
+    options: ProbeOptions,
+) -> Option<Vec<String>> {
+    let mut command = Command::new(git_bin);
     command.arg("-C").arg(root).args([
         "ls-files",
         "-z",
@@ -393,7 +414,7 @@ fn git_listed_files(root: &Path, excluded: &[PathBuf]) -> Option<Vec<String>> {
             command.arg(exclude);
         }
     }
-    let output = command.output().ok()?;
+    let output = process_probe::run(&mut command, "git", options).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -1388,5 +1409,64 @@ mod tests {
         let entries = enumerate_source(root, &[]).expect("enumerate");
         assert!(entries.iter().any(|e| e.rel == "keep.txt"));
         assert!(!entries.iter().any(|e| e.rel == "gone.txt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_listed_files_enforces_timeout_and_output_limit() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let slow_git = tmp.path().join("slow-git");
+        crate::platform::write_test_script(&slow_git, "#!/bin/sh\nsleep 10\n");
+        let started = std::time::Instant::now();
+        assert!(
+            git_listed_files_with(
+                slow_git.to_str().expect("utf8 path"),
+                tmp.path(),
+                &[],
+                ProbeOptions {
+                    timeout: Duration::from_millis(100),
+                    max_output_bytes: 1024,
+                },
+            )
+            .is_none()
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "hanging git subprocess must be terminated at the probe timeout"
+        );
+
+        let verbose_git = tmp.path().join("verbose-git");
+        crate::platform::write_test_script(
+            &verbose_git,
+            "#!/bin/sh\nprintf 'alpha.rs\\0beta.rs\\0gamma.rs\\0'\n",
+        );
+        assert!(
+            git_listed_files_with(
+                verbose_git.to_str().expect("utf8 path"),
+                tmp.path(),
+                &[],
+                ProbeOptions {
+                    timeout: Duration::from_secs(5),
+                    max_output_bytes: 4,
+                },
+            )
+            .is_none()
+        );
+        assert_eq!(
+            git_listed_files_with(
+                verbose_git.to_str().expect("utf8 path"),
+                tmp.path(),
+                &[],
+                ProbeOptions {
+                    timeout: Duration::from_secs(5),
+                    max_output_bytes: 1024,
+                },
+            ),
+            Some(vec![
+                "alpha.rs".to_string(),
+                "beta.rs".to_string(),
+                "gamma.rs".to_string(),
+            ])
+        );
     }
 }

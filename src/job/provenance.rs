@@ -9,9 +9,15 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::process_probe::{self, ProbeOptions};
+
+const GIT_PROVENANCE_TIMEOUT: Duration = Duration::from_secs(10);
+const GIT_PROVENANCE_MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
 /// Redaction-safe profiler/command wrapper provenance recorded per service.
 ///
@@ -177,12 +183,26 @@ fn parse_git_provenance(sha: &str, porcelain: &str, branch: Option<String>) -> G
 }
 
 fn git_output(repo_root: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(args)
-        .output()
-        .ok()?;
+    git_output_with(
+        "git",
+        repo_root,
+        args,
+        ProbeOptions {
+            timeout: GIT_PROVENANCE_TIMEOUT,
+            max_output_bytes: GIT_PROVENANCE_MAX_OUTPUT_BYTES,
+        },
+    )
+}
+
+fn git_output_with(
+    git_bin: &str,
+    repo_root: &Path,
+    args: &[&str],
+    options: ProbeOptions,
+) -> Option<String> {
+    let mut command = Command::new(git_bin);
+    command.arg("-C").arg(repo_root).args(args);
+    let output = process_probe::run(&mut command, "git", options).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -260,5 +280,61 @@ mod tests {
         assert!(prov.source_content_hash.is_none());
         assert!(prov.git.is_none());
         assert!(prov.image_refs.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_output_enforces_timeout_and_output_limit() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let slow_git = tmp.path().join("slow-git");
+        crate::platform::write_test_script(&slow_git, "#!/bin/sh\nsleep 10\n");
+        let started = std::time::Instant::now();
+        assert!(
+            git_output_with(
+                slow_git.to_str().expect("utf8 path"),
+                tmp.path(),
+                &["rev-parse", "HEAD"],
+                ProbeOptions {
+                    timeout: Duration::from_millis(100),
+                    max_output_bytes: 1024,
+                },
+            )
+            .is_none()
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "hanging git provenance command must be terminated at the probe timeout"
+        );
+
+        let verbose_git = tmp.path().join("verbose-git");
+        crate::platform::write_test_script(
+            &verbose_git,
+            "#!/bin/sh\nprintf '0123456789abcdef\\n'\n",
+        );
+        assert!(
+            git_output_with(
+                verbose_git.to_str().expect("utf8 path"),
+                tmp.path(),
+                &["status", "--porcelain"],
+                ProbeOptions {
+                    timeout: Duration::from_secs(5),
+                    max_output_bytes: 8,
+                },
+            )
+            .is_none()
+        );
+        assert_eq!(
+            git_output_with(
+                verbose_git.to_str().expect("utf8 path"),
+                tmp.path(),
+                &["rev-parse", "HEAD"],
+                ProbeOptions {
+                    timeout: Duration::from_secs(5),
+                    max_output_bytes: 64,
+                },
+            )
+            .as_deref(),
+            Some("0123456789abcdef\n")
+        );
     }
 }
