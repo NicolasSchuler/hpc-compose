@@ -29,7 +29,8 @@ mod transaction;
 
 use backend::{ContainerPrepareBackend, LocalImageMatch, PyxisBackend, SifBackend};
 use transaction::{
-    PreparedArtifactTransaction, run_base_artifact_transaction, run_prepared_artifact_transaction,
+    BaseArtifactTransaction, PreparedArtifactTransaction, run_base_artifact_transaction,
+    run_prepared_artifact_transaction,
 };
 
 #[cfg(test)]
@@ -368,14 +369,16 @@ fn prepare_container_runtime_plan<B: ContainerPrepareBackend>(
                         None
                     };
                     let base_outcome = run_base_artifact_transaction(
-                        &base_path,
-                        service,
-                        &base_cache_key,
-                        options.force_rebuild,
-                        active_verify.is_some(),
-                        expected_trust_root.as_deref(),
+                        &BaseArtifactTransaction {
+                            target: &base_path,
+                            service,
+                            cache_key: &base_cache_key,
+                            force_rebuild: options.force_rebuild,
+                            verify_cache_integrity: active_verify.is_some(),
+                            expected_trust_root_sha256: expected_trust_root.as_deref(),
+                            reporter,
+                        },
                         &mut refreshed_base_images,
-                        reporter,
                         |staging| backend.import_base_image(service, remote, staging, reporter),
                     )?;
                     let base_sha = base_outcome.artifact_sha256.clone();
@@ -536,7 +539,10 @@ fn prepare_host_runtime_plan(plan: &RuntimePlan) -> Result<PrepareSummary> {
 }
 
 #[cfg(test)]
-use backend::{canonicalize_sif_remote_ref, import_base_image_with_verbose, temporary_rootfs_name};
+use backend::{
+    EnrootImportContext, canonicalize_sif_remote_ref, import_base_image_with_verbose,
+    temporary_rootfs_name,
+};
 #[cfg(test)]
 use options::{
     PREPARE_GPU_ENV, enroot_data_dir, enroot_env, ensure_binary_available, gpu_flag_enabled,

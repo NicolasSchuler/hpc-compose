@@ -1303,16 +1303,16 @@ fn stale_handle_marker_survives_tail_eviction_and_triggers_retry() {
     let target = tmpdir.path().join("base.sqsh");
     let temp_dir = tmpdir.path().join("scratch");
 
-    import_base_image_with_verbose(
-        importer.to_str().expect("importer path"),
-        &[],
-        "docker://example.invalid/image:missing",
-        &target,
-        &temp_dir,
-        "svc",
-        &NoopPrepareReporter,
-        false,
-    )
+    import_base_image_with_verbose(&EnrootImportContext {
+        enroot_bin: importer.to_str().expect("importer path"),
+        envs: &[],
+        remote: "docker://example.invalid/image:missing",
+        base_path: &target,
+        temp_dir: &temp_dir,
+        service: "svc",
+        reporter: &NoopPrepareReporter,
+        verbose: false,
+    })
     .expect("early stale marker must trigger one retry");
 
     assert_eq!(fs::read_to_string(counter).expect("attempt count"), "2\n");
@@ -1335,16 +1335,16 @@ fn missing_image_marker_survives_tail_eviction_and_adds_remediation() {
     let target = tmpdir.path().join("base.sqsh");
     let temp_dir = tmpdir.path().join("scratch");
 
-    let error = import_base_image_with_verbose(
-        importer.to_str().expect("importer path"),
-        &[],
-        "docker://example.invalid/image:missing",
-        &target,
-        &temp_dir,
-        "svc",
-        &NoopPrepareReporter,
-        false,
-    )
+    let error = import_base_image_with_verbose(&EnrootImportContext {
+        enroot_bin: importer.to_str().expect("importer path"),
+        envs: &[],
+        remote: "docker://example.invalid/image:missing",
+        base_path: &target,
+        temp_dir: &temp_dir,
+        service: "svc",
+        reporter: &NoopPrepareReporter,
+        verbose: false,
+    })
     .expect_err("import must fail");
 
     assert!(
@@ -3937,7 +3937,8 @@ fn prepare_stream_covers_utf8_chunk_boundaries_read_error_tail_truncation_and_ti
 #[test]
 fn prepare_transaction_covers_digest_cache_guards_staging_failures_and_trust_mismatch() {
     use super::transaction::{
-        create_private_scratch_dir, run_base_artifact_transaction, write_artifact_digest_cache,
+        BaseArtifactTransaction, create_private_scratch_dir, run_base_artifact_transaction,
+        write_artifact_digest_cache,
     };
 
     let tmpdir = tempfile::tempdir().expect("tmpdir");
@@ -3971,14 +3972,16 @@ fn prepare_transaction_covers_digest_cache_guards_staging_failures_and_trust_mis
     let missing_stage_target = tmpdir.path().join("cache1/img.sqsh");
     let mut refreshed = std::collections::HashSet::new();
     let err = run_base_artifact_transaction(
-        &missing_stage_target,
-        &svc,
-        "k1",
-        false,
-        false,
-        None,
+        &BaseArtifactTransaction {
+            target: &missing_stage_target,
+            service: &svc,
+            cache_key: "k1",
+            force_rebuild: false,
+            verify_cache_integrity: false,
+            expected_trust_root_sha256: None,
+            reporter: &reporter,
+        },
         &mut refreshed,
-        &reporter,
         |_staging| Ok(()),
     )
     .err()
@@ -3991,14 +3994,16 @@ fn prepare_transaction_covers_digest_cache_guards_staging_failures_and_trust_mis
     // 4. Build closure creates a directory at staging path -> rejected as not a regular file
     let dir_stage_target = tmpdir.path().join("cache2/img.sqsh");
     let err = run_base_artifact_transaction(
-        &dir_stage_target,
-        &svc,
-        "k2",
-        false,
-        false,
-        None,
+        &BaseArtifactTransaction {
+            target: &dir_stage_target,
+            service: &svc,
+            cache_key: "k2",
+            force_rebuild: false,
+            verify_cache_integrity: false,
+            expected_trust_root_sha256: None,
+            reporter: &reporter,
+        },
         &mut refreshed,
-        &reporter,
         |staging| {
             fs::create_dir_all(staging)?;
             Ok(())
@@ -4012,14 +4017,16 @@ fn prepare_transaction_covers_digest_cache_guards_staging_failures_and_trust_mis
     let rename_fail_target = tmpdir.path().join("cache3/img.sqsh");
     fs::create_dir_all(rename_fail_target.join("nested")).expect("non-empty dir");
     let err = run_base_artifact_transaction(
-        &rename_fail_target,
-        &svc,
-        "k3",
-        true,
-        false,
-        None,
+        &BaseArtifactTransaction {
+            target: &rename_fail_target,
+            service: &svc,
+            cache_key: "k3",
+            force_rebuild: true,
+            verify_cache_integrity: false,
+            expected_trust_root_sha256: None,
+            reporter: &reporter,
+        },
         &mut refreshed,
-        &reporter,
         |staging| {
             fs::write(staging, b"payload")?;
             Ok(())
@@ -4036,14 +4043,16 @@ fn prepare_transaction_covers_digest_cache_guards_staging_failures_and_trust_mis
     // 6. Verification receipt mismatch and trust root mismatch under verify_cache_integrity
     let verified_target = tmpdir.path().join("cache4/img.sqsh");
     run_base_artifact_transaction(
-        &verified_target,
-        &svc,
-        "k4",
-        false,
-        false,
-        None,
+        &BaseArtifactTransaction {
+            target: &verified_target,
+            service: &svc,
+            cache_key: "k4",
+            force_rebuild: false,
+            verify_cache_integrity: false,
+            expected_trust_root_sha256: None,
+            reporter: &reporter,
+        },
         &mut refreshed,
-        &reporter,
         |staging| {
             fs::write(staging, b"good-image-bytes")?;
             Ok(())
@@ -4067,14 +4076,16 @@ fn prepare_transaction_covers_digest_cache_guards_staging_failures_and_trust_mis
     crate::cache::record_manifest_verification(&verified_target, bad_receipt.clone())
         .expect("record bad receipt");
     let err = run_base_artifact_transaction(
-        &verified_target,
-        &svc,
-        "k4",
-        false,
-        true,
-        Some(&"1".repeat(64)),
+        &BaseArtifactTransaction {
+            target: &verified_target,
+            service: &svc,
+            cache_key: "k4",
+            force_rebuild: false,
+            verify_cache_integrity: true,
+            expected_trust_root_sha256: Some(&"1".repeat(64)),
+            reporter: &reporter,
+        },
         &mut refreshed,
-        &reporter,
         |_| panic!("must not rebuild on reuse"),
     )
     .err()
@@ -4090,14 +4101,16 @@ fn prepare_transaction_covers_digest_cache_guards_staging_failures_and_trust_mis
     crate::cache::record_manifest_verification(&verified_target, bad_receipt)
         .expect("record matching sha receipt");
     let err = run_base_artifact_transaction(
-        &verified_target,
-        &svc,
-        "k4",
-        false,
-        true,
-        Some(&"2".repeat(64)),
+        &BaseArtifactTransaction {
+            target: &verified_target,
+            service: &svc,
+            cache_key: "k4",
+            force_rebuild: false,
+            verify_cache_integrity: true,
+            expected_trust_root_sha256: Some(&"2".repeat(64)),
+            reporter: &reporter,
+        },
         &mut refreshed,
-        &reporter,
         |_| panic!("must not rebuild on reuse"),
     )
     .err()

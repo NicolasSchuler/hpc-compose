@@ -137,14 +137,7 @@ impl<'a> PyxisBackend<'a> {
         staging: &Path,
         reporter: &dyn PrepareReporter,
     ) -> Result<()> {
-        let _ = remove_rootfs(
-            self.enroot_bin,
-            &self.envs,
-            rootfs_name,
-            reporter,
-            &service.name,
-            self.verbose,
-        );
+        let _ = self.remove_rootfs(rootfs_name, &service.name, reporter);
 
         reporter.step_notice(&service.name, UNSQUASH_HINT);
         run_container_command(
@@ -234,6 +227,26 @@ impl<'a> PyxisBackend<'a> {
 
         Ok(())
     }
+
+    fn remove_rootfs(
+        &self,
+        rootfs_name: &str,
+        service: &str,
+        reporter: &dyn PrepareReporter,
+    ) -> Result<()> {
+        run_container_command(
+            self.enroot_bin,
+            &self.envs,
+            vec![
+                "remove".to_string(),
+                "--force".to_string(),
+                rootfs_name.to_string(),
+            ],
+            "remove temporary prepare rootfs",
+            &StreamCtx::quiet(reporter, service),
+            self.verbose,
+        )
+    }
 }
 
 impl ContainerPrepareBackend for PyxisBackend<'_> {
@@ -273,16 +286,16 @@ impl ContainerPrepareBackend for PyxisBackend<'_> {
         staging: &Path,
         reporter: &dyn PrepareReporter,
     ) -> Result<()> {
-        let result = import_base_image_with_verbose(
-            self.enroot_bin,
-            &self.envs,
+        let result = import_base_image_with_verbose(&EnrootImportContext {
+            enroot_bin: self.enroot_bin,
+            envs: &self.envs,
             remote,
-            staging,
-            &self.temp_dir,
-            &service.name,
+            base_path: staging,
+            temp_dir: &self.temp_dir,
+            service: &service.name,
             reporter,
-            self.verbose,
-        );
+            verbose: self.verbose,
+        });
         if result.is_err() {
             self.failed.set(true);
         }
@@ -316,27 +329,13 @@ impl ContainerPrepareBackend for PyxisBackend<'_> {
 
         match cleanup_result {
             Ok(()) => {
-                remove_rootfs(
-                    self.enroot_bin,
-                    &self.envs,
-                    &rootfs_name,
-                    reporter,
-                    &service.name,
-                    self.verbose,
-                )?;
+                self.remove_rootfs(&rootfs_name, &service.name, reporter)?;
                 Ok(())
             }
             Err(err) => {
                 self.failed.set(true);
                 if !self.keep_failed_prep {
-                    let _ = remove_rootfs(
-                        self.enroot_bin,
-                        &self.envs,
-                        &rootfs_name,
-                        reporter,
-                        &service.name,
-                        self.verbose,
-                    );
+                    let _ = self.remove_rootfs(&rootfs_name, &service.name, reporter);
                 }
                 Err(err)
             }
@@ -607,28 +606,6 @@ impl ContainerPrepareBackend for SifBackend<'_> {
     }
 }
 
-fn remove_rootfs(
-    enroot_bin: &str,
-    envs: &[(String, String)],
-    rootfs_name: &str,
-    reporter: &dyn PrepareReporter,
-    service: &str,
-    verbose: bool,
-) -> Result<()> {
-    run_container_command(
-        enroot_bin,
-        envs,
-        vec![
-            "remove".to_string(),
-            "--force".to_string(),
-            rootfs_name.to_string(),
-        ],
-        "remove temporary prepare rootfs",
-        &StreamCtx::quiet(reporter, service),
-        verbose,
-    )
-}
-
 pub(super) fn temporary_rootfs_name(service: &RuntimeService) -> String {
     // Collision-resistant across concurrent prepares of the same service: a
     // whole-second timestamp alone let two processes derive the same name and
@@ -651,20 +628,31 @@ fn temporary_sandbox_path(sandbox_root: &Path, service: &RuntimeService) -> Path
     sandbox_root.join(format!("{}.sandbox", temporary_rootfs_name(service)))
 }
 
+pub(super) struct EnrootImportContext<'a> {
+    pub(super) enroot_bin: &'a str,
+    pub(super) envs: &'a [(String, String)],
+    pub(super) remote: &'a str,
+    pub(super) base_path: &'a Path,
+    pub(super) temp_dir: &'a Path,
+    pub(super) service: &'a str,
+    pub(super) reporter: &'a dyn PrepareReporter,
+    pub(super) verbose: bool,
+}
+
 /// Imports a base image, streaming live progress, with a single retry on a
 /// clean temp directory when the failure looks like a stale-NFS-handle error,
 /// and a targeted remediation appended on final failure.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn import_base_image_with_verbose(
-    enroot_bin: &str,
-    envs: &[(String, String)],
-    remote: &str,
-    base_path: &Path,
-    temp_dir: &Path,
-    service: &str,
-    reporter: &dyn PrepareReporter,
-    verbose: bool,
-) -> Result<()> {
+pub(super) fn import_base_image_with_verbose(ctx: &EnrootImportContext<'_>) -> Result<()> {
+    let EnrootImportContext {
+        enroot_bin,
+        envs,
+        remote,
+        base_path,
+        temp_dir,
+        service,
+        reporter,
+        verbose,
+    } = *ctx;
     let import = |reporter: &dyn PrepareReporter| {
         run_container_command(
             enroot_bin,

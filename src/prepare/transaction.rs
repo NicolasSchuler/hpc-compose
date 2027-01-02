@@ -270,18 +270,28 @@ fn verify_cached_artifact_integrity_locked(
     Ok(actual_sha256)
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct BaseArtifactTransaction<'a> {
+    pub(super) target: &'a Path,
+    pub(super) service: &'a RuntimeService,
+    pub(super) cache_key: &'a str,
+    pub(super) force_rebuild: bool,
+    pub(super) verify_cache_integrity: bool,
+    pub(super) expected_trust_root_sha256: Option<&'a str>,
+    pub(super) reporter: &'a dyn PrepareReporter,
+}
+
 pub(super) fn run_base_artifact_transaction(
-    target: &Path,
-    service: &RuntimeService,
-    cache_key: &str,
-    force_rebuild: bool,
-    verify_cache_integrity: bool,
-    expected_trust_root_sha256: Option<&str>,
+    tx: &BaseArtifactTransaction<'_>,
     refreshed: &mut HashSet<PathBuf>,
-    reporter: &dyn PrepareReporter,
     build: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<BaseArtifactOutcome> {
+    let target = tx.target;
+    let service = tx.service;
+    let cache_key = tx.cache_key;
+    let force_rebuild = tx.force_rebuild;
+    let verify_cache_integrity = tx.verify_cache_integrity;
+    let expected_trust_root_sha256 = tx.expected_trust_root_sha256;
+    let reporter = tx.reporter;
     ensure_parent_dir(target)?;
     let _build_lock = acquire_build_lock_reporting_wait(target, &service.name, reporter)?;
     let committed = image_artifact_is_committed(target, CacheEntryKind::Base, cache_key);
@@ -630,20 +640,19 @@ mod tests {
         let reporter = super::super::options::NoopPrepareReporter;
 
         // 1. Fresh build writes the digest cache sidecar with 0600 mode and Unix identity fields.
-        let built = run_base_artifact_transaction(
-            &target,
-            &service,
-            &cache_key,
-            false,
-            false,
-            None,
-            &mut refreshed,
-            &reporter,
-            |staging| {
-                fs::write(staging, b"original-image-bytes").expect("write staging");
-                Ok(())
-            },
-        )
+        let base_tx = BaseArtifactTransaction {
+            target: &target,
+            service: &service,
+            cache_key: &cache_key,
+            force_rebuild: false,
+            verify_cache_integrity: false,
+            expected_trust_root_sha256: None,
+            reporter: &reporter,
+        };
+        let built = run_base_artifact_transaction(&base_tx, &mut refreshed, |staging| {
+            fs::write(staging, b"original-image-bytes").expect("write staging");
+            Ok(())
+        })
         .expect("initial build");
         assert_eq!(built.action, ArtifactAction::Built);
         let original_sha = built.artifact_sha256.expect("built sha");
@@ -674,17 +683,9 @@ mod tests {
         //    tampered file's new metadata.
         fs::remove_file(&cache_path).expect("remove cache");
         fs::write(&target, b"tampered-image-bytes-longer").expect("tamper target");
-        let reused = run_base_artifact_transaction(
-            &target,
-            &service,
-            &cache_key,
-            false,
-            false,
-            None,
-            &mut refreshed,
-            &reporter,
-            |_| panic!("must not rebuild on reuse"),
-        )
+        let reused = run_base_artifact_transaction(&base_tx, &mut refreshed, |_| {
+            panic!("must not rebuild on reuse")
+        })
         .expect("unverified reuse");
         assert_eq!(reused.action, ArtifactAction::Reused);
         assert!(
@@ -695,34 +696,22 @@ mod tests {
         // 3. Verified reuse (`verify_cache_integrity = true`) detects the tampering
         //    and refuses to write the sidecar; restoring the bytes lets verified
         //    reuse succeed and refresh the digest cache sidecar.
-        let tamper_err = run_base_artifact_transaction(
-            &target,
-            &service,
-            &cache_key,
-            false,
-            true,
-            None,
-            &mut refreshed,
-            &reporter,
-            |_| panic!("must not rebuild"),
-        )
+        let verified_tx = BaseArtifactTransaction {
+            verify_cache_integrity: true,
+            ..base_tx
+        };
+        let tamper_err = run_base_artifact_transaction(&verified_tx, &mut refreshed, |_| {
+            panic!("must not rebuild")
+        })
         .err()
         .expect("verified reuse must catch tampering");
         assert!(tamper_err.to_string().contains("failed integrity check"));
         assert!(!cache_path.exists());
 
         fs::write(&target, b"original-image-bytes").expect("restore original bytes");
-        let verified = run_base_artifact_transaction(
-            &target,
-            &service,
-            &cache_key,
-            false,
-            true,
-            None,
-            &mut refreshed,
-            &reporter,
-            |_| panic!("must not rebuild"),
-        )
+        let verified = run_base_artifact_transaction(&verified_tx, &mut refreshed, |_| {
+            panic!("must not rebuild")
+        })
         .expect("verified reuse after restore");
         assert_eq!(verified.action, ArtifactAction::Reused);
         assert!(
