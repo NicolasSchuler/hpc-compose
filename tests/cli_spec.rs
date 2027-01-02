@@ -2574,7 +2574,7 @@ services:
     assert_eq!(payload["variables"]["API_TOKEN"], Value::from("<redacted>"));
     assert!(payload["variables"].get("UNUSED_SECRET").is_none());
     assert!(payload["variables"].get("RUNTIME_ONLY").is_none());
-    assert_eq!(payload["sources"]["API_TOKEN"], Value::from("processenv"));
+    assert_eq!(payload["sources"]["API_TOKEN"], Value::from("process_env"));
 
     let output = run_cli_with_env(
         tmpdir.path(),

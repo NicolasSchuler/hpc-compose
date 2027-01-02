@@ -13,15 +13,28 @@ use crate::commands::load;
 use crate::output;
 use crate::output::doctor::ReadinessDoctorOutput;
 
+/// Options for `hpc-compose doctor readiness`.
+pub(crate) struct ReadinessDoctorOptions {
+    pub(crate) format: Option<OutputFormat>,
+    pub(crate) service_name: Option<String>,
+    pub(crate) run: bool,
+    pub(crate) log_file: Option<PathBuf>,
+    pub(crate) timeout_seconds: Option<u64>,
+    pub(crate) quiet: bool,
+}
+
 pub(crate) fn doctor_readiness(
     context: ResolvedContext,
-    format: Option<OutputFormat>,
-    service_name: Option<String>,
-    run: bool,
-    log_file: Option<PathBuf>,
-    timeout_seconds: Option<u64>,
-    quiet: bool,
+    options: ReadinessDoctorOptions,
 ) -> Result<()> {
+    let ReadinessDoctorOptions {
+        format,
+        service_name,
+        run,
+        log_file,
+        timeout_seconds,
+        quiet,
+    } = options;
     if matches!(timeout_seconds, Some(0)) {
         bail!("doctor readiness --timeout must be at least 1s");
     }

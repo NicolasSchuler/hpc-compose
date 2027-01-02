@@ -90,17 +90,17 @@ struct CompleteValuesCli {
     #[arg(
         short = 'f',
         long = "file",
-        env = "HPC_COMPOSE_FILE",
+        env = crate::cli::ENV_COMPOSE_FILE,
         action = clap::ArgAction::Append
     )]
     file: Vec<PathBuf>,
     #[arg(
         long,
-        env = "HPC_COMPOSE_PROFILE",
+        env = crate::cli::ENV_COMPOSE_PROFILE,
         value_parser = clap::builder::NonEmptyStringValueParser::new()
     )]
     profile: Option<String>,
-    #[arg(long, env = "HPC_COMPOSE_SETTINGS_FILE")]
+    #[arg(long, env = crate::cli::ENV_COMPOSE_SETTINGS_FILE)]
     settings_file: Option<PathBuf>,
     #[arg(short = 'q', long)]
     quiet: bool,
@@ -110,7 +110,7 @@ struct CompleteValuesCli {
     debug: bool,
     #[arg(
         long,
-        env = "HPC_COMPOSE_OFFLINE",
+        env = crate::cli::ENV_COMPOSE_OFFLINE,
         value_parser = clap::builder::FalseyValueParser::new()
     )]
     offline: bool,

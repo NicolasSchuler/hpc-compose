@@ -1231,7 +1231,7 @@ pub(crate) fn value_source_label(source: ValueSource) -> &'static str {
     }
 }
 
-/// Short lower-case provenance tag used in `context` text output (`CLI-25`).
+/// Short lower-case provenance tag used in `context` text output.
 fn value_source_short_label(source: ValueSource) -> &'static str {
     match source {
         ValueSource::Cli => "cli",

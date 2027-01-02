@@ -8,7 +8,10 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use clap::{Arg, Command};
 
-use crate::cli::{build_cli_command, examples_for_path};
+use crate::cli::{
+    ENV_COMPOSE_FILE, ENV_COMPOSE_OFFLINE, ENV_COMPOSE_PROFILE, ENV_COMPOSE_SETTINGS_FILE,
+    EXIT_CODE_DOCS, build_cli_command, examples_for_path,
+};
 
 /// Default repository output directory for generated section-1 man pages.
 pub const DEFAULT_MANPAGE_DIR: &str = "man/man1";
@@ -35,19 +38,19 @@ const FILES_SECTION: &[(&str, &str)] = &[
 ];
 const ENVIRONMENT_SECTION: &[(&str, &str)] = &[
     (
-        "HPC_COMPOSE_FILE",
+        ENV_COMPOSE_FILE,
         "Default compose specification file, equivalent to -f/--file. An explicit -f/--file wins, and an empty value counts as unset. notebook and run --image ignore it because they synthesize their own spec.",
     ),
     (
-        "HPC_COMPOSE_PROFILE",
+        ENV_COMPOSE_PROFILE,
         "Default settings profile, equivalent to --profile. An empty value counts as unset.",
     ),
     (
-        "HPC_COMPOSE_SETTINGS_FILE",
+        ENV_COMPOSE_SETTINGS_FILE,
         "Default settings file path, equivalent to --settings-file. An empty value counts as unset.",
     ),
     (
-        "HPC_COMPOSE_OFFLINE",
+        ENV_COMPOSE_OFFLINE,
         "Enables --offline when set to 1, true, yes, or on; 0, false, no, off, or an empty value leave it disabled.",
     ),
     (
@@ -79,33 +82,10 @@ const ENVIRONMENT_SECTION: &[(&str, &str)] = &[
         "Injected into services inside submitted jobs to describe allocation metadata and resume state.",
     ),
 ];
-const EXIT_STATUS_SECTION: &[(&str, &str)] = &[
-    ("0", "The command completed successfully."),
-    (
-        "1",
-        "A generic failure with no more specific category: an unexpected error, local I/O, or an external tool reporting an error.",
-    ),
-    (
-        "2",
-        "A usage error (an invalid flag or argument combination) or an invalid spec. clap also exits 2 for parse-level usage errors such as an unknown flag or a missing argument.",
-    ),
-    (
-        "3",
-        "A preflight or environment-readiness failure, including an unreachable cluster. Emitted when preflight or doctor finds blockers, and by the reachability checks in up --remote and the remote follow-up commands.",
-    ),
-    (
-        "4",
-        "Lint findings are present and failed the configured gate. Pass lint --allow-warnings to treat warning-level findings as advisory.",
-    ),
-    (
-        "130",
-        "Interrupted by Ctrl-C (SIGINT). Long-running phases release their locks and staging files before exiting; a second Ctrl-C terminates immediately.",
-    ),
-    (
-        "child status",
-        "For direct-execution commands (run, alloc, shell, notebook, reach) the executed child process's exit status is propagated verbatim, so scripts and CI can distinguish, for example, a test runner's exit code 2 from 5. A propagated status may coincide with a reserved code above.",
-    ),
-];
+const EXIT_STATUS_CHILD_NOTE: (&str, &str) = (
+    "child status",
+    "For direct-execution commands (run, alloc, shell, notebook, reach) the executed child process's exit status is propagated verbatim, so scripts and CI can distinguish, for example, a test runner's exit code 2 from 5. A propagated status may coincide with a reserved code above.",
+);
 
 /// One rendered roff man page produced from the Clap CLI definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -311,7 +291,12 @@ fn render_page(command: &Command, path: &[String], root: &Command) -> String {
         out.push_str(".SH ENVIRONMENT\n");
         write_definition_list(&mut out, ENVIRONMENT_SECTION);
         out.push_str(".SH EXIT STATUS\n");
-        write_definition_list(&mut out, EXIT_STATUS_SECTION);
+        let mut exit_status: Vec<(&str, &str)> = EXIT_CODE_DOCS
+            .iter()
+            .map(|doc| (doc.code, doc.manpage))
+            .collect();
+        exit_status.push(EXIT_STATUS_CHILD_NOTE);
+        write_definition_list(&mut out, &exit_status);
     }
 
     out.push_str(".SH EXAMPLES\n");

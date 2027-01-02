@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 
 use super::ColorPolicy;
-use super::help::{FILE_ARG_HELP, FILE_ARG_LONG_HELP};
+use super::help::{
+    ENV_COMPOSE_FILE, ENV_COMPOSE_OFFLINE, ENV_COMPOSE_PROFILE, ENV_COMPOSE_SETTINGS_FILE,
+    FILE_ARG_HELP, FILE_ARG_LONG_HELP,
+};
 
 mod access;
 mod authoring;
@@ -57,7 +60,7 @@ pub struct Cli {
         short = 'f',
         long,
         global = true,
-        env = "HPC_COMPOSE_FILE",
+        env = ENV_COMPOSE_FILE,
         value_name = "FILE",
         action = clap::ArgAction::Append,
         help_heading = GLOBAL_OPTIONS_HEADING,
@@ -101,7 +104,7 @@ pub struct Cli {
     #[arg(
         long,
         global = true,
-        env = "HPC_COMPOSE_PROFILE",
+        env = ENV_COMPOSE_PROFILE,
         value_name = "NAME",
         value_parser = clap::builder::NonEmptyStringValueParser::new(),
         help_heading = GLOBAL_OPTIONS_HEADING,
@@ -111,7 +114,7 @@ pub struct Cli {
     #[arg(
         long,
         global = true,
-        env = "HPC_COMPOSE_SETTINGS_FILE",
+        env = ENV_COMPOSE_SETTINGS_FILE,
         value_name = "PATH",
         help_heading = GLOBAL_OPTIONS_HEADING,
         help = "Explicit settings file path; defaults to upward search for .hpc-compose/settings.toml"
@@ -120,7 +123,7 @@ pub struct Cli {
     #[arg(
         long,
         global = true,
-        env = "HPC_COMPOSE_OFFLINE",
+        env = ENV_COMPOSE_OFFLINE,
         value_parser = clap::builder::FalseyValueParser::new(),
         help_heading = GLOBAL_OPTIONS_HEADING,
         help = "Forbid SSH, remote delegation, Slurm scheduler contact, submissions, allocations, and cancels",

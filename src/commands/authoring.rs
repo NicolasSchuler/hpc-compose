@@ -10,7 +10,14 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
     match command {
         AuthoringCommand::Validate { strict_env, format } => {
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
-            spec::validate(context, strict_env, options.quiet, format)
+            spec::validate(
+                context,
+                spec::ValidateCommandOptions {
+                    strict_env,
+                    quiet: options.quiet,
+                    format,
+                },
+            )
         }
         AuthoringCommand::Lint {
             strict_env,
@@ -29,9 +36,9 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
                     fix,
                     migrate,
                     dry_run,
+                    format,
+                    verbose: detail_enabled(options),
                 },
-                format,
-                detail_enabled(options),
             )
         }
         AuthoringCommand::Render {
@@ -41,7 +48,15 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
             format,
         } => {
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
-            spec::render(context, output, annotate, wrap, format)
+            spec::render(
+                context,
+                spec::RenderCommandOptions {
+                    output_path: output,
+                    annotate,
+                    wrap,
+                    format,
+                },
+            )
         }
         AuthoringCommand::Explain {
             field,
@@ -57,10 +72,12 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
                 resolve_command_context(options, file, overrides, args.huggingface_cli_bin)?;
             spec::prepare(
                 context,
-                args.keep_failed_prep,
-                args.force_rebuild,
-                args.format,
-                options.quiet,
+                spec::PrepareCommandOptions {
+                    keep_failed_prep: args.keep_failed_prep,
+                    force_rebuild: args.force_rebuild,
+                    format: args.format,
+                    quiet: options.quiet,
+                },
             )
         }
         AuthoringCommand::Preflight(args) => {
@@ -71,23 +88,27 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
             let context = resolve_command_context(options, file, overrides, None)?;
             spec::preflight(
                 context,
-                args.strict,
-                detail_enabled(options),
-                args.fs_probes,
-                args.format,
-                options.quiet,
+                spec::PreflightCommandOptions {
+                    strict: args.strict,
+                    verbose: detail_enabled(options),
+                    fs_probes: args.fs_probes,
+                    format: args.format,
+                    quiet: options.quiet,
+                },
             )
         }
         AuthoringCommand::Inspect(args) => {
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             spec::inspect(
                 context,
-                detail_enabled(options),
-                args.tree,
-                args.dependencies,
-                args.dependencies_format,
-                args.wrap,
-                args.format,
+                spec::InspectOptions {
+                    verbose: detail_enabled(options),
+                    tree: args.tree,
+                    dependencies: args.dependencies,
+                    dependencies_format: args.dependencies_format,
+                    wrap: args.wrap,
+                    format: args.format,
+                },
             )
         }
         AuthoringCommand::Config {
@@ -96,7 +117,14 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
             show_values,
         } => {
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
-            spec::config(context, format, variables, show_values)
+            spec::config(
+                context,
+                spec::ConfigCommandOptions {
+                    format,
+                    variables,
+                    show_values,
+                },
+            )
         }
         AuthoringCommand::Schema {
             kind,
@@ -107,15 +135,17 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             spec::plan(
                 context,
-                args.strict_env,
-                detail_enabled(options),
-                args.tree,
-                args.show_script,
-                args.annotate,
-                args.explain,
-                args.wrap,
-                args.format,
-                options.quiet,
+                spec::PlanCommandOptions {
+                    strict_env: args.strict_env,
+                    verbose: detail_enabled(options),
+                    tree: args.tree,
+                    show_script: args.show_script,
+                    annotate: args.annotate,
+                    explain: args.explain,
+                    wrap: args.wrap,
+                    format: args.format,
+                    quiet: options.quiet,
+                },
             )
         }
         AuthoringCommand::Doctor(args) => {
@@ -260,12 +290,14 @@ fn run_doctor_subcommand(
                 resolve_command_context(options, options.files.clone(), binary_overrides, None)?;
             doctor::doctor_readiness(
                 context,
-                args.format.or(parent_format),
-                args.service,
-                args.run,
-                args.log_file,
-                timeout_seconds,
-                options.quiet,
+                doctor::ReadinessDoctorOptions {
+                    format: args.format.or(parent_format),
+                    service_name: args.service,
+                    run: args.run,
+                    log_file: args.log_file,
+                    timeout_seconds,
+                    quiet: options.quiet,
+                },
             )
         }
         DoctorCommands::Phases(args) => {
@@ -274,10 +306,12 @@ fn run_doctor_subcommand(
                 resolve_command_context(options, options.files.clone(), binary_overrides, None)?;
             doctor::doctor_phases(
                 context,
-                args.format.or(parent_format),
-                args.service,
-                args.log_file,
-                options.quiet,
+                doctor::PhasesDoctorOptions {
+                    format: args.format.or(parent_format),
+                    service_name: args.service,
+                    log_file: args.log_file,
+                    quiet: options.quiet,
+                },
             )
         }
     }

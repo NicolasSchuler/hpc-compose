@@ -507,7 +507,7 @@ fn prepare_smoke_images(
     smoke_plan: &RuntimePlan,
     show_progress: bool,
 ) -> Result<()> {
-    let prepare_opts = load::prepare_options(context, false, false, false);
+    let prepare_opts = load::prepare_options_from(context, load::PrepareOptionsRequest::default());
     let progress =
         PrepareProgress::new(smoke_plan, show_progress, prepare_opts.effective_verbose());
     progress.run("Preparing probe image", || {

@@ -12,8 +12,8 @@ mod smoke;
 
 pub(crate) use self::checks::{DoctorOptions, DoctorTarget, doctor};
 pub(crate) use self::cluster_report::{ClusterReportOptions, doctor_cluster_report_with_options};
-pub(crate) use self::phases::doctor_phases;
-pub(crate) use self::readiness::doctor_readiness;
+pub(crate) use self::phases::{PhasesDoctorOptions, doctor_phases};
+pub(crate) use self::readiness::{ReadinessDoctorOptions, doctor_readiness};
 pub(crate) use self::smoke::{
     FabricSmokeOptions, MpiSmokeOptions, doctor_fabric_smoke, doctor_mpi_smoke,
 };

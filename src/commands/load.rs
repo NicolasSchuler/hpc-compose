@@ -254,11 +254,27 @@ pub(crate) struct LoadedSubmission {
     pub(crate) runtime_plan: RuntimePlan,
 }
 
-pub(crate) fn prepare_options(
+/// Typed request for building [`PrepareOptions`] from a [`ResolvedContext`].
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct PrepareOptionsRequest {
+    pub(crate) keep_failed_prep: bool,
+    pub(crate) force_rebuild: bool,
+    pub(crate) verbose: bool,
+}
+
+/// Typed request for building [`crate::preflight::Options`] from a [`ResolvedContext`].
+#[derive(Debug, Default)]
+pub(crate) struct PreflightOptionsRequest {
+    pub(crate) require_submit_tools: bool,
+    pub(crate) skip_prepare: bool,
+    pub(crate) fs_probes: bool,
+    pub(crate) cluster_profile: Option<ClusterProfile>,
+}
+
+/// Builds [`PrepareOptions`] from a [`ResolvedContext`] and typed request flags.
+pub(crate) fn prepare_options_from(
     context: &ResolvedContext,
-    keep_failed_prep: bool,
-    force_rebuild: bool,
-    verbose: bool,
+    request: PrepareOptionsRequest,
 ) -> PrepareOptions {
     PrepareOptions {
         enroot_bin: context.binaries.enroot.value.clone(),
@@ -267,22 +283,35 @@ pub(crate) fn prepare_options(
         cosign_bin: context.binaries.cosign.value.clone(),
         container_verify_key: context.trust.container_verify_key.clone(),
         default_verify_policy: context.trust.containers,
-        keep_failed_prep,
-        force_rebuild,
+        keep_failed_prep: request.keep_failed_prep,
+        force_rebuild: request.force_rebuild,
         enroot_temp_dir: context.enroot_temp_dir.clone(),
-        verbose: Some(verbose || hpc_compose::prepare::prepare_verbose_enabled()),
+        verbose: Some(request.verbose || hpc_compose::prepare::prepare_verbose_enabled()),
         ..PrepareOptions::default()
     }
 }
 
-/// Builds [`crate::preflight::Options`] from a [`ResolvedContext`] (`ARCH-13`),
-/// centralizing the 7 binary-path fields shared by every preflight caller.
-pub(crate) fn preflight_options(
+pub(crate) fn prepare_options(
     context: &ResolvedContext,
-    require_submit_tools: bool,
-    skip_prepare: bool,
-    fs_probes: bool,
-    cluster_profile: Option<ClusterProfile>,
+    keep_failed_prep: bool,
+    force_rebuild: bool,
+    verbose: bool,
+) -> PrepareOptions {
+    prepare_options_from(
+        context,
+        PrepareOptionsRequest {
+            keep_failed_prep,
+            force_rebuild,
+            verbose,
+        },
+    )
+}
+
+/// Builds [`crate::preflight::Options`] from a [`ResolvedContext`],
+/// centralizing the 7 binary-path fields shared by every preflight caller.
+pub(crate) fn preflight_options_from(
+    context: &ResolvedContext,
+    request: PreflightOptionsRequest,
 ) -> crate::preflight::Options {
     crate::preflight::Options {
         enroot_bin: context.binaries.enroot.value.clone(),
@@ -292,12 +321,30 @@ pub(crate) fn preflight_options(
         scancel_bin: context.binaries.scancel.value.clone(),
         srun_bin: context.binaries.srun.value.clone(),
         scontrol_bin: context.binaries.scontrol.value.clone(),
-        require_submit_tools,
-        skip_prepare,
-        fs_probes,
+        require_submit_tools: request.require_submit_tools,
+        skip_prepare: request.skip_prepare,
+        fs_probes: request.fs_probes,
         fs_probe_timeout: crate::preflight::Options::default().fs_probe_timeout,
-        cluster_profile,
+        cluster_profile: request.cluster_profile,
     }
+}
+
+pub(crate) fn preflight_options(
+    context: &ResolvedContext,
+    require_submit_tools: bool,
+    skip_prepare: bool,
+    fs_probes: bool,
+    cluster_profile: Option<ClusterProfile>,
+) -> crate::preflight::Options {
+    preflight_options_from(
+        context,
+        PreflightOptionsRequest {
+            require_submit_tools,
+            skip_prepare,
+            fs_probes,
+            cluster_profile,
+        },
+    )
 }
 
 fn validate_compose_input_paths(paths: &[PathBuf]) -> Result<()> {

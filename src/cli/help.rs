@@ -3,6 +3,24 @@ use std::fmt::Write as _;
 use clap::builder::StyledStr;
 use clap::builder::styling::Styles;
 
+/// Environment variable providing default compose spec file(s) (`-f/--file`).
+pub(crate) const ENV_COMPOSE_FILE: &str = "HPC_COMPOSE_FILE";
+/// Environment variable selecting the default settings profile (`--profile`).
+pub(crate) const ENV_COMPOSE_PROFILE: &str = "HPC_COMPOSE_PROFILE";
+/// Environment variable selecting an explicit settings file (`--settings-file`).
+pub(crate) const ENV_COMPOSE_SETTINGS_FILE: &str = "HPC_COMPOSE_SETTINGS_FILE";
+/// Environment variable enabling offline mode (`--offline`).
+pub(crate) const ENV_COMPOSE_OFFLINE: &str = "HPC_COMPOSE_OFFLINE";
+
+/// Shared exit-code documentation row used by both `hpc-compose --help` and
+/// the generated section-1 manpage `EXIT STATUS` table.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExitCodeDoc {
+    pub(crate) code: &'static str,
+    pub(crate) short: &'static str,
+    pub(crate) manpage: &'static str,
+}
+
 pub(super) const FILE_ARG_HELP: &str = "Compose spec file(s); repeat -f for overlays (default: active context, then ./compose.yaml or ./compose.yml)";
 
 pub(super) const FILE_ARG_LONG_HELP: &str = "Compose specification file(s) to read; repeat -f/--file to merge overlays left-to-right (Docker Compose semantics, including !reset and !override tags). The first file anchors relative paths, .env, and .hpc-compose/. When omitted, hpc-compose uses the active context compose_files/compose_file, then ./compose.yaml, then ./compose.yml. Accepted before or after the subcommand; HPC_COMPOSE_FILE sets a default (splitting multiple files on ':' / ';') that an explicit -f/--file overrides.";
@@ -96,15 +114,39 @@ Commands read ./compose.yaml (or ./compose.yml) unless -f FILE or
 HPC_COMPOSE_FILE points elsewhere. `up` submits one Slurm job and may consume
 allocation quota; preview it with --dry-run first.";
 
-/// Process exit codes summarized at the end of `--help`; the manpage EXIT
-/// STATUS section and docs/src/exit-codes.md carry the full descriptions.
-const EXIT_CODES: &[(&str, &str)] = &[
-    ("0", "success"),
-    ("1", "generic failure"),
-    ("2", "usage error or invalid spec"),
-    ("3", "preflight or environment failure"),
-    ("4", "lint findings failed the gate"),
-    ("130", "interrupted by Ctrl-C (SIGINT)"),
+/// Process exit codes shared between `--help` and the generated manpage
+/// `EXIT STATUS` section so the two surfaces cannot drift.
+pub(crate) const EXIT_CODE_DOCS: &[ExitCodeDoc] = &[
+    ExitCodeDoc {
+        code: "0",
+        short: "success",
+        manpage: "The command completed successfully.",
+    },
+    ExitCodeDoc {
+        code: "1",
+        short: "generic failure",
+        manpage: "A generic failure with no more specific category: an unexpected error, local I/O, or an external tool reporting an error.",
+    },
+    ExitCodeDoc {
+        code: "2",
+        short: "usage error or invalid spec",
+        manpage: "A usage error (an invalid flag or argument combination) or an invalid spec. clap also exits 2 for parse-level usage errors such as an unknown flag or a missing argument.",
+    },
+    ExitCodeDoc {
+        code: "3",
+        short: "preflight or environment failure",
+        manpage: "A preflight or environment-readiness failure, including an unreachable cluster. Emitted when preflight or doctor finds blockers, and by the reachability checks in up --remote and the remote follow-up commands.",
+    },
+    ExitCodeDoc {
+        code: "4",
+        short: "lint findings failed the gate",
+        manpage: "Lint findings are present and failed the configured gate. Pass lint --allow-warnings to treat warning-level findings as advisory.",
+    },
+    ExitCodeDoc {
+        code: "130",
+        short: "interrupted by Ctrl-C (SIGINT)",
+        manpage: "Interrupted by Ctrl-C (SIGINT). Long-running phases release their locks and staging files before exiting; a second Ctrl-C terminates immediately.",
+    },
 ];
 
 const SHORT_HELP_FOOTER: &str =
@@ -189,12 +231,16 @@ pub(super) fn top_level_long_help(cmd: &clap::Command, styles: &Styles) -> Style
 
     out.push_str("\n\n");
     push_heading(&mut out, styles, "Exit codes:");
-    let code_width = EXIT_CODES
+    let exit_rows: Vec<(&str, &str)> = EXIT_CODE_DOCS
+        .iter()
+        .map(|doc| (doc.code, doc.short))
+        .collect();
+    let code_width = exit_rows
         .iter()
         .map(|(code, _)| code.len())
         .max()
         .unwrap_or(0);
-    push_rows(&mut out, styles, EXIT_CODES, code_width);
+    push_rows(&mut out, styles, &exit_rows, code_width);
     let _ = write!(out, "\n\n{TOP_LEVEL_HELP_FOOTER}");
     out
 }
@@ -689,7 +735,7 @@ pub fn examples_for_path(path: &[&str]) -> &'static [&'static str] {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{EXIT_CODES, WORKFLOW_GROUPS};
+    use super::{EXIT_CODE_DOCS, WORKFLOW_GROUPS};
 
     /// Real, non-hidden top-level command names from the actual clap tree.
     /// Excludes clap's auto-generated `help` subcommand, which is not a workflow
@@ -805,7 +851,7 @@ mod tests {
             }
             let code = code.code().to_string();
             assert!(
-                EXIT_CODES.iter().any(|(listed, _)| *listed == code),
+                EXIT_CODE_DOCS.iter().any(|doc| doc.code == code),
                 "--help exit-code summary is missing {code}"
             );
         }

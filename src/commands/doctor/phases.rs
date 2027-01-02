@@ -9,13 +9,21 @@ use crate::output;
 use crate::output::doctor::{PhaseDoctorTransition, PhasesDoctorOutput};
 use crate::readiness_analysis::{PhaseSimulator, log_triggered_phase_services};
 
-pub(crate) fn doctor_phases(
-    context: ResolvedContext,
-    format: Option<OutputFormat>,
-    service_name: Option<String>,
-    log_file: PathBuf,
-    quiet: bool,
-) -> Result<()> {
+/// Options for `hpc-compose doctor phases`.
+pub(crate) struct PhasesDoctorOptions {
+    pub(crate) format: Option<OutputFormat>,
+    pub(crate) service_name: Option<String>,
+    pub(crate) log_file: PathBuf,
+    pub(crate) quiet: bool,
+}
+
+pub(crate) fn doctor_phases(context: ResolvedContext, options: PhasesDoctorOptions) -> Result<()> {
+    let PhasesDoctorOptions {
+        format,
+        service_name,
+        log_file,
+        quiet,
+    } = options;
     let output_format = output::resolve_output_format(format);
     let plan = load::load_plan(load::LoadRequest::from_context(&context))?;
     let phases = &plan.slurm.phases;

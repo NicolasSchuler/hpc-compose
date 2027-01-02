@@ -39,6 +39,10 @@ pub const HELP_STYLES: Styles = Styles::styled()
     .valid(AnsiColor::Green.on_default())
     .invalid(AnsiColor::Yellow.on_default());
 pub use help::examples_for_path;
+pub(crate) use help::{
+    ENV_COMPOSE_FILE, ENV_COMPOSE_OFFLINE, ENV_COMPOSE_PROFILE, ENV_COMPOSE_SETTINGS_FILE,
+    EXIT_CODE_DOCS,
+};
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]
 pub enum OutputFormat {
@@ -768,9 +772,9 @@ pub fn split_compose_file_env(raw: &OsStr) -> Vec<PathBuf> {
 /// `HPC_COMPOSE_OFFLINE` is absent because its falsey parser already reads an
 /// empty value as "off".
 const EMPTY_MEANS_UNSET_ENV_DEFAULTS: &[(&str, &str)] = &[
-    ("file", "HPC_COMPOSE_FILE"),
-    ("profile", "HPC_COMPOSE_PROFILE"),
-    ("settings_file", "HPC_COMPOSE_SETTINGS_FILE"),
+    ("file", ENV_COMPOSE_FILE),
+    ("profile", ENV_COMPOSE_PROFILE),
+    ("settings_file", ENV_COMPOSE_SETTINGS_FILE),
 ];
 
 /// Drops the environment binding of every [`EMPTY_MEANS_UNSET_ENV_DEFAULTS`]
