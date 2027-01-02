@@ -24,13 +24,7 @@ fn completions_to_writer(shell: Shell, writer: &mut impl Write) -> Result<()> {
         .join()
         .map_err(|_| anyhow::anyhow!("completion generator panicked"))?;
     let output = add_dynamic_completion_hooks(shell, output, fish_value_completions)?;
-    if let Err(error) = writer.write_all(&output) {
-        if error.kind() == io::ErrorKind::BrokenPipe {
-            return Ok(());
-        }
-        return Err(error).context("failed to write shell completions");
-    }
-    Ok(())
+    super::write_all_ignoring_broken_pipe(writer, &output, "failed to write shell completions")
 }
 
 /// Long flags whose values the hidden `__complete-values` endpoint lists,

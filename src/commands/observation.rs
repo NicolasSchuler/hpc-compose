@@ -204,20 +204,13 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
             )?;
             let resolved_notify = hpc_compose::cli::TerminalNotificationMode::resolve(notify);
             let notify_mode = resolved_notify.is_enabled().then_some(resolved_notify);
+            let cwd = std::env::current_dir().ok();
             let local_files = context
                 .effective_compose_files()
                 .iter()
-                .map(|path| {
-                    std::env::current_dir()
-                        .ok()
-                        .and_then(|cwd| {
-                            path.strip_prefix(&cwd)
-                                .ok()
-                                .map(std::path::Path::to_path_buf)
-                        })
-                        .unwrap_or_else(|| path.clone())
-                        .display()
-                        .to_string()
+                .map(|path| match cwd.as_deref() {
+                    Some(cwd) => crate::path_util::relative_display_path(path, cwd),
+                    None => path.display().to_string(),
                 })
                 .collect::<Vec<_>>();
             let (explicit_glyphs, explicit_color) = explicit_watch_tui_flags(options);

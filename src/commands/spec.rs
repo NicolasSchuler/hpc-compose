@@ -1,4 +1,4 @@
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -24,17 +24,6 @@ use crate::output::table::{Cell, Column, Shrink, Table};
 use crate::output::{self, common as output_common, spec as output_spec};
 use crate::progress::{FsProbeProgress, PrepareProgress, ProgressReporter};
 
-fn write_stdout_ignoring_broken_pipe(bytes: &[u8], context_msg: &str) -> Result<()> {
-    let mut stdout = io::stdout();
-    if let Err(err) = stdout.write_all(bytes) {
-        if err.kind() == io::ErrorKind::BrokenPipe {
-            return Ok(());
-        }
-        return Err(err).context(context_msg.to_string());
-    }
-    Ok(())
-}
-
 pub(crate) fn schema(
     kind: Option<SchemaKind>,
     output: Option<String>,
@@ -42,7 +31,7 @@ pub(crate) fn schema(
 ) -> Result<()> {
     if modeline {
         let line = format!("{}\n", hpc_compose::schema::schema_modeline());
-        write_stdout_ignoring_broken_pipe(
+        super::write_stdout_ignoring_broken_pipe(
             line.as_bytes(),
             "failed to write schema modeline to stdout",
         )?;
@@ -55,12 +44,12 @@ pub(crate) fn schema(
                 crate::output::contract::output_schema_commands().join(", ")
             ))
         })?;
-        write_stdout_ignoring_broken_pipe(
+        super::write_stdout_ignoring_broken_pipe(
             json.as_bytes(),
             "failed to write output schema to stdout",
         )?;
         if !json.ends_with('\n') {
-            write_stdout_ignoring_broken_pipe(
+            super::write_stdout_ignoring_broken_pipe(
                 b"\n",
                 "failed to write output schema newline to stdout",
             )?;
@@ -71,9 +60,12 @@ pub(crate) fn schema(
         Some(SchemaKind::Settings) => hpc_compose::schema::settings_schema_json(),
         _ => hpc_compose::schema::schema_json(),
     };
-    write_stdout_ignoring_broken_pipe(json.as_bytes(), "failed to write schema to stdout")?;
+    super::write_stdout_ignoring_broken_pipe(json.as_bytes(), "failed to write schema to stdout")?;
     if !json.ends_with('\n') {
-        write_stdout_ignoring_broken_pipe(b"\n", "failed to write schema newline to stdout")?;
+        super::write_stdout_ignoring_broken_pipe(
+            b"\n",
+            "failed to write schema newline to stdout",
+        )?;
     }
     Ok(())
 }
@@ -239,7 +231,8 @@ pub(crate) fn lint(
         )?;
         applied_fixes = applied;
         if dry_run {
-            let file_label = diff_file_label(&context.compose_file.value, &context.cwd);
+            let file_label =
+                crate::path_util::relative_display_path(&context.compose_file.value, &context.cwd);
             dry_run_diff = Some(output_spec::unified_diff(
                 &original_text,
                 &new_text,
@@ -515,7 +508,7 @@ fn lint_migrate(
     let mut summaries = Vec::with_capacity(planned_writes.len());
     for ((path, original, outcome), backup_path) in planned_writes.iter().zip(backups_by_file) {
         let diff = if outcome.changed {
-            let label = diff_file_label(path, &context.cwd);
+            let label = crate::path_util::relative_display_path(path, &context.cwd);
             Some(output_spec::unified_diff(
                 original,
                 &outcome.text,
@@ -700,23 +693,6 @@ fn fs_probe_interrupt_detail(report: &hpc_compose::diagnostics::Report) -> Strin
         .unwrap_or_else(|| {
             "no probe job was confirmed when Ctrl-C arrived, so nothing was cancelled; check `squeue --me` for a leftover probe job and cancel it with `scancel <id>`; probe directories may be left in place".to_string()
         })
-}
-
-/// Names the compose file in `lint --fix --dry-run` diff headers: relative to
-/// the working directory when the file lives under it (so the patch applies
-/// with `git apply` from there), otherwise the path as given. Both sides are
-/// canonicalized as a fallback because macOS reports temp directories under
-/// both `/var` and `/private/var`.
-fn diff_file_label(compose_file: &Path, cwd: &Path) -> String {
-    if let Ok(relative) = compose_file.strip_prefix(cwd) {
-        return relative.display().to_string();
-    }
-    if let (Ok(file), Ok(base)) = (compose_file.canonicalize(), cwd.canonicalize())
-        && let Ok(relative) = file.strip_prefix(&base)
-    {
-        return relative.display().to_string();
-    }
-    compose_file.display().to_string()
 }
 
 fn print_fix_summary(
@@ -1107,8 +1083,7 @@ fn build_plan_hints(
                 ),
             });
         }
-        if matches!(&service.source, ImageSource::Remote(image) if image.contains("docker.io") || !image.contains('/'))
-        {
+        if matches!(&service.source, ImageSource::Remote(image) if is_docker_hub_remote(image)) {
             hints.push(PlanHint {
                 level: "info",
                 message: format!(
@@ -1132,6 +1107,13 @@ fn build_plan_hints(
         });
     }
     hints
+}
+
+fn is_docker_hub_remote(remote: &str) -> bool {
+    let host = crate::domain::registry_host_for_remote(remote);
+    host.eq_ignore_ascii_case("docker.io")
+        || host.eq_ignore_ascii_case("index.docker.io")
+        || host.eq_ignore_ascii_case("registry-1.docker.io")
 }
 
 fn cache_looks_home_local(path: &std::path::Path) -> bool {
@@ -1341,7 +1323,12 @@ fn print_explain_entries(
             let from_file = entry
                 .source_file
                 .as_deref()
-                .map(|path| format!(" [from {}]", diff_file_label(path, cwd)))
+                .map(|path| {
+                    format!(
+                        " [from {}]",
+                        crate::path_util::relative_display_path(path, cwd)
+                    )
+                })
                 .unwrap_or_default();
             let default_tag = if default_flags.get(index).copied().unwrap_or(false) {
                 " (default)"
@@ -1411,7 +1398,7 @@ fn print_explain_entries(
                 entry
                     .source_file
                     .as_deref()
-                    .map(|path| diff_file_label(path, cwd)),
+                    .map(|path| crate::path_util::relative_display_path(path, cwd)),
             ));
         }
         table.push_row(row);
@@ -3355,17 +3342,51 @@ services:
             "lint: 1 error, 1 warning"
         );
 
-        // format_line_range & diff_file_label
+        // format_line_range & relative_display_path
         assert_eq!(format_line_range(5, 5), "5");
         assert_eq!(format_line_range(5, 9), "5-9");
         assert_eq!(
-            diff_file_label(Path::new("/a/b/compose.yaml"), Path::new("/a/b")),
+            crate::path_util::relative_display_path(
+                Path::new("/a/b/compose.yaml"),
+                Path::new("/a/b")
+            ),
             "compose.yaml"
         );
         assert_eq!(
-            diff_file_label(Path::new("/other/compose.yaml"), Path::new("/a/b")),
+            crate::path_util::relative_display_path(
+                Path::new("/other/compose.yaml"),
+                Path::new("/a/b")
+            ),
             "/other/compose.yaml"
         );
+
+        // Docker Hub detection delegates to domain::registry_host_for_remote
+        for docker_hub in [
+            "docker://ubuntu:24.04",
+            "docker://library/ubuntu:24.04",
+            "docker://myorg/app:1",
+            "docker://docker.io/library/python:3.12",
+            "docker://docker.io#library/python:3.12",
+            "docker://index.docker.io/library/python:3.12",
+            "docker://registry-1.docker.io/library/python:3.12",
+            "alpine:3.19",
+        ] {
+            assert!(
+                is_docker_hub_remote(docker_hub),
+                "expected Docker Hub host for {docker_hub:?}"
+            );
+        }
+        for other_registry in [
+            "docker://ghcr.io/org/app:1",
+            "docker://nvcr.io#nvidia/pytorch:24.08",
+            "docker://mirror.docker.io.example/app:1",
+            "docker://localhost:5000/app:latest",
+        ] {
+            assert!(
+                !is_docker_hub_remote(other_registry),
+                "expected non-Docker Hub host for {other_registry:?}"
+            );
+        }
 
         // select_spans_for_field: exact, prefix, and >8 available sources error
         let spans: Vec<ProvenanceSpan> = (0..10)
@@ -3398,6 +3419,57 @@ services:
             }],
             None,
             " -f compose.yaml",
+        );
+    }
+
+    #[test]
+    fn build_plan_hints_detects_docker_hub_via_registry_host_for_remote() {
+        use hpc_compose::planner::{ExecutionSpec, ServicePlacement};
+        use hpc_compose::runtime_plan::{RuntimePlan, RuntimeService};
+        use hpc_compose::spec::{ServiceFailurePolicy, ServiceSlurmConfig, SlurmConfig};
+
+        let make_remote_svc = |name: &str, remote: &str| RuntimeService {
+            read_only: false,
+            name: name.into(),
+            runtime_image: PathBuf::from(format!("/shared/cache/{name}.sqsh")),
+            execution: ExecutionSpec::Shell("echo hi".into()),
+            environment: Vec::new(),
+            volumes: Vec::new(),
+            working_dir: None,
+            wrap: None,
+            depends_on: Vec::new(),
+            readiness: None,
+            assertions: None,
+            failure_policy: ServiceFailurePolicy::default(),
+            placement: ServicePlacement::default(),
+            slurm: ServiceSlurmConfig::default(),
+            prepare: None,
+            source: ImageSource::Remote(remote.into()),
+        };
+
+        let plan = RuntimePlan {
+            name: "docker-hub-hints".into(),
+            cache_dir: PathBuf::from("/shared/cache"),
+            runtime: crate::spec::RuntimeConfig::default(),
+            slurm: SlurmConfig::default(),
+            ordered_services: vec![
+                make_remote_svc("ubuntu", "docker://ubuntu:24.04"),
+                make_remote_svc("mirror", "docker://mirror.docker.io.example/app:1"),
+            ],
+        };
+        let inspection = output::PlanInspection::new(&plan, &std::collections::BTreeSet::new());
+        let hints = build_plan_hints(&inspection, &[], "", None);
+        assert!(
+            hints
+                .iter()
+                .any(|h| h.message.contains("service 'ubuntu' pulls from Docker Hub")),
+            "expected Docker Hub hint for docker://ubuntu:24.04: {hints:?}"
+        );
+        assert!(
+            hints
+                .iter()
+                .all(|h| !h.message.contains("service 'mirror' pulls from Docker Hub")),
+            "unexpected Docker Hub hint for mirror domain: {hints:?}"
         );
     }
 }

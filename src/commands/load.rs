@@ -346,7 +346,7 @@ fn detect_shared_cache_candidates(workspace_name: Option<&str>) -> Vec<String> {
             continue;
         }
         let path = Path::new(trimmed);
-        if !path.is_absolute() || path.starts_with("/tmp") || path.starts_with("/var/tmp") {
+        if !path.is_absolute() || crate::path_util::is_node_local_path(trimmed) {
             continue;
         }
         if home.as_deref().is_some_and(|h| path.starts_with(h)) {
@@ -1247,5 +1247,58 @@ services:
         context.cluster_profile = None;
         context.compose_file.value = PathBuf::new();
         let _ = load_discovered_cluster_profile(&context).expect("fallback discovery");
+    }
+
+    #[test]
+    fn detect_shared_cache_candidates_rejects_all_node_local_roots() {
+        struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                for (key, value) in self.0.drain(..) {
+                    // SAFETY: caller holds `crate::test_support::env_lock()`.
+                    unsafe {
+                        match value {
+                            Some(val) => env::set_var(key, val),
+                            None => env::remove_var(key),
+                        }
+                    }
+                }
+            }
+        }
+
+        let _guard = crate::test_support::env_lock().lock().expect("env lock");
+        let keys = [
+            "HOME",
+            "WORK",
+            "SCRATCH",
+            "PROJECT",
+            "LSDFPROJECTS",
+            "BEEOND",
+        ];
+        let _restore = EnvRestore(keys.iter().map(|k| (*k, env::var_os(k))).collect());
+
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            env::set_var("HOME", "/home/alice");
+            env::set_var("WORK", "/tmp/work");
+            env::set_var("SCRATCH", "/var/tmp/scratch");
+            env::set_var("PROJECT", "/private/tmp/project");
+            env::set_var("LSDFPROJECTS", "/dev/shm/lsdf");
+            env::set_var("BEEOND", "/beeond/team");
+        }
+
+        let candidates = detect_shared_cache_candidates(None);
+        assert!(
+            candidates
+                .iter()
+                .any(|c| c == "$BEEOND/hpc-compose-cache (/beeond/team/hpc-compose-cache)"),
+            "expected shared $BEEOND candidate: {candidates:?}"
+        );
+        for forbidden in ["/tmp", "/var/tmp", "/private/tmp", "/dev/shm"] {
+            assert!(
+                candidates.iter().all(|c| !c.contains(forbidden)),
+                "node-local root {forbidden} must not be suggested: {candidates:?}"
+            );
+        }
     }
 }

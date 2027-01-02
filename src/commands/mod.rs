@@ -1,6 +1,6 @@
 use std::env;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::cli::{
     AccessCommand, AuthoringCommand, Invocation, LifecycleCommand, ObservationCommand,
@@ -578,7 +578,7 @@ fn maybe_announce_parent_compose_file(options: &GlobalCommandOptions, context: &
     if invocation_uses_structured_format(options) {
         return;
     }
-    let display = relative_parent_display(&context.compose_file.value, &cwd);
+    let display = crate::path_util::relative_path_from(&context.compose_file.value, &cwd);
     let style = hpc_compose::term::StyleContext::stderr();
     eprintln!("{}", style.muted(&format!("using {display}")));
 }
@@ -588,28 +588,26 @@ fn invocation_uses_structured_format(options: &GlobalCommandOptions) -> bool {
         .is_some_and(|val| !val.eq_ignore_ascii_case("text"))
 }
 
-fn relative_parent_display(target: &Path, cwd: &Path) -> String {
-    let target_norm = hpc_compose::path_util::normalize_path(target.to_path_buf());
-    let target_comps: Vec<_> = target_norm.components().collect();
-    let cwd_comps: Vec<_> = cwd.components().collect();
-    let mut shared = 0;
-    while shared < target_comps.len()
-        && shared < cwd_comps.len()
-        && target_comps[shared] == cwd_comps[shared]
-    {
-        shared += 1;
+/// Writes `bytes` to `writer`, treating `BrokenPipe` as a clean early exit
+/// (for commands piped into `head`, `jq`, or `less`) and attaching
+/// `context_msg` to any other I/O error.
+pub(super) fn write_all_ignoring_broken_pipe(
+    writer: &mut impl std::io::Write,
+    bytes: &[u8],
+    context_msg: &str,
+) -> Result<()> {
+    if let Err(err) = writer.write_all(bytes) {
+        if err.kind() == std::io::ErrorKind::BrokenPipe {
+            return Ok(());
+        }
+        return Err(err).context(context_msg.to_string());
     }
-    if shared == 0 {
-        return target.display().to_string();
-    }
-    let mut rel = PathBuf::new();
-    for _ in shared..cwd_comps.len() {
-        rel.push("..");
-    }
-    for comp in &target_comps[shared..] {
-        rel.push(comp.as_os_str());
-    }
-    rel.display().to_string()
+    Ok(())
+}
+
+/// Writes `bytes` to standard output, ignoring `BrokenPipe` cleanly.
+pub(super) fn write_stdout_ignoring_broken_pipe(bytes: &[u8], context_msg: &str) -> Result<()> {
+    write_all_ignoring_broken_pipe(&mut std::io::stdout(), bytes, context_msg)
 }
 
 /// True when the compose file(s) handed to context resolution are the global
@@ -790,6 +788,8 @@ mod tests {
     fn raw_args_request_json_output(raw_args: &[OsString]) -> bool {
         requests_json_output(Invocation::capture(raw_args, &mut Vec::new()).arguments())
     }
+
+    use std::path::Path;
 
     use super::*;
 
@@ -1354,14 +1354,17 @@ mod tests {
     #[test]
     fn relative_parent_display_and_parent_compose_announcement_cover_paths() {
         assert_eq!(
-            relative_parent_display(
+            crate::path_util::relative_path_from(
                 Path::new("/work/project/compose.yaml"),
                 Path::new("/work/project/sub/deep"),
             ),
             "../../compose.yaml"
         );
         assert_eq!(
-            relative_parent_display(Path::new("alpha/compose.yaml"), Path::new("beta/sub")),
+            crate::path_util::relative_path_from(
+                Path::new("alpha/compose.yaml"),
+                Path::new("beta/sub"),
+            ),
             "alpha/compose.yaml"
         );
 
@@ -1398,6 +1401,44 @@ mod tests {
             ..GlobalCommandOptions::default()
         };
         maybe_announce_parent_compose_file(&json_opts, &ctx);
+    }
+
+    #[test]
+    fn write_all_ignoring_broken_pipe_swallows_broken_pipe_and_propagates_other_errors() {
+        struct FailingWriter(std::io::ErrorKind);
+
+        impl std::io::Write for FailingWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(self.0, "simulated write failure"))
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut buf = Vec::new();
+        write_all_ignoring_broken_pipe(&mut buf, b"hello", "write failed")
+            .expect("normal write succeeds");
+        assert_eq!(buf, b"hello");
+
+        write_all_ignoring_broken_pipe(
+            &mut FailingWriter(std::io::ErrorKind::BrokenPipe),
+            b"hello",
+            "write failed",
+        )
+        .expect("broken pipe returns Ok");
+
+        let err = write_all_ignoring_broken_pipe(
+            &mut FailingWriter(std::io::ErrorKind::PermissionDenied),
+            b"hello",
+            "failed to write output",
+        )
+        .expect_err("non-broken-pipe error propagates");
+        assert!(
+            err.to_string().contains("failed to write output"),
+            "{err:#}"
+        );
     }
 
     #[test]

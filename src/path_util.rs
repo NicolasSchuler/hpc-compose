@@ -129,6 +129,41 @@ pub(crate) fn relative_display_path(path: &Path, base: &Path) -> String {
     path.display().to_string()
 }
 
+/// Formats `target` relative to `base` using leading `..` segments when
+/// `target` lives in an ancestor or sibling directory sharing a leading
+/// component with `base`. Returns `"."` when both normalize to the same path,
+/// and falls back to `target`'s display path when they share no leading
+/// components.
+#[must_use]
+pub(crate) fn relative_path_from(target: &Path, base: &Path) -> String {
+    let target_norm = normalize_path(target.to_path_buf());
+    let base_norm = normalize_path(base.to_path_buf());
+    let target_comps: Vec<_> = target_norm.components().collect();
+    let base_comps: Vec<_> = base_norm.components().collect();
+    let mut shared = 0;
+    while shared < target_comps.len()
+        && shared < base_comps.len()
+        && target_comps[shared] == base_comps[shared]
+    {
+        shared += 1;
+    }
+    if shared == 0 {
+        return target.display().to_string();
+    }
+    let mut rel = PathBuf::new();
+    for _ in shared..base_comps.len() {
+        rel.push("..");
+    }
+    for comp in &target_comps[shared..] {
+        rel.push(comp.as_os_str());
+    }
+    if rel.as_os_str().is_empty() {
+        ".".to_string()
+    } else {
+        rel.display().to_string()
+    }
+}
+
 /// Builtin default cache directory used when neither the spec nor settings
 /// specify one: `$HOME/.cache/hpc-compose`, falling back to
 /// `./.cache/hpc-compose` when `HOME` is unset.
@@ -450,5 +485,31 @@ mod tests {
             std::env::remove_var("HOME");
         }
         assert_eq!(default_cache_dir(), PathBuf::from("./.cache/hpc-compose"));
+    }
+
+    #[test]
+    fn relative_path_from_handles_ancestors_descendants_equal_and_disjoint_paths() {
+        assert_eq!(
+            relative_path_from(
+                Path::new("/work/project/compose.yaml"),
+                Path::new("/work/project/sub/deep"),
+            ),
+            "../../compose.yaml"
+        );
+        assert_eq!(
+            relative_path_from(
+                Path::new("/work/project/sub/compose.yaml"),
+                Path::new("/work/project"),
+            ),
+            "sub/compose.yaml"
+        );
+        assert_eq!(
+            relative_path_from(Path::new("/work/project"), Path::new("/work/project/./")),
+            "."
+        );
+        assert_eq!(
+            relative_path_from(Path::new("alpha/compose.yaml"), Path::new("beta/sub")),
+            "alpha/compose.yaml"
+        );
     }
 }

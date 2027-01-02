@@ -522,20 +522,11 @@ fn check_gpu(items: &mut Vec<Item>) {
 }
 
 /// The cache directory doctor checks: the spec's `slurm.cache_dir`, or the
-/// default `$XDG_CACHE_HOME/hpc-compose` (`~/.cache/hpc-compose`).
+/// builtin default from [`crate::path_util::default_cache_dir`].
 fn resolve_doctor_cache_dir(active_cache_dir: Option<&Path>) -> PathBuf {
-    active_cache_dir.map(Path::to_path_buf).unwrap_or_else(|| {
-        env::var("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .ok()
-            .or_else(|| {
-                env::var("HOME")
-                    .ok()
-                    .map(|h| PathBuf::from(h).join(".cache"))
-            })
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join("hpc-compose")
-    })
+    active_cache_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(crate::path_util::default_cache_dir)
 }
 
 /// Checks the cache directory without touching disk: an existing directory
@@ -1152,5 +1143,52 @@ mod tests {
             completion_tip(None),
             "enable shell completions: add `source <(hpc-compose completions bash)` to ~/.bashrc"
         );
+    }
+
+    #[test]
+    fn resolve_doctor_cache_dir_matches_default_cache_dir_and_never_uses_xdg_or_tmp() {
+        struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                for (key, value) in self.0.drain(..) {
+                    // SAFETY: caller holds `crate::test_support::env_lock()`.
+                    unsafe {
+                        match value {
+                            Some(val) => env::set_var(key, val),
+                            None => env::remove_var(key),
+                        }
+                    }
+                }
+            }
+        }
+
+        let explicit = Path::new("/shared/project/cache");
+        assert_eq!(resolve_doctor_cache_dir(Some(explicit)), explicit);
+
+        let _guard = crate::test_support::env_lock().lock().expect("env lock");
+        let _restore = EnvRestore(vec![
+            ("HOME", env::var_os("HOME")),
+            ("XDG_CACHE_HOME", env::var_os("XDG_CACHE_HOME")),
+        ]);
+
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            env::set_var("HOME", "/shared/home/alice");
+            env::set_var("XDG_CACHE_HOME", "/tmp/xdg-cache");
+        }
+        assert_eq!(
+            resolve_doctor_cache_dir(None),
+            PathBuf::from("/shared/home/alice/.cache/hpc-compose")
+        );
+
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            env::remove_var("HOME");
+        }
+        let fallback = resolve_doctor_cache_dir(None);
+        assert_eq!(fallback, PathBuf::from("./.cache/hpc-compose"));
+        assert!(!crate::path_util::is_node_local_path(
+            &fallback.to_string_lossy()
+        ));
     }
 }
