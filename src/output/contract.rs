@@ -37,10 +37,29 @@ use hpc_compose::prepare::PrepareSummary;
 use hpc_compose::runtime_plan::RuntimePlan;
 use hpc_compose::spec::EffectiveComposeConfig;
 
-// Owned output DTOs that carry their own `schema_version` field (no envelope).
-use super::{
-    CacheInspectReport, CachePruneReport, CacheSignReport, CancelOutput, DependencyGraphOutput,
-    InterpolationVarsOutput, RenderOutput, SubmitOutput, ValidateOutput,
+// Layer-0 canonical schema version and Layer-1 topic DTOs imported directly
+// from sibling submodules (never through the `output/mod.rs` facade).
+use super::cache::{CacheInspectReport, CachePruneReport, CacheSignReport};
+use super::common::OUTPUT_SCHEMA_VERSION;
+use super::doctor::{
+    ClusterReportJsonOutput, FabricSmokeJsonOutput, MpiSmokeJsonOutput, PhasesDoctorOutput,
+    ReadinessDoctorOutput,
+};
+use super::inspect::{
+    DependencyGraphOutput, InterpolationVarsOutput, RenderOutput, ValidateOutput,
+};
+pub(crate) use super::remote::{
+    RemoteLoginOutput, RemoteLogoutEntry, RemoteLogoutOutput, RemoteSessionStatusEntry,
+    RemoteStatusOutput,
+};
+use super::runtime::{
+    DebugReport, NotebookConnectionOutput, NotebookDryRunOutput, PullOutput, ReachOutput,
+    SmokeTestOutput,
+};
+use super::spec::{ContextOutput, ExplainOutput, LintOutput, PlanOutput};
+use super::submit::{CancelOutput, SubmitOutput};
+use super::workspace::{
+    WorkspaceAllocateOutput, WorkspaceExtendOutput, WorkspaceReleaseOutput, WorkspaceStatusOutput,
 };
 
 /// Defines a flatten-envelope output DTO: a named `$name` struct that prepends a
@@ -58,13 +77,9 @@ macro_rules! flatten_envelope {
         }
 
         impl $name {
-            /// Output-contract version. Bump only on a removal/rename (additive
-            /// fields do not bump); see `docs/src/json-output-stability.md`.
-            pub(crate) const SCHEMA_VERSION: u32 = 1;
-
             pub(crate) fn new(inner: $inner) -> Self {
                 Self {
-                    schema_version: Self::SCHEMA_VERSION,
+                    schema_version: OUTPUT_SCHEMA_VERSION,
                     inner,
                 }
             }
@@ -99,11 +114,9 @@ pub(crate) struct JobListOutput {
 }
 
 impl JobListOutput {
-    pub(crate) const SCHEMA_VERSION: u32 = 1;
-
     pub(crate) fn new(inner: JobInventoryScan) -> Self {
         Self {
-            schema_version: Self::SCHEMA_VERSION,
+            schema_version: OUTPUT_SCHEMA_VERSION,
             inner,
             profile_results: Vec::new(),
         }
@@ -114,7 +127,7 @@ impl JobListOutput {
         profile_results: Vec<RemoteProfileJobsEntry>,
     ) -> Self {
         Self {
-            schema_version: Self::SCHEMA_VERSION,
+            schema_version: OUTPUT_SCHEMA_VERSION,
             inner,
             profile_results,
         }
@@ -137,10 +150,6 @@ pub(crate) struct RestartOutput {
     pub(crate) restarted_at: Option<u64>,
 }
 
-impl RestartOutput {
-    pub(crate) const SCHEMA_VERSION: u32 = 1;
-}
-
 /// `jobs export` / `jobs export --verify` JSON output (`--format json`).
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct JobsExportOutput {
@@ -153,11 +162,9 @@ pub(crate) struct JobsExportOutput {
 }
 
 impl JobsExportOutput {
-    pub(crate) const SCHEMA_VERSION: u32 = 1;
-
     pub(crate) fn exported(report: RunBundleExportReport) -> Self {
         Self {
-            schema_version: Self::SCHEMA_VERSION,
+            schema_version: OUTPUT_SCHEMA_VERSION,
             mode: "export".to_string(),
             export: Some(report),
             verify: None,
@@ -166,7 +173,7 @@ impl JobsExportOutput {
 
     pub(crate) fn verified(report: RunBundleVerifyReport) -> Self {
         Self {
-            schema_version: Self::SCHEMA_VERSION,
+            schema_version: OUTPUT_SCHEMA_VERSION,
             mode: "verify".to_string(),
             export: None,
             verify: Some(report),
@@ -178,88 +185,6 @@ flatten_envelope!(
     EventsOutput,
     JobEventsReport
 );
-
-/// Local zero-packet SSH ControlMaster session status for one profile or host.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub(crate) struct RemoteSessionStatusEntry {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) profile: Option<String>,
-    pub(crate) login_host: String,
-    pub(crate) authenticated: bool,
-    pub(crate) session_state: String,
-    pub(crate) freshness: FreshnessLevel,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) reason_kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) detail: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) socket_path: Option<String>,
-    pub(crate) socket_present: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) control_persist_seconds: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) socket_age_seconds: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) estimated_expires_in_seconds: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) next_command: Option<String>,
-}
-
-/// `remote status` JSON output (`--format json`).
-#[derive(Debug, Serialize, JsonSchema)]
-pub(crate) struct RemoteStatusOutput {
-    pub(crate) schema_version: u32,
-    pub(crate) sessions: Vec<RemoteSessionStatusEntry>,
-}
-
-impl RemoteStatusOutput {
-    pub(crate) const SCHEMA_VERSION: u32 = 1;
-}
-
-/// `remote login` JSON output (`--format json`).
-#[derive(Debug, Serialize, JsonSchema)]
-pub(crate) struct RemoteLoginOutput {
-    pub(crate) schema_version: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) profile: Option<String>,
-    pub(crate) login_host: String,
-    pub(crate) authenticated: bool,
-    pub(crate) reused_existing: bool,
-    pub(crate) stale_socket_removed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) socket_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) control_persist_seconds: Option<u64>,
-}
-
-impl RemoteLoginOutput {
-    pub(crate) const SCHEMA_VERSION: u32 = 1;
-}
-
-/// Per-host outcome for `remote logout`.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub(crate) struct RemoteLogoutEntry {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) profile: Option<String>,
-    pub(crate) login_host: String,
-    pub(crate) closed: bool,
-    pub(crate) already_closed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) socket_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) detail: Option<String>,
-}
-
-/// `remote logout` JSON output (`--format json`).
-#[derive(Debug, Serialize, JsonSchema)]
-pub(crate) struct RemoteLogoutOutput {
-    pub(crate) schema_version: u32,
-    pub(crate) sessions: Vec<RemoteLogoutEntry>,
-}
-
-impl RemoteLogoutOutput {
-    pub(crate) const SCHEMA_VERSION: u32 = 1;
-}
 
 flatten_envelope!(
     /// `status` combined tracked-job status (`--format json`).
@@ -340,11 +265,9 @@ pub(crate) struct StatsOutput {
 }
 
 impl StatsOutput {
-    pub(crate) const SCHEMA_VERSION: u32 = 1;
-
     pub(crate) fn new(inner: StatsSnapshot) -> Self {
         Self {
-            schema_version: Self::SCHEMA_VERSION,
+            schema_version: OUTPUT_SCHEMA_VERSION,
             inner,
             sampling_adequacy: None,
         }
@@ -465,11 +388,9 @@ pub(crate) struct PromptOutput {
 }
 
 impl PromptOutput {
-    pub(crate) const SCHEMA_VERSION: u32 = 1;
-
     pub(crate) fn idle() -> Self {
         Self {
-            schema_version: Self::SCHEMA_VERSION,
+            schema_version: OUTPUT_SCHEMA_VERSION,
             active: false,
             state: PromptStateKind::Idle,
             source: None,
@@ -559,26 +480,26 @@ output_schemas! {
     "spec-config" => EffectiveComposeConfig,
     "spec-inspect" => RuntimePlan,
     // Command output DTOs (each carries its own `schema_version` field).
-    "doctor-mpi-smoke" => super::doctor::MpiSmokeJsonOutput,
-    "doctor-fabric-smoke" => super::doctor::FabricSmokeJsonOutput,
-    "doctor-readiness" => super::doctor::ReadinessDoctorOutput,
-    "doctor-phases" => super::doctor::PhasesDoctorOutput,
-    "doctor-cluster-report" => super::doctor::ClusterReportJsonOutput<'static>,
+    "doctor-mpi-smoke" => MpiSmokeJsonOutput,
+    "doctor-fabric-smoke" => FabricSmokeJsonOutput,
+    "doctor-readiness" => ReadinessDoctorOutput,
+    "doctor-phases" => PhasesDoctorOutput,
+    "doctor-cluster-report" => ClusterReportJsonOutput<'static>,
     "diagnostic-notice" => Notice,
-    "test" => super::runtime::SmokeTestOutput,
-    "pull" => super::runtime::PullOutput,
-    "reach" => super::runtime::ReachOutput,
-    "notebook-dry-run" => super::runtime::NotebookDryRunOutput,
-    "notebook" => super::runtime::NotebookConnectionOutput,
-    "debug" => super::runtime::DebugReport,
-    "explain" => super::spec::ExplainOutput,
-    "lint" => super::spec::LintOutput,
-    "plan" => super::spec::PlanOutput,
-    "context" => super::spec::ContextOutput,
-    "workspace-status" => super::WorkspaceStatusOutput,
-    "workspace-allocate" => super::WorkspaceAllocateOutput,
-    "workspace-extend" => super::WorkspaceExtendOutput,
-    "workspace-release" => super::WorkspaceReleaseOutput,
+    "test" => SmokeTestOutput,
+    "pull" => PullOutput,
+    "reach" => ReachOutput,
+    "notebook-dry-run" => NotebookDryRunOutput,
+    "notebook" => NotebookConnectionOutput,
+    "debug" => DebugReport,
+    "explain" => ExplainOutput,
+    "lint" => LintOutput,
+    "plan" => PlanOutput,
+    "context" => ContextOutput,
+    "workspace-status" => WorkspaceStatusOutput,
+    "workspace-allocate" => WorkspaceAllocateOutput,
+    "workspace-extend" => WorkspaceExtendOutput,
+    "workspace-release" => WorkspaceReleaseOutput,
     "vars" => InterpolationVarsOutput,
     "events" => EventsOutput,
     "prompt" => PromptOutput,

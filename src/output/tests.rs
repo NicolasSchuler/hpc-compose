@@ -4316,7 +4316,7 @@ fn stats_summary_floors_near_100_uptime_when_unobserved_seconds_exist() {
 #[test]
 fn remote_status_and_logout_text_handle_empty_lists_lower_bound_and_details() {
     let status = contract::RemoteStatusOutput {
-        schema_version: contract::RemoteStatusOutput::SCHEMA_VERSION,
+        schema_version: OUTPUT_SCHEMA_VERSION,
         sessions: vec![
             contract::RemoteSessionStatusEntry {
                 profile: Some("cluster".to_string()),
@@ -4367,7 +4367,7 @@ fn remote_status_and_logout_text_handle_empty_lists_lower_bound_and_details() {
     );
 
     let empty_logout = contract::RemoteLogoutOutput {
-        schema_version: contract::RemoteLogoutOutput::SCHEMA_VERSION,
+        schema_version: OUTPUT_SCHEMA_VERSION,
         sessions: Vec::new(),
     };
     let mut logout_out = Vec::new();
@@ -5314,7 +5314,7 @@ fn remote_status_login_and_logout_cover_all_rendering_branches() {
     write_remote_status_output(
         &mut out,
         &contract::RemoteStatusOutput {
-            schema_version: contract::RemoteStatusOutput::SCHEMA_VERSION,
+            schema_version: OUTPUT_SCHEMA_VERSION,
             sessions: Vec::new(),
         },
     )
@@ -5327,7 +5327,7 @@ fn remote_status_login_and_logout_cover_all_rendering_branches() {
     // Populated status covering bare host, reason != state, auth_required detail suppression,
     // absent socket, and next command.
     let status = contract::RemoteStatusOutput {
-        schema_version: contract::RemoteStatusOutput::SCHEMA_VERSION,
+        schema_version: OUTPUT_SCHEMA_VERSION,
         sessions: vec![
             contract::RemoteSessionStatusEntry {
                 profile: None,
@@ -5392,7 +5392,7 @@ fn remote_status_login_and_logout_cover_all_rendering_branches() {
     super::remote::write_remote_login_output(
         &mut login_reused,
         &contract::RemoteLoginOutput {
-            schema_version: contract::RemoteLoginOutput::SCHEMA_VERSION,
+            schema_version: OUTPUT_SCHEMA_VERSION,
             profile: Some("prod".to_string()),
             login_host: "alice@prod".to_string(),
             authenticated: true,
@@ -5412,7 +5412,7 @@ fn remote_status_login_and_logout_cover_all_rendering_branches() {
     super::remote::write_remote_login_output(
         &mut login_new,
         &contract::RemoteLoginOutput {
-            schema_version: contract::RemoteLoginOutput::SCHEMA_VERSION,
+            schema_version: OUTPUT_SCHEMA_VERSION,
             profile: None,
             login_host: "alice@dev".to_string(),
             authenticated: true,
@@ -5433,7 +5433,7 @@ fn remote_status_login_and_logout_cover_all_rendering_branches() {
     write_remote_logout_output(
         &mut logout_out,
         &contract::RemoteLogoutOutput {
-            schema_version: contract::RemoteLogoutOutput::SCHEMA_VERSION,
+            schema_version: OUTPUT_SCHEMA_VERSION,
             sessions: vec![
                 contract::RemoteLogoutEntry {
                     profile: Some("a".to_string()),

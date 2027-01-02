@@ -235,7 +235,7 @@ pub(crate) fn remote_status(
         });
     }
     let output = crate::output::contract::RemoteStatusOutput {
-        schema_version: crate::output::contract::RemoteStatusOutput::SCHEMA_VERSION,
+        schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
         sessions,
     };
     match crate::output::resolve_output_format(format) {
@@ -385,7 +385,7 @@ pub(crate) fn remote_login(
     let info_after =
         resolve_control_socket_info(&target.ssh_bin, &target.extra_opts, &target.login_host);
     let output = crate::output::contract::RemoteLoginOutput {
-        schema_version: crate::output::contract::RemoteLoginOutput::SCHEMA_VERSION,
+        schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
         profile: target.profile,
         login_host: target.login_host,
         authenticated: true,
@@ -520,7 +520,7 @@ pub(crate) fn remote_logout(
         }
     }
     let output = crate::output::contract::RemoteLogoutOutput {
-        schema_version: crate::output::contract::RemoteLogoutOutput::SCHEMA_VERSION,
+        schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
         sessions,
     };
     match crate::output::resolve_output_format(format) {

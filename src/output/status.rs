@@ -13,10 +13,11 @@ use hpc_compose::term::{self, StyleContext};
 
 use crate::time_util::format_duration_human;
 
+use super::common::yes_no;
 use super::hints::{
     DiagnosisContext, diagnose_tracked_run, diagnosis_next_command_for_context, write_run_diagnosis,
 };
-use super::jobs::{lineage_relation_label, yes_no};
+use super::jobs::lineage_relation_label;
 use super::layout::{
     PLACEHOLDER, format_age_seconds, value_or_placeholder, write_empty_state, write_kv_block,
     write_section, write_verdict_line,

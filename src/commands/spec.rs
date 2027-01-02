@@ -119,7 +119,7 @@ pub(crate) fn validate(
         OutputFormat::Json => {
             println!(
                 "{}",
-                crate::output::to_pretty_json(&output_spec::build_validate_output(
+                crate::output::to_pretty_json(&output::build_validate_output(
                     &plan,
                     cluster_warnings
                 ))
@@ -356,7 +356,7 @@ pub(crate) fn lint(
             println!(
                 "{}",
                 crate::output::to_pretty_json(&LintOutput {
-                    schema_version: crate::output::spec::LINT_SCHEMA_VERSION,
+                    schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
                     passed,
                     compose_file: plan.spec_path,
                     compose_files,
@@ -504,7 +504,7 @@ fn lint_migrate(
             println!(
                 "{}",
                 crate::output::to_pretty_json(&LintOutput {
-                    schema_version: crate::output::spec::LINT_SCHEMA_VERSION,
+                    schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
                     passed: true,
                     compose_file: context.compose_file.value.clone(),
                     compose_files,
@@ -723,7 +723,7 @@ pub(crate) fn render(
         OutputFormat::Json => {
             println!(
                 "{}",
-                crate::output::to_pretty_json(&output_spec::RenderOutput {
+                crate::output::to_pretty_json(&output::RenderOutput {
                     schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
                     compose_file: plan.spec_path,
                     output_path,
@@ -803,18 +803,17 @@ pub(crate) fn plan(
                 hpc_compose::diagnostics::warn(warning);
             }
             if tree {
-                output_spec::print_plan_inspect_tree(&plan, &inspection)
+                output::print_plan_inspect_tree(&plan, &inspection)
                     .context("failed to write tree output")?;
             } else if verbose {
-                output_spec::print_plan_inspect_verbose_with_profile(
+                output::print_plan_inspect_verbose_with_profile(
                     &plan,
                     &inspection,
                     cluster_profile.as_ref(),
                 )
                 .context("failed to write plan output")?;
             } else {
-                output_spec::print_plan_inspect(&inspection)
-                    .context("failed to write plan output")?;
+                output::print_plan_inspect(&inspection).context("failed to write plan output")?;
             }
             if let Some(script) = script.as_deref() {
                 println!();
@@ -1295,7 +1294,7 @@ pub(crate) fn prepare(
     })?;
     match output_format {
         OutputFormat::Text if !quiet => {
-            if output_spec::print_prepare_summary(&summary) == 0 {
+            if output::print_prepare_summary(&summary) == 0 {
                 println!(
                     "{}",
                     hpc_compose::term::StyleContext::stdout()
@@ -1362,7 +1361,7 @@ pub(crate) fn preflight(
         OutputFormat::Text
             if !quiet || report.has_errors() || (strict && report.has_warnings()) =>
         {
-            output_spec::print_report_stdout("Preflight", &report, verbose)
+            output::print_report_stdout("Preflight", &report, verbose)
         }
         OutputFormat::Text => {}
         OutputFormat::Json => {
@@ -1451,18 +1450,18 @@ pub(crate) fn inspect(
         OutputFormat::Text => {
             let inspection = output::PlanInspection::new(&runtime_plan, &secret_values);
             if tree {
-                output_spec::print_plan_inspect_tree(&plan, &inspection)
+                output::print_plan_inspect_tree(&plan, &inspection)
                     .context("failed to write tree output")?;
             } else if verbose {
                 let cluster_profile = load_discovered_cluster_profile(&context)?;
-                output_spec::print_plan_inspect_verbose_with_profile(
+                output::print_plan_inspect_verbose_with_profile(
                     &plan,
                     &inspection,
                     cluster_profile.as_ref(),
                 )
                 .context("failed to write inspect output")?;
             } else {
-                output_spec::print_plan_inspect(&inspection)
+                output::print_plan_inspect(&inspection)
                     .context("failed to write inspect output")?;
             }
         }
@@ -1499,12 +1498,12 @@ pub(crate) fn config(
                     show_values,
                 );
                 match output_format {
-                    OutputFormat::Text => output_spec::print_interpolation_vars(&vars, &sources)
+                    OutputFormat::Text => output::print_interpolation_vars(&vars, &sources)
                         .context("failed to write variables output")?,
                     OutputFormat::Json => {
                         println!(
                             "{}",
-                            crate::output::to_pretty_json(&output_spec::InterpolationVarsOutput {
+                            crate::output::to_pretty_json(&output::InterpolationVarsOutput {
                                 schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
                                 variables: vars,
                                 sources: sources
@@ -1540,7 +1539,7 @@ pub(crate) fn config(
                     OutputFormat::Json => {
                         println!(
                             "{}",
-                            crate::output::to_pretty_json(&output_spec::InterpolationVarsOutput {
+                            crate::output::to_pretty_json(&output::InterpolationVarsOutput {
                                 schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
                                 variables: vars,
                                 sources: json_sources,

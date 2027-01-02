@@ -7,8 +7,8 @@ use hpc_compose::planner::ImageSource;
 use hpc_compose::term::{self, StyleContext};
 use serde::Serialize;
 
+use super::common::yes_no;
 use super::layout::{PLACEHOLDER, format_human_timestamp, write_kv_block};
-use super::yes_no;
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub(crate) struct CacheArtifactInspect {

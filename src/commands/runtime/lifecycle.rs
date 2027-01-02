@@ -1124,7 +1124,7 @@ pub(crate) fn restart(context: ResolvedContext, options: RestartCliOptions) -> R
             println!(
                 "{}",
                 crate::output::to_pretty_json(&output::contract::RestartOutput {
-                    schema_version: output::contract::RestartOutput::SCHEMA_VERSION,
+                    schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
                     job_id: record.job_id,
                     request_id,
                     services: target_services,

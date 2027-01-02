@@ -21,8 +21,8 @@ use crate::cache::observation::{
     reuse_expectation,
 };
 
-use super::OUTPUT_SCHEMA_VERSION;
 use super::cache::source_image_display;
+use super::common::OUTPUT_SCHEMA_VERSION;
 use super::layout::{write_empty_state, write_kv_block, write_section};
 use super::spec::ContextOutput;
 use super::table::{Cell, Column, Shrink, Table};

@@ -466,7 +466,7 @@ pub(crate) fn echo_sbatch_stdout(sbatch_stdout: &str, quiet: bool) {
 /// Stderr lines shown when Ctrl-C detaches from a job that keeps running:
 /// what is still alive (on the cluster, or locally for a `--local` run) and
 /// how to reattach, read logs, or cancel it. `command_context` is the caller's
-/// `-f`/`--settings-file`/`--profile` arguments from [`super::command_context_args`],
+/// `-f`/`--settings-file`/`--profile` arguments from [`super::hints::command_context_args`],
 /// repeated in every suggested command.
 pub(crate) fn detach_summary_lines(
     style: &StyleContext,
@@ -512,7 +512,7 @@ pub(crate) fn print_detach_summary(
 
 /// Ends a `watch`: prints the final summary (repeating `command_context`, the
 /// caller's `-f`/`--settings-file`/`--profile` arguments from
-/// [`super::command_context_args`], in every suggested command) and maps the
+/// [`super::hints::command_context_args`], in every suggested command) and maps the
 /// outcome to the command result.
 pub(crate) fn finish_watch(
     record: &hpc_compose::job::SubmissionRecord,

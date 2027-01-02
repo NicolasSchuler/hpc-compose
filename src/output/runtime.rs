@@ -230,7 +230,8 @@ pub(crate) fn print_smoke_output(
         OutputFormat::Json => {
             println!(
                 "{}",
-                super::to_pretty_json(report).context("failed to serialize smoke test output")?
+                super::json::to_pretty_json(report)
+                    .context("failed to serialize smoke test output")?
             );
         }
     }

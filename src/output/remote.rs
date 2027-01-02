@@ -1,18 +1,90 @@
-//! Remote ControlMaster session output formatters (`remote status`, `login`,
-//! `logout`).
+//! Remote ControlMaster session output DTOs and formatters (`remote status`,
+//! `login`, `logout`).
 
 use std::io::{self, Write};
 
-use super::contract;
+use hpc_compose::job::FreshnessLevel;
+use schemars::JsonSchema;
+use serde::Serialize;
 
-pub(crate) fn print_remote_status_output(output: &contract::RemoteStatusOutput) -> io::Result<()> {
+/// Local zero-packet SSH ControlMaster session status for one profile or host.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub(crate) struct RemoteSessionStatusEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) profile: Option<String>,
+    pub(crate) login_host: String,
+    pub(crate) authenticated: bool,
+    pub(crate) session_state: String,
+    pub(crate) freshness: FreshnessLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reason_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) socket_path: Option<String>,
+    pub(crate) socket_present: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) control_persist_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) socket_age_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) estimated_expires_in_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) next_command: Option<String>,
+}
+
+/// `remote status` JSON output (`--format json`).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct RemoteStatusOutput {
+    pub(crate) schema_version: u32,
+    pub(crate) sessions: Vec<RemoteSessionStatusEntry>,
+}
+
+/// `remote login` JSON output (`--format json`).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct RemoteLoginOutput {
+    pub(crate) schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) profile: Option<String>,
+    pub(crate) login_host: String,
+    pub(crate) authenticated: bool,
+    pub(crate) reused_existing: bool,
+    pub(crate) stale_socket_removed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) socket_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) control_persist_seconds: Option<u64>,
+}
+
+/// Per-host outcome for `remote logout`.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub(crate) struct RemoteLogoutEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) profile: Option<String>,
+    pub(crate) login_host: String,
+    pub(crate) closed: bool,
+    pub(crate) already_closed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) socket_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) detail: Option<String>,
+}
+
+/// `remote logout` JSON output (`--format json`).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct RemoteLogoutOutput {
+    pub(crate) schema_version: u32,
+    pub(crate) sessions: Vec<RemoteLogoutEntry>,
+}
+
+pub(crate) fn print_remote_status_output(output: &RemoteStatusOutput) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     write_remote_status_output(&mut stdout, output)
 }
 
 pub(super) fn write_remote_status_output(
     writer: &mut impl Write,
-    output: &contract::RemoteStatusOutput,
+    output: &RemoteStatusOutput,
 ) -> io::Result<()> {
     if output.sessions.is_empty() {
         writeln!(writer, "No remote profiles configured.")?;
@@ -62,14 +134,14 @@ pub(super) fn write_remote_status_output(
     Ok(())
 }
 
-pub(crate) fn print_remote_login_output(output: &contract::RemoteLoginOutput) -> io::Result<()> {
+pub(crate) fn print_remote_login_output(output: &RemoteLoginOutput) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     write_remote_login_output(&mut stdout, output)
 }
 
 pub(super) fn write_remote_login_output(
     writer: &mut impl Write,
-    output: &contract::RemoteLoginOutput,
+    output: &RemoteLoginOutput,
 ) -> io::Result<()> {
     if output.reused_existing {
         writeln!(
@@ -93,14 +165,14 @@ pub(super) fn write_remote_login_output(
     Ok(())
 }
 
-pub(crate) fn print_remote_logout_output(output: &contract::RemoteLogoutOutput) -> io::Result<()> {
+pub(crate) fn print_remote_logout_output(output: &RemoteLogoutOutput) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     write_remote_logout_output(&mut stdout, output)
 }
 
 pub(super) fn write_remote_logout_output(
     writer: &mut impl Write,
-    output: &contract::RemoteLogoutOutput,
+    output: &RemoteLogoutOutput,
 ) -> io::Result<()> {
     if output.sessions.is_empty() {
         writeln!(writer, "No remote profiles configured.")?;

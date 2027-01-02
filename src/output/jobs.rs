@@ -14,6 +14,7 @@ use crate::insight::run_telemetry::format_mib_as_gib;
 use crate::memory::format_binary_bytes;
 use crate::time_util::{format_duration_human, format_gpu_time};
 
+use super::common::yes_no;
 use super::layout::{
     PLACEHOLDER, escape_md_cell, format_age_seconds, write_empty_state, write_section,
 };
@@ -62,10 +63,6 @@ pub(crate) fn print_spec_diff_report(report: &SpecDiffReport) -> io::Result<()> 
 
 pub(crate) fn print_job_matrix_report(report: &JobMatrixReport) -> io::Result<()> {
     write_job_matrix_report(&mut io::stdout(), &StyleContext::stdout(), report)
-}
-
-pub(super) fn yes_no(value: bool) -> &'static str {
-    if value { "yes" } else { "no" }
 }
 
 pub(super) fn runtime_presence_label(runtime_present: bool, legacy_present: bool) -> &'static str {

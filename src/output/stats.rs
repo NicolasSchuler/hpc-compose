@@ -14,7 +14,8 @@ use crate::insight::run_telemetry::{
 use crate::memory::{format_binary_bytes, parse_memory_bytes};
 use crate::time_util::{format_duration_human, format_gpu_time};
 
-use super::jobs::{csv_field, format_wh_human, write_report_notes, yes_no};
+use super::common::yes_no;
+use super::jobs::{csv_field, format_wh_human, write_report_notes};
 use super::layout::{
     PLACEHOLDER, format_decimal, format_human_timestamp, value_or_placeholder, write_empty_state,
     write_kv_block, write_section, write_verdict_line,
