@@ -621,3 +621,342 @@ fn matrix_reports_cover_host_phases_and_evidence_label_humanization() {
     assert!(md.contains("## Phases"));
     assert!(md.contains("| gpu telemetry coverage | 95.0% | n/a |"));
 }
+
+#[test]
+fn diff_metric_formatting_covers_all_units_ascii_lower_bounds_non_finite_and_deltas() {
+    let metric = |id: &str,
+                  label: &str,
+                  unit: Option<&str>,
+                  app_reported: bool,
+                  left: Option<f64>,
+                  right: Option<f64>,
+                  left_lb: bool,
+                  delta: Option<f64>,
+                  delta_pct: Option<f64>,
+                  not_comp: Option<&str>| {
+        JobDiffMetricChange {
+            metric: id.to_string(),
+            label: label.to_string(),
+            unit: unit.map(str::to_string),
+            app_reported,
+            left,
+            right,
+            left_lower_bound: left_lb,
+            right_lower_bound: false,
+            delta,
+            delta_pct,
+            not_comparable_reason: not_comp.map(str::to_string),
+        }
+    };
+
+    let report = JobDiffReport {
+        left: sample_side("601"),
+        right: sample_side("602"),
+        outcome_changes: Vec::new(),
+        provenance_changes: Vec::new(),
+        host_changes: Vec::new(),
+        resource_changes: vec![JobDiffChange {
+            path: "slurm.partition".to_string(),
+            left: None,
+            right: Some("accelerated".to_string()),
+        }],
+        config_changes: vec![JobDiffChange {
+            path: "services.app.environment.OLD".to_string(),
+            left: Some("legacy".to_string()),
+            right: None,
+        }],
+        metric_changes: vec![
+            metric(
+                "gpu_energy_wh",
+                "GPU energy",
+                Some("Wh"),
+                false,
+                Some(120.0),
+                Some(120.02),
+                true,
+                Some(0.02),
+                Some(0.01),
+                None,
+            ),
+            metric(
+                "idle_gpu_s",
+                "idle GPU time",
+                Some("GPU-s"),
+                false,
+                Some(90.0),
+                Some(45.0),
+                false,
+                Some(-45.0),
+                Some(-50.0),
+                None,
+            ),
+            metric(
+                "peak_vram_mib",
+                "peak VRAM",
+                Some("MiB"),
+                false,
+                Some(16_384.0),
+                Some(15_872.0),
+                false,
+                Some(-512.0),
+                Some(-3.1),
+                None,
+            ),
+            metric(
+                "coverage_ratio",
+                "coverage ratio",
+                Some("RATIO"),
+                false,
+                Some(0.95),
+                Some(0.98),
+                false,
+                Some(0.03),
+                Some(f64::INFINITY),
+                None,
+            ),
+            metric(
+                "throughput",
+                "throughput",
+                Some("tok/s"),
+                true,
+                Some(400.0),
+                Some(500.0),
+                false,
+                Some(100.0),
+                Some(25.0),
+                None,
+            ),
+            metric(
+                "app_whole_secs",
+                "step secs",
+                Some("s"),
+                true,
+                Some(5.0),
+                Some(12.5),
+                false,
+                Some(7.5),
+                Some(150.0),
+                None,
+            ),
+            metric(
+                "gpu_util_up",
+                "GPU util up",
+                Some("%"),
+                false,
+                Some(60.0),
+                Some(72.5),
+                false,
+                Some(12.5),
+                None,
+                None,
+            ),
+            metric(
+                "gpu_util_down",
+                "GPU util down",
+                Some("%"),
+                false,
+                Some(80.0),
+                Some(75.8),
+                false,
+                Some(-4.2),
+                None,
+                None,
+            ),
+            metric(
+                "gpu_util_nan",
+                "GPU util nan",
+                Some("%"),
+                false,
+                Some(f64::NAN),
+                Some(f64::INFINITY),
+                false,
+                Some(f64::NAN),
+                None,
+                None,
+            ),
+            metric(
+                "blank_unit",
+                "blank unit",
+                Some("   "),
+                false,
+                Some(1.5),
+                Some(2.5),
+                false,
+                None,
+                None,
+                Some("missing baseline"),
+            ),
+        ],
+        notes: Vec::new(),
+    };
+
+    // ASCII text rendering uses `>= ` for lower bounds and formats every unit/delta branch.
+    let mut ascii_buf = Vec::new();
+    super::diff::write_job_diff_report(
+        &mut ascii_buf,
+        &StyleContext::for_test(false, false),
+        &report,
+    )
+    .expect("ascii diff");
+    let ascii = String::from_utf8(ascii_buf).expect("utf8");
+    assert!(ascii.contains(">= 120.0 Wh"), "{ascii}");
+    assert!(ascii.contains("(0%)"), "{ascii}");
+    assert!(ascii.contains("(-50%)"), "{ascii}");
+    assert!(ascii.contains("GiB"), "{ascii}");
+    assert!(ascii.contains("(-3.1%)"), "{ascii}");
+    assert!(ascii.contains("tok/s"), "{ascii}");
+    assert!(ascii.contains("(+12.5 percentage points)"), "{ascii}");
+    assert!(ascii.contains("(-4.2 percentage points)"), "{ascii}");
+    assert!(
+        ascii.contains("(not comparable: missing baseline)"),
+        "{ascii}"
+    );
+    assert!(ascii.contains("<missing>"), "{ascii}");
+    assert!(
+        ascii.contains("GPU util nan    -           -> -"),
+        "non-finite values render as placeholder: {ascii}"
+    );
+
+    // Markdown rendering emits placeholder `—` when delta is None (e.g. non-finite delta_pct)
+    // and `<missing>` for absent left/right config fields.
+    let mut md_buf = Vec::new();
+    write_job_diff_markdown(&mut md_buf, &report).expect("md diff");
+    let md = String::from_utf8(md_buf).expect("utf8");
+    assert!(
+        md.contains("| GPU energy | ≥ 120.0 Wh | 120.0 Wh | (0%) |"),
+        "{md}"
+    );
+    assert!(
+        md.contains("| coverage ratio | 0.950 | 0.980 | - |"),
+        "{md}"
+    );
+    assert!(
+        md.contains("| slurm.partition | `<missing>` | accelerated |"),
+        "{md}"
+    );
+    assert!(
+        md.contains("| services.app.environment.OLD | legacy | `<missing>` |"),
+        "{md}"
+    );
+    assert!(md.contains("(+12.5 percentage points)"), "{md}");
+    assert!(md.contains("(-4.2 percentage points)"), "{md}");
+
+    // Metrics table with zero deltas omits the third delta column cleanly.
+    let no_delta_report = JobDiffReport {
+        left: sample_side("603"),
+        right: sample_side("604"),
+        outcome_changes: Vec::new(),
+        provenance_changes: Vec::new(),
+        host_changes: Vec::new(),
+        resource_changes: Vec::new(),
+        config_changes: Vec::new(),
+        metric_changes: vec![metric(
+            "score",
+            "score",
+            None,
+            true,
+            Some(10.0),
+            None,
+            false,
+            None,
+            None,
+            None,
+        )],
+        notes: Vec::new(),
+    };
+    let mut no_delta_buf = Vec::new();
+    super::diff::write_job_diff_report(&mut no_delta_buf, &StyleContext::plain(), &no_delta_report)
+        .expect("no-delta diff");
+    let no_delta_txt = String::from_utf8(no_delta_buf).expect("utf8");
+    assert!(no_delta_txt.contains("score"), "{no_delta_txt}");
+    assert!(no_delta_txt.contains("10.00 -> -"), "{no_delta_txt}");
+}
+
+#[test]
+fn spec_diff_text_and_markdown_reports_render_unchanged_changed_truncated_and_redacted_views() {
+    let now = crate::time_util::unix_timestamp_now();
+
+    // 1. Unchanged spec diff in text mode reports clean state and notes.
+    let unchanged = SpecDiffReport {
+        job_id: "701".to_string(),
+        submitted_at: now.saturating_sub(120),
+        compose_file: PathBuf::from("compose.yaml"),
+        config_changes: Vec::new(),
+        resource_changes: Vec::new(),
+        redacted_uncomparable_count: 0,
+        redacted_uncomparable_paths: Vec::new(),
+        notes: vec!["normalized host defaults".to_string()],
+    };
+    let mut unchanged_buf = Vec::new();
+    super::diff::write_spec_diff_report(&mut unchanged_buf, &StyleContext::plain(), &unchanged)
+        .expect("unchanged spec diff text");
+    let unchanged_txt = String::from_utf8(unchanged_buf).expect("utf8");
+    assert!(
+        unchanged_txt.contains("no changes since job 701"),
+        "{unchanged_txt}"
+    );
+    assert!(
+        unchanged_txt.contains("normalized host defaults"),
+        "{unchanged_txt}"
+    );
+
+    // 2. Changed spec diff in text mode renders Resources, truncated Config (>25 items), and notes.
+    let config_changes: Vec<JobDiffChange> = (0..27)
+        .map(|i| JobDiffChange {
+            path: format!("services.train.environment.VAR_{i}"),
+            left: (i != 0).then(|| format!("old_{i}")),
+            right: (i != 1).then(|| format!("new_{i}")),
+        })
+        .collect();
+    let changed = SpecDiffReport {
+        job_id: "702".to_string(),
+        submitted_at: now.saturating_sub(3600),
+        compose_file: PathBuf::from("compose.yaml"),
+        resource_changes: vec![JobDiffChange {
+            path: "slurm.nodes".to_string(),
+            left: Some("1".to_string()),
+            right: Some("2".to_string()),
+        }],
+        config_changes,
+        redacted_uncomparable_count: 2,
+        redacted_uncomparable_paths: vec![
+            "services.train.environment.API_KEY".to_string(),
+            "services.train.environment.TOKEN".to_string(),
+        ],
+        notes: vec!["2 redacted paths omitted".to_string()],
+    };
+
+    let mut changed_buf = Vec::new();
+    super::diff::write_spec_diff_report(
+        &mut changed_buf,
+        &StyleContext::for_test(true, true),
+        &changed,
+    )
+    .expect("changed spec diff text");
+    let changed_txt = String::from_utf8(changed_buf).expect("utf8");
+    assert!(changed_txt.contains("changes since job"), "{changed_txt}");
+    assert!(changed_txt.contains("Resources"), "{changed_txt}");
+    assert!(changed_txt.contains("slurm.nodes"), "{changed_txt}");
+    assert!(changed_txt.contains("Config"), "{changed_txt}");
+    assert!(changed_txt.contains("<missing>"), "{changed_txt}");
+    assert!(
+        changed_txt.contains("... 2 more config changes; use --format json for full detail"),
+        "{changed_txt}"
+    );
+    assert!(
+        changed_txt.contains("2 redacted paths omitted"),
+        "{changed_txt}"
+    );
+
+    // 3. Markdown rendering includes both Resources and Config tables and lists all redacted paths.
+    let mut md_buf = Vec::new();
+    write_spec_diff_markdown(&mut md_buf, &changed).expect("changed spec diff md");
+    let md = String::from_utf8(md_buf).expect("utf8");
+    assert!(md.contains("| slurm.nodes | 1 | 2 |"), "{md}");
+    assert!(
+        md.contains(
+            "_Redacted fields omitted from comparison: 2 (`services.train.environment.API_KEY`, `services.train.environment.TOKEN`)._"
+        ),
+        "{md}"
+    );
+}
