@@ -31,6 +31,24 @@ pub(crate) enum Level {
     Error,
 }
 
+/// Structured origin of a diagnostic item for in-process consumers so Layer-4
+/// handlers can react to known check outcomes without scraping English prose.
+/// Never serialized to JSON, keeping output schemas byte-identical.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ItemKind {
+    /// Cache directory resolves under `$HOME` (`defaulted` is `true` when
+    /// `slurm.cache_dir` was omitted).
+    CacheDirUnderHome { defaulted: bool },
+    /// Anonymous Docker Hub pull warning for a named service.
+    MissingDockerHubCredentials { service: String },
+    /// Required host binary missing from `PATH`.
+    MissingRequiredBinary { binary: String },
+    /// `srun --help` / Pyxis container-support probe failed.
+    PyxisSupportProbeFailed,
+    /// Active shared-filesystem probe failed after Slurm accepted a job ID.
+    SharedFsProbeJobFailure { job_id: String },
+}
+
 /// One diagnostic finding.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub(crate) struct Item {
@@ -41,6 +59,9 @@ pub(crate) struct Item {
     /// that produced the item, never inferred from its message.
     #[serde(skip)]
     pub contextual: bool,
+    /// Optional structured classification for in-process enrichment/routing.
+    #[serde(skip)]
+    pub kind: Option<ItemKind>,
     pub message: String,
     pub remediation: Option<String>,
 }
@@ -52,6 +73,7 @@ impl Item {
         Self {
             level: Level::Ok,
             contextual: false,
+            kind: None,
             message: message.into(),
             remediation: None,
         }
@@ -63,6 +85,7 @@ impl Item {
         Self {
             level: Level::Warn,
             contextual: false,
+            kind: None,
             message: message.into(),
             remediation: Some(remediation.into()),
         }
@@ -84,6 +107,13 @@ impl Item {
             level: Level::Error,
             ..Self::warn(message, remediation)
         }
+    }
+
+    /// Attaches a structured [`ItemKind`] to this diagnostic item.
+    #[must_use]
+    pub(crate) fn with_kind(mut self, kind: ItemKind) -> Self {
+        self.kind = Some(kind);
+        self
     }
 }
 
@@ -171,6 +201,7 @@ impl Report {
                     LintLevel::Error => Level::Error,
                 },
                 contextual: false,
+                kind: None,
                 message: finding_message(finding),
                 remediation: finding.recommendation.clone(),
             };
@@ -440,9 +471,12 @@ mod tests {
         assert_eq!(grouped.summary.actionable_warnings, 1);
         assert_eq!(grouped.summary.blockers, 1);
         assert_eq!(grouped.summary.passed_checks, 1);
-        // The flag is presentation-only and never serialized.
-        let json = serde_json::to_value(&grouped.contextual_warnings[0]).expect("item JSON");
+        // Neither contextual nor structured kind are serialized.
+        let tagged = Item::warn("cache under home", "pick shared storage")
+            .with_kind(ItemKind::CacheDirUnderHome { defaulted: true });
+        let json = serde_json::to_value(&tagged).expect("item JSON");
         assert!(json.get("contextual").is_none(), "{json}");
+        assert!(json.get("kind").is_none(), "{json}");
     }
 
     #[test]
@@ -452,18 +486,21 @@ mod tests {
                 Item {
                     level: Level::Error,
                     contextual: false,
+                    kind: None,
                     message: "blocking check".into(),
                     remediation: Some("repair it".into()),
                 },
                 Item {
                     level: Level::Warn,
                     contextual: false,
+                    kind: None,
                     message: "actionable check".into(),
                     remediation: Some("act on it".into()),
                 },
                 Item {
                     level: Level::Warn,
                     contextual: true,
+                    kind: None,
                     message: "neither /etc/slurm/task_prolog.hk nor /etc/slurm/task_prolog exists"
                         .into(),
                     remediation: None,
@@ -471,18 +508,21 @@ mod tests {
                 Item {
                     level: Level::Warn,
                     contextual: true,
+                    kind: None,
                     message: "site Pyxis helper path is /opt/site/pyxis".into(),
                     remediation: Some("check the site helper".into()),
                 },
                 Item {
                     level: Level::Warn,
                     contextual: true,
+                    kind: None,
                     message: "metrics collector nvidia-smi not found on host".into(),
                     remediation: None,
                 },
                 Item {
                     level: Level::Ok,
                     contextual: false,
+                    kind: None,
                     message: "passing check".into(),
                     remediation: None,
                 },

@@ -461,56 +461,47 @@ pub(crate) fn enrich_preflight_report(
 
     let mut retained = Vec::with_capacity(report.items.len());
     for mut item in std::mem::take(&mut report.items) {
-        // CLI-14: enrich HOME cache_dir warning with concrete shared storage candidates.
-        if item.level == Level::Warn
-            && (item
-                .message
-                .starts_with("cache directory defaults under HOME:")
-                || item
-                    .message
-                    .starts_with("cache directory resolves under HOME:"))
-        {
-            let defaulted = item
-                .message
-                .starts_with("cache directory defaults under HOME:");
-            let (message, remediation) =
-                cache_dir_home_advice(&plan.cache_dir, defaulted, workspace_name);
-            item.message = message;
-            item.remediation = Some(remediation);
-            retained.push(item);
-            continue;
-        }
-
-        // CLI-27: suppress noisy anonymous Docker Hub warning on macOS authoring-only
-        // checks or when the service's base image is already cached locally.
-        if item.level == Level::Warn
-            && item
-                .message
-                .starts_with("Docker Hub credentials not found for service '")
-        {
-            let service_cached = item
-                .message
-                .strip_prefix("Docker Hub credentials not found for service '")
-                .and_then(|rest| rest.split('\'').next())
-                .is_some_and(|svc| cached_services.contains(svc));
-            if macos_authoring_only || service_cached {
+        match item.kind.as_ref() {
+            // Enrich HOME cache_dir warnings with concrete shared storage candidates.
+            Some(hpc_compose::diagnostics::ItemKind::CacheDirUnderHome { defaulted })
+                if item.level == Level::Warn =>
+            {
+                let (message, remediation) =
+                    cache_dir_home_advice(&plan.cache_dir, *defaulted, workspace_name);
+                item.message = message;
+                item.remediation = Some(remediation);
+                retained.push(item);
                 continue;
             }
-        }
-
-        // CLI-27: on macOS, missing default Builtin cluster/runtime binaries are
-        // expected on an authoring laptop (consistent with `doctor`). Explicit
-        // CLI/settings overrides still stay blockers.
-        if crate::platform::is_macos() && item.level == Level::Error {
-            if let Some(binary) = missing_default_cluster_binary(&item.message, context) {
-                item.level = Level::Warn;
-                item.contextual = true;
-                item.message = format!("{binary} not found (expected on macOS authoring host)");
-                item.remediation = Some(format!(
-                    "Run from a Linux Slurm login node or submit remotely with `hpc-compose up --remote={login_target}`."
-                ));
-            } else if context.binaries.srun.source == ValueSource::Builtin
-                && (item.message.contains("srun --help") || item.message.contains("Pyxis support"))
+            // Suppress anonymous Docker Hub warning on macOS authoring-only
+            // checks or when the service's base image is already cached locally.
+            Some(hpc_compose::diagnostics::ItemKind::MissingDockerHubCredentials { service })
+                if item.level == Level::Warn =>
+            {
+                if macos_authoring_only || cached_services.contains(service.as_str()) {
+                    continue;
+                }
+            }
+            // On macOS, missing default Builtin cluster/runtime binaries are
+            // expected on an authoring laptop (consistent with `doctor`).
+            // Explicit CLI/settings overrides still stay blockers.
+            Some(hpc_compose::diagnostics::ItemKind::MissingRequiredBinary { binary })
+                if crate::platform::is_macos() && item.level == Level::Error =>
+            {
+                if is_builtin_cluster_binary(binary, context) {
+                    let binary = binary.clone();
+                    item.level = Level::Warn;
+                    item.contextual = true;
+                    item.message = format!("{binary} not found (expected on macOS authoring host)");
+                    item.remediation = Some(format!(
+                        "Run from a Linux Slurm login node or submit remotely with `hpc-compose up --remote={login_target}`."
+                    ));
+                }
+            }
+            Some(hpc_compose::diagnostics::ItemKind::PyxisSupportProbeFailed)
+                if crate::platform::is_macos()
+                    && item.level == Level::Error
+                    && context.binaries.srun.source == ValueSource::Builtin =>
             {
                 item.level = Level::Warn;
                 item.contextual = true;
@@ -518,6 +509,7 @@ pub(crate) fn enrich_preflight_report(
                     "Slurm/Pyxis probes require a Linux login node; submit remotely with `hpc-compose up --remote={login_target}`."
                 ));
             }
+            _ => {}
         }
 
         retained.push(item);
@@ -525,29 +517,18 @@ pub(crate) fn enrich_preflight_report(
     report.items = retained;
 }
 
-fn missing_default_cluster_binary<'a>(
-    message: &'a str,
-    context: &ResolvedContext,
-) -> Option<&'a str> {
-    let binary = message
-        .strip_prefix("required binary '")
-        .and_then(|rest| rest.strip_suffix("' was not found"))?;
+fn is_builtin_cluster_binary(binary: &str, context: &ResolvedContext) -> bool {
     let b = &context.binaries;
     let is_builtin = |resolved: &hpc_compose::context::ResolvedValue<String>| {
         resolved.source == ValueSource::Builtin && resolved.value == binary
     };
-    if is_builtin(&b.sbatch)
+    is_builtin(&b.sbatch)
         || is_builtin(&b.srun)
         || is_builtin(&b.scontrol)
         || is_builtin(&b.scancel)
         || is_builtin(&b.enroot)
         || is_builtin(&b.apptainer)
         || is_builtin(&b.singularity)
-    {
-        Some(binary)
-    } else {
-        None
-    }
 }
 
 pub(crate) fn load_discovered_cluster_profile(
@@ -1089,37 +1070,37 @@ services:
         context.login_host = Some("login01.cluster".to_string());
         let runtime_plan = load_runtime_plan(LoadRequest::from_context(&context)).unwrap();
 
-        assert_eq!(
-            missing_default_cluster_binary("required binary 'apptainer' was not found", &context),
-            Some("apptainer")
-        );
-        assert_eq!(
-            missing_default_cluster_binary("required binary 'singularity' was not found", &context),
-            Some("singularity")
-        );
-        assert_eq!(
-            missing_default_cluster_binary("required binary 'custom-tool' was not found", &context),
-            None
-        );
+        assert!(is_builtin_cluster_binary("apptainer", &context));
+        assert!(is_builtin_cluster_binary("singularity", &context));
+        assert!(!is_builtin_cluster_binary("custom-tool", &context));
 
+        use hpc_compose::diagnostics::ItemKind;
         let mut report = Report {
             items: vec![
                 hpc_compose::diagnostics::Item::error(
                     "srun --help failed to detect Pyxis support",
                     "install pyxis",
-                ),
+                )
+                .with_kind(ItemKind::PyxisSupportProbeFailed),
                 hpc_compose::diagnostics::Item::error(
                     "required binary 'sbatch' was not found",
                     "install slurm",
-                ),
+                )
+                .with_kind(ItemKind::MissingRequiredBinary {
+                    binary: "sbatch".to_string(),
+                }),
                 hpc_compose::diagnostics::Item::warn(
                     "cache directory resolves under HOME: /home/u/.cache",
                     "move cache",
-                ),
+                )
+                .with_kind(ItemKind::CacheDirUnderHome { defaulted: false }),
                 hpc_compose::diagnostics::Item::warn(
                     "Docker Hub credentials not found for service 'app'",
                     "configure creds",
-                ),
+                )
+                .with_kind(ItemKind::MissingDockerHubCredentials {
+                    service: "app".to_string(),
+                }),
             ],
             ..Report::default()
         };

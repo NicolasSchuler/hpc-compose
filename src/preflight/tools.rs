@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use super::options::Options;
 use crate::cluster::ClusterProfile;
-use crate::diagnostics::{Item, Level, Report};
+use crate::diagnostics::{Item, ItemKind, Level, Report};
 use crate::domain::{MountParts, split_mount_parts};
 use crate::process_probe;
 use crate::readiness_analysis::readiness_uses_implicit_localhost;
@@ -30,12 +30,9 @@ pub(super) fn check_runtime_backend(report: &mut Report, plan: &RuntimePlan, opt
                 ),
             );
         }
-        _ => report.items.push(Item {
-            level: Level::Ok,
-            contextual: false,
-            message: "host runtime selected; no container runtime required".to_string(),
-            remediation: None,
-        }),
+        _ => report.items.push(Item::ok(
+            "host runtime selected; no container runtime required",
+        )),
     }
 }
 
@@ -46,20 +43,20 @@ pub(super) fn check_binary(
     remediation: &str,
 ) -> bool {
     if let Some(path) = find_binary(binary) {
-        report.items.push(Item {
-            level: Level::Ok,
-            contextual: false,
-            message: format!("{ok_message}: {}", path.display()),
-            remediation: None,
-        });
+        report
+            .items
+            .push(Item::ok(format!("{ok_message}: {}", path.display())));
         true
     } else {
-        report.items.push(Item {
-            level: Level::Error,
-            contextual: false,
-            message: format!("required binary '{binary}' was not found"),
-            remediation: Some(remediation.to_string()),
-        });
+        report.items.push(
+            Item::error(
+                format!("required binary '{binary}' was not found"),
+                remediation,
+            )
+            .with_kind(ItemKind::MissingRequiredBinary {
+                binary: binary.to_string(),
+            }),
+        );
         false
     }
 }
@@ -75,20 +72,17 @@ fn check_optional_binary(
     expected_missing: bool,
 ) -> bool {
     if let Some(path) = find_binary(binary) {
-        report.items.push(Item {
-            level: Level::Ok,
-            contextual: false,
-            message: format!("{ok_message}: {}", path.display()),
-            remediation: None,
-        });
+        report
+            .items
+            .push(Item::ok(format!("{ok_message}: {}", path.display())));
         true
     } else {
-        report.items.push(Item {
-            level: Level::Warn,
-            contextual: expected_missing,
-            message: missing_message.to_string(),
-            remediation: Some(remediation.to_string()),
-        });
+        let item = if expected_missing {
+            Item::contextual(missing_message, remediation)
+        } else {
+            Item::warn(missing_message, remediation)
+        };
+        report.items.push(item);
         false
     }
 }
@@ -108,12 +102,9 @@ pub(super) fn check_pyxis_support_for_plan(
             let text = String::from_utf8_lossy(&output.stdout).to_string()
                 + &String::from_utf8_lossy(&output.stderr);
             if text.contains("--container-image") {
-                report.items.push(Item {
-                    level: Level::Ok,
-                    contextual: false,
-                    message: "srun reports Pyxis container support".to_string(),
-                    remediation: None,
-                });
+                report
+                    .items
+                    .push(Item::ok("srun reports Pyxis container support"));
                 if let Some(plan) = plan {
                     let needs_ro = plan.ordered_services.iter().any(|s| s.read_only);
                     let needs_no_home = plan
@@ -140,36 +131,32 @@ pub(super) fn check_pyxis_support_for_plan(
                         ),
                     ] {
                         if needed && !text.contains(flag) {
-                            report.items.push(Item {
-                                level: Level::Error,
-                                contextual: false,
-                                message: format!(
-                                    "srun does not advertise {flag} required by {spec_field}"
-                                ),
-                                remediation: Some(format!(
+                            report.items.push(Item::error(
+                                format!("srun does not advertise {flag} required by {spec_field}"),
+                                format!(
                                     "Upgrade Pyxis on this cluster or remove {spec_field} from the compose spec."
-                                )),
-                            });
+                                ),
+                            ));
                         }
                     }
                 }
             } else {
-                report.items.push(Item {
-                    level: Level::Error,
-                    contextual: false,
-                    message: "srun does not advertise --container-image; Pyxis support appears unavailable".to_string(),
-                    remediation: Some("Check whether the Pyxis plugin is enabled on this cluster or run on a login node that provides Pyxis.".to_string()),
-                });
+                report.items.push(
+                    Item::error(
+                        "srun does not advertise --container-image; Pyxis support appears unavailable",
+                        "Check whether the Pyxis plugin is enabled on this cluster or run on a login node that provides Pyxis.",
+                    )
+                    .with_kind(ItemKind::PyxisSupportProbeFailed),
+                );
             }
         }
-        Err(err) => report.items.push(Item {
-            level: Level::Error,
-            contextual: false,
-            message: format!("failed to execute '{srun_bin} --help': {err}"),
-            remediation: Some(
-                "Verify the Slurm client installation and PATH on this node.".to_string(),
-            ),
-        }),
+        Err(err) => report.items.push(
+            Item::error(
+                format!("failed to execute '{srun_bin} --help': {err}"),
+                "Verify the Slurm client installation and PATH on this node.",
+            )
+            .with_kind(ItemKind::PyxisSupportProbeFailed),
+        ),
     }
 }
 
@@ -188,12 +175,10 @@ pub(super) fn check_container_verification_prerequisites(report: &mut Report, pl
     {
         let path = Path::new(key);
         if path.is_file() {
-            report.items.push(Item {
-                level: Level::Ok,
-                contextual: false,
-                message: format!("container verification key is readable: {}", path.display()),
-                remediation: None,
-            });
+            report.items.push(Item::ok(format!(
+                "container verification key is readable: {}",
+                path.display()
+            )));
         } else {
             report.items.push(Item {
                 level: if verify.policy.is_enforcing() {
@@ -202,6 +187,7 @@ pub(super) fn check_container_verification_prerequisites(report: &mut Report, pl
                     Level::Warn
                 },
                 contextual: false,
+                kind: None,
                 message: format!("container verification key not found: {}", path.display()),
                 remediation: Some(
                     "Set `runtime.verify.key` to an existing public key or `allowed_signers` file."
@@ -212,12 +198,10 @@ pub(super) fn check_container_verification_prerequisites(report: &mut Report, pl
     }
     if matches!(verify.method, crate::spec::RuntimeVerifyMethod::Cosign) {
         if let Some(resolved) = find_binary("cosign") {
-            report.items.push(Item {
-                level: Level::Ok,
-                contextual: false,
-                message: format!("cosign is available: {}", resolved.display()),
-                remediation: None,
-            });
+            report.items.push(Item::ok(format!(
+                "cosign is available: {}",
+                resolved.display()
+            )));
         } else {
             report.items.push(Item {
                 level: if verify.policy.is_enforcing() {
@@ -226,6 +210,7 @@ pub(super) fn check_container_verification_prerequisites(report: &mut Report, pl
                     Level::Warn
                 },
                 contextual: false,
+                kind: None,
                 message: "cosign was not found on PATH for runtime.verify.method=cosign".to_string(),
                 remediation: Some(
                     "Install cosign or configure `[defaults.binaries].cosign` in .hpc-compose/settings.toml."
@@ -248,24 +233,15 @@ pub(super) fn check_metrics_collectors(report: &mut Report, plan: &RuntimePlan) 
                     .into_iter()
                     .find_map(|bin| find_binary(bin).map(|path| (bin, path)))
                 {
-                    report.items.push(Item {
-                        level: Level::Ok,
-                        contextual: false,
-                        message: format!(
-                            "metrics collector 'gpu' can query {found}: {}",
-                            resolved.display()
-                        ),
-                        remediation: None,
-                    });
+                    report.items.push(Item::ok(format!(
+                        "metrics collector 'gpu' can query {found}: {}",
+                        resolved.display()
+                    )));
                 } else {
-                    report.items.push(Item {
-                        level: Level::Warn,
-                        contextual: true,
-                        message: "metrics collector 'gpu' requested but none of 'nvidia-smi', 'amd-smi', or 'rocm-smi' was found on this node".to_string(),
-                        remediation: Some(
-                            "GPU metrics are best-effort. This is expected on some login nodes; verify that compute nodes providing GPUs also provide nvidia-smi (NVIDIA) or amd-smi/rocm-smi (AMD ROCm) if you want runtime GPU telemetry.".to_string(),
-                        ),
-                    });
+                    report.items.push(Item::contextual(
+                        "metrics collector 'gpu' requested but none of 'nvidia-smi', 'amd-smi', or 'rocm-smi' was found on this node",
+                        "GPU metrics are best-effort. This is expected on some login nodes; verify that compute nodes providing GPUs also provide nvidia-smi (NVIDIA) or amd-smi/rocm-smi (AMD ROCm) if you want runtime GPU telemetry.",
+                    ));
                 }
             }
             MetricsCollector::Slurm => {
@@ -331,70 +307,41 @@ pub(super) fn check_software_environment(report: &mut Report, plan: &RuntimePlan
     if modules_requested {
         let modules_home = std::env::var("MODULESHOME").ok();
         if host_module_command_available(modules_home.as_deref()) {
-            report.items.push(Item {
-                level: Level::Ok,
-                contextual: false,
-                message: "structured modules can load through the host module command".to_string(),
-                remediation: None,
-            });
+            report.items.push(Item::ok(
+                "structured modules can load through the host module command",
+            ));
         } else {
-            report.items.push(Item {
-                level: Level::Warn,
-                contextual: false,
-                message: "modules is configured but the host module command was not found"
-                    .to_string(),
-                remediation: Some(
-                    "Run on a login node with Environment Modules/Lmod initialized, or keep site-specific setup in slurm.setup."
-                        .to_string(),
-                ),
-            });
+            report.items.push(Item::warn(
+                "modules is configured but the host module command was not found",
+                "Run on a login node with Environment Modules/Lmod initialized, or keep site-specific setup in slurm.setup.",
+            ));
         }
         if plan.runtime.backend.is_containerized() {
-            report.items.push(Item {
-                level: Level::Warn,
-                contextual: false,
-                message: "modules is host-side; container filesystem visibility remains explicit"
-                    .to_string(),
-                remediation: Some(
-                    "If loaded modules provide libraries or data needed inside the container, add explicit volumes or host_mpi.bind_paths/env as appropriate."
-                        .to_string(),
-                ),
-            });
+            report.items.push(Item::warn(
+                "modules is host-side; container filesystem visibility remains explicit",
+                "If loaded modules provide libraries or data needed inside the container, add explicit volumes or host_mpi.bind_paths/env as appropriate.",
+            ));
         }
     }
 
     for (label, view) in software_spack_views(plan) {
         let path = Path::new(&view);
         if path.exists() {
-            report.items.push(Item {
-                level: Level::Ok,
-                contextual: false,
-                message: format!("{label} Spack view is present: {}", path.display()),
-                remediation: None,
-            });
+            report.items.push(Item::ok(format!(
+                "{label} Spack view is present: {}",
+                path.display()
+            )));
         } else {
-            report.items.push(Item {
-                level: Level::Warn,
-                contextual: false,
-                message: format!("{label} Spack view is missing: {}", path.display()),
-                remediation: Some(
-                    "Create the Spack view on shared storage or update spack for the target cluster."
-                        .to_string(),
-                ),
-            });
+            report.items.push(Item::warn(
+                format!("{label} Spack view is missing: {}", path.display()),
+                "Create the Spack view on shared storage or update spack for the target cluster.",
+            ));
         }
         if plan.runtime.backend.is_containerized() {
-            report.items.push(Item {
-                level: Level::Warn,
-                contextual: false,
-                message: format!(
-                    "{label} Spack view is host-side; container bind mounts remain explicit"
-                ),
-                remediation: Some(
-                    "Bind the Spack view into the container with service volumes if binaries or libraries must be visible inside the image."
-                        .to_string(),
-                ),
-            });
+            report.items.push(Item::warn(
+                format!("{label} Spack view is host-side; container bind mounts remain explicit"),
+                "Bind the Spack view into the container with service volumes if binaries or libraries must be visible inside the image.",
+            ));
         }
     }
 }
@@ -438,18 +385,13 @@ pub(super) fn check_readiness_host_tools(report: &mut Report, plan: &RuntimePlan
         if !readiness_uses_implicit_localhost(service.readiness.as_ref()) {
             continue;
         }
-        report.items.push(Item {
-            level: Level::Error,
-            contextual: false,
-            message: format!(
+        report.items.push(Item::error(
+            format!(
                 "multi-node service '{}' uses readiness that still relies on localhost semantics",
                 service.name
             ),
-            remediation: Some(
-                "Use readiness.type=sleep or readiness.type=log, or switch TCP/HTTP readiness to an explicit non-local host or URL."
-                    .to_string(),
-            ),
-        });
+            "Use readiness.type=sleep or readiness.type=log, or switch TCP/HTTP readiness to an explicit non-local host or URL.",
+        ));
     }
 }
 
@@ -493,28 +435,18 @@ pub(super) fn check_cluster_bind_paths_with_paths(
         for entry in &profile.containers.required_bind_paths {
             let host_path = bind_entry_host_path(entry);
             if host_path.exists() {
-                report.items.push(Item {
-                    level: Level::Ok,
-                    contextual: false,
-                    message: format!(
-                        "cluster profile required bind path is present: {}",
-                        host_path.display()
-                    ),
-                    remediation: None,
-                });
+                report.items.push(Item::ok(format!(
+                    "cluster profile required bind path is present: {}",
+                    host_path.display()
+                )));
             } else {
-                report.items.push(Item {
-                    level: Level::Warn,
-                    contextual: true,
-                    message: format!(
+                report.items.push(Item::contextual(
+                    format!(
                         "cluster profile required bind path is absent on this node: {}",
                         host_path.display()
                     ),
-                    remediation: Some(
-                        "Verify this host bind path exists on the cluster nodes where Pyxis mounts it, or update containers.required_bind_paths in the cluster profile."
-                            .to_string(),
-                    ),
-                });
+                    "Verify this host bind path exists on the cluster nodes where Pyxis mounts it, or update containers.required_bind_paths in the cluster profile.",
+                ));
             }
         }
         return;
@@ -547,44 +479,30 @@ pub(super) fn check_haicore_mount_helpers_with_paths(
     helper_paths: &[&Path],
 ) {
     if task_prolog.exists() || fallback_prolog.exists() {
-        report.items.push(Item {
-            level: Level::Ok,
-            contextual: false,
-            message: "found a Slurm task_prolog helper mount used by Pyxis sites".to_string(),
-            remediation: None,
-        });
+        report.items.push(Item::ok(
+            "found a Slurm task_prolog helper mount used by Pyxis sites",
+        ));
     } else {
-        report.items.push(Item {
-            level: Level::Warn,
-            contextual: true,
-            message:
-                "neither /etc/slurm/task_prolog.hk nor /etc/slurm/task_prolog exists on this node"
-                    .to_string(),
-            remediation: Some("This is expected on non-cluster machines; on sites whose Pyxis setup relies on a task_prolog helper mount, verify the required path.".to_string()),
-        });
+        report.items.push(Item::contextual(
+            "neither /etc/slurm/task_prolog.hk nor /etc/slurm/task_prolog exists on this node",
+            "This is expected on non-cluster machines; on sites whose Pyxis setup relies on a task_prolog helper mount, verify the required path.",
+        ));
     }
 
     for p in helper_paths {
         if p.exists() {
-            report.items.push(Item {
-                level: Level::Ok,
-                contextual: false,
-                message: format!("site Pyxis helper path is present: {}", p.display()),
-                remediation: None,
-            });
+            report.items.push(Item::ok(format!(
+                "site Pyxis helper path is present: {}",
+                p.display()
+            )));
         } else {
-            report.items.push(Item {
-                level: Level::Warn,
-                contextual: true,
-                message: format!(
+            report.items.push(Item::contextual(
+                format!(
                     "site Pyxis helper path is absent on this node: {}",
                     p.display()
                 ),
-                remediation: Some(
-                    "This is only a problem on the actual cluster if Pyxis requires this helper mount."
-                        .to_string(),
-                ),
-            });
+                "This is only a problem on the actual cluster if Pyxis requires this helper mount.",
+            ));
         }
     }
 }

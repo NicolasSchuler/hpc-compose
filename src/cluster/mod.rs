@@ -19,7 +19,8 @@ pub(crate) use model::{
     CLUSTER_PROFILE_RELATIVE_PATH, ContainerPolicyProfile, RuntimeAvailability, SlurmPolicyProfile,
 };
 pub(crate) use model::{
-    ClusterProfile, DistributedProfile, MpiInstallationProfile, mpi_type_compatible_with_profile,
+    ClusterProfile, DistributedProfile, IncompleteClusterProbes, MpiInstallationProfile,
+    mpi_type_compatible_with_profile,
 };
 pub(crate) use probe::generate_cluster_profile;
 

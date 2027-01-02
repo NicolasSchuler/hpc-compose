@@ -151,6 +151,7 @@ fn preflight_report_reexports_preserve_grouped_policy() {
         items: vec![Item {
             level: Level::Warn,
             contextual: true,
+            kind: None,
             message: "metrics collector remains contextual".into(),
             remediation: None,
         }],
@@ -520,30 +521,13 @@ fn report_helpers_cover_empty_and_error_rendering() {
 
     let report = Report {
         items: vec![
-            Item {
-                level: Level::Ok,
-                contextual: false,
-                message: "fine".into(),
-                remediation: None,
-            },
-            Item {
-                level: Level::Warn,
-                contextual: false,
-                message: "warn".into(),
-                remediation: Some("fix".into()),
-            },
-            Item {
-                level: Level::Warn,
-                contextual: true,
-                message: "metrics collector 'gpu' requires nvidia-smi".into(),
-                remediation: Some("Install nvidia-smi on compute nodes".into()),
-            },
-            Item {
-                level: Level::Error,
-                contextual: false,
-                message: "boom".into(),
-                remediation: Some("repair".into()),
-            },
+            Item::ok("fine"),
+            Item::warn("warn", "fix"),
+            Item::contextual(
+                "metrics collector 'gpu' requires nvidia-smi",
+                "Install nvidia-smi on compute nodes",
+            ),
+            Item::error("boom", "repair"),
         ],
         ..Report::default()
     };

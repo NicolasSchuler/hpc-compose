@@ -883,6 +883,7 @@ fn print_helpers_cover_manifest_and_summary_paths() {
             items: vec![hpc_compose::diagnostics::Item {
                 level: hpc_compose::diagnostics::Level::Warn,
                 contextual: false,
+                kind: None,
                 message: "warn".into(),
                 remediation: None,
             }],

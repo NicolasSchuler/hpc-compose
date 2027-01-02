@@ -265,11 +265,25 @@ pub struct ClusterValidationWarning {
     pub remediation: Option<String>,
 }
 
+/// Structured record of which capability probes failed during local cluster
+/// profile generation so drift checks do not scrape human diagnostic text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct IncompleteClusterProbes {
+    /// `sinfo` or `scontrol show partition` failed.
+    pub partitions: bool,
+    /// Both `sbatch --version` and `srun --version` failed.
+    pub slurm_version: bool,
+    /// `srun --mpi=list` failed.
+    pub mpi_types: bool,
+}
+
 /// Result of generating a cluster profile.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ClusterReportGeneration {
     pub profile: ClusterProfile,
     pub diagnostics: Report,
+    #[serde(skip)]
+    pub incomplete_probes: IncompleteClusterProbes,
 }
 
 fn default_schema_version() -> u32 {

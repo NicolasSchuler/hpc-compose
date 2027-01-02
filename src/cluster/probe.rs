@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 
 use super::model::{
     CLUSTER_PROFILE_SCHEMA_VERSION, ClusterProfile, ClusterReportGeneration,
-    ContainerPolicyProfile, DistributedProfile, GpuProfile, MpiInstallationProfile, NetworkProfile,
-    PartitionProfile, RuntimeAvailability, SiteProfile, SlurmPolicyProfile, SoftwareProfile,
-    mpi_type_compatible_with_profile,
+    ContainerPolicyProfile, DistributedProfile, GpuProfile, IncompleteClusterProbes,
+    MpiInstallationProfile, NetworkProfile, PartitionProfile, RuntimeAvailability, SiteProfile,
+    SlurmPolicyProfile, SoftwareProfile, mpi_type_compatible_with_profile,
 };
 use crate::context::ResolvedBinaries;
-use crate::diagnostics::{Item, Level, Report};
+use crate::diagnostics::{Item, Report};
 use crate::mpi_util::advertised_mpi_types;
 use crate::process_probe;
 use crate::spec::{MpiImplementation, MpiProfile, gres_requests_gpu};
@@ -19,13 +19,32 @@ use crate::time_util::unix_timestamp_now;
 #[must_use]
 pub(crate) fn generate_cluster_profile(binaries: &ResolvedBinaries) -> ClusterReportGeneration {
     let mut diagnostics = Report::default();
-    let slurm_version = run_capture(&binaries.sbatch.value, &["--version"], &mut diagnostics)
-        .or_else(|| run_capture(&binaries.srun.value, &["--version"], &mut diagnostics))
-        .map(normalize_slurm_version);
-    let partitions = collect_partitions(binaries, &mut diagnostics);
-    let mpi_types = run_capture(&binaries.srun.value, &["--mpi=list"], &mut diagnostics)
-        .map(|raw| advertised_mpi_types(&raw))
-        .unwrap_or_default();
+    let mut incomplete_probes = IncompleteClusterProbes::default();
+    let sbatch_version =
+        run_capture_status(&binaries.sbatch.value, &["--version"], &mut diagnostics);
+    let slurm_version = match sbatch_version {
+        CaptureOutcome::Ok(raw) => raw.map(normalize_slurm_version),
+        CaptureOutcome::Failed => {
+            match run_capture_status(&binaries.srun.value, &["--version"], &mut diagnostics) {
+                CaptureOutcome::Ok(raw) => raw.map(normalize_slurm_version),
+                CaptureOutcome::Failed => {
+                    incomplete_probes.slurm_version = true;
+                    None
+                }
+            }
+        }
+    };
+    let (partitions, partitions_failed) = collect_partitions(binaries, &mut diagnostics);
+    incomplete_probes.partitions = partitions_failed;
+    let mpi_types =
+        match run_capture_status(&binaries.srun.value, &["--mpi=list"], &mut diagnostics) {
+            CaptureOutcome::Ok(Some(raw)) => advertised_mpi_types(&raw),
+            CaptureOutcome::Ok(None) => Vec::new(),
+            CaptureOutcome::Failed => {
+                incomplete_probes.mpi_types = true;
+                Vec::new()
+            }
+        };
     let mpi_installations = collect_mpi_installations(&mpi_types, binaries);
     let runtimes = RuntimeAvailability {
         pyxis: srun_has_pyxis(&binaries.srun.value),
@@ -59,29 +78,38 @@ pub(crate) fn generate_cluster_profile(binaries: &ResolvedBinaries) -> ClusterRe
             slurm: SlurmPolicyProfile::default(),
         },
         diagnostics,
+        incomplete_probes,
     }
 }
 
 fn collect_partitions(
     binaries: &ResolvedBinaries,
     diagnostics: &mut Report,
-) -> Vec<PartitionProfile> {
-    let mut partitions = run_capture(
+) -> (Vec<PartitionProfile>, bool) {
+    let mut failed = false;
+    let mut partitions = match run_capture_status(
         &binaries.sinfo.value,
         &["-h", "-o", "%P|%a|%l|%D|%c|%G|%f"],
         diagnostics,
-    )
-    .map(|raw| parse_sinfo_partitions(&raw))
-    .unwrap_or_default();
-    if let Some(raw) = run_capture(
+    ) {
+        CaptureOutcome::Ok(Some(raw)) => parse_sinfo_partitions(&raw),
+        CaptureOutcome::Ok(None) => Vec::new(),
+        CaptureOutcome::Failed => {
+            failed = true;
+            Vec::new()
+        }
+    };
+    match run_capture_status(
         &binaries.scontrol.value,
         &["show", "partition", "-o"],
         diagnostics,
     ) {
-        merge_scontrol_partitions(&mut partitions, &raw);
+        CaptureOutcome::Ok(Some(raw)) => merge_scontrol_partitions(&mut partitions, &raw),
+        CaptureOutcome::Ok(None) => {}
+        CaptureOutcome::Failed => failed = true,
     }
     partitions.sort_by(|left, right| left.name.cmp(&right.name));
-    partitions
+    (partitions, failed)
 }
 
 /// Parses `sinfo -h -o "%P|%a|%l|%D|%c|%G|%f"` into one profile per partition.
@@ -292,45 +320,48 @@ fn normalize_tres_gres_entry(entry: &str) -> Option<String> {
     None
 }
 
-pub(super) fn run_capture(bin: &str, args: &[&str], diagnostics: &mut Report) -> Option<String> {
+enum CaptureOutcome {
+    Ok(Option<String>),
+    Failed,
+}
+
+fn run_capture_status(bin: &str, args: &[&str], diagnostics: &mut Report) -> CaptureOutcome {
     match process_probe::capture(bin, args, bin) {
         Ok(output) if output.status.success() => {
-            diagnostics.items.push(Item {
-                level: Level::Ok,
-                contextual: false,
-                message: format!("captured {} {}", bin, args.join(" ")),
-                remediation: None,
-            });
+            diagnostics
+                .items
+                .push(Item::ok(format!("captured {} {}", bin, args.join(" "))));
             let text = String::from_utf8_lossy(&output.stdout).to_string()
                 + &String::from_utf8_lossy(&output.stderr);
-            Some(text.trim().to_string()).filter(|value| !value.is_empty())
+            CaptureOutcome::Ok(Some(text.trim().to_string()).filter(|value| !value.is_empty()))
         }
         Ok(output) => {
-            diagnostics.items.push(Item {
-                level: Level::Warn,
-                contextual: false,
-                message: format!(
+            diagnostics.items.push(Item::warn(
+                format!(
                     "{} {} exited with status {}",
                     bin,
                     args.join(" "),
                     output.status
                 ),
-                remediation: Some("Cluster report generation is best-effort; missing fields can be edited manually in .hpc-compose/cluster.toml.".to_string()),
-            });
-            None
+                "Cluster report generation is best-effort; missing fields can be edited manually in .hpc-compose/cluster.toml.",
+            ));
+            CaptureOutcome::Failed
         }
         Err(err) => {
-            diagnostics.items.push(Item {
-                level: Level::Warn,
-                contextual: false,
-                message: format!("failed to run {} {}: {err}", bin, args.join(" ")),
-                remediation: Some(
-                    "Install the Slurm client tool or edit the generated cluster profile manually."
-                        .to_string(),
-                ),
-            });
-            None
+            diagnostics.items.push(Item::warn(
+                format!("failed to run {} {}: {err}", bin, args.join(" ")),
+                "Install the Slurm client tool or edit the generated cluster profile manually.",
+            ));
+            CaptureOutcome::Failed
         }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn run_capture(bin: &str, args: &[&str], diagnostics: &mut Report) -> Option<String> {
+    match run_capture_status(bin, args, diagnostics) {
+        CaptureOutcome::Ok(value) => value,
+        CaptureOutcome::Failed => None,
     }
 }
 

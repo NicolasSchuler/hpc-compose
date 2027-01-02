@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::diagnostics::{Item, Level, Report};
+use crate::diagnostics::{Item, ItemKind, Report};
 use crate::domain::registry_host_for_remote;
 use crate::planner::ImageSource;
 use crate::runtime_plan::RuntimePlan;
@@ -24,81 +24,62 @@ pub(super) fn check_registry_credentials(report: &mut Report, plan: &RuntimePlan
         match registry.as_str() {
             "registry-1.docker.io" => {
                 if entries.contains("registry-1.docker.io") {
-                    report.items.push(Item {
-                        level: Level::Ok,
-                        contextual: false,
-                        message: format!(
-                            "Docker Hub credentials detected for service '{}'",
-                            service.name
-                        ),
-                        remediation: None,
-                    });
+                    report.items.push(Item::ok(format!(
+                        "Docker Hub credentials detected for service '{}'",
+                        service.name
+                    )));
                 } else {
-                    report.items.push(Item {
-                        level: Level::Warn,
-                        contextual: false,
-                        message: format!(
-                            "Docker Hub credentials not found for service '{}'; anonymous pulls may be rate-limited",
-                            service.name
-                        ),
-                        remediation: Some(
-                            "Add 'machine registry-1.docker.io ...' to your Enroot credentials file if rate limits become a problem."
-                                .to_string(),
-                        ),
-                    });
+                    report.items.push(
+                        Item::warn(
+                            format!(
+                                "Docker Hub credentials not found for service '{}'; anonymous pulls may be rate-limited",
+                                service.name
+                            ),
+                            "Add 'machine registry-1.docker.io ...' to your Enroot credentials file if rate limits become a problem.",
+                        )
+                        .with_kind(ItemKind::MissingDockerHubCredentials {
+                            service: service.name.clone(),
+                        }),
+                    );
                 }
             }
             "nvcr.io" => {
                 let has_nvcr = entries.contains("nvcr.io");
                 let has_authn = entries.contains("authn.nvidia.com");
                 if has_nvcr && has_authn {
-                    report.items.push(Item {
-                        level: Level::Ok,
-                        contextual: false,
-                        message: format!("NGC credentials detected for service '{}'", service.name),
-                        remediation: None,
-                    });
+                    report.items.push(Item::ok(format!(
+                        "NGC credentials detected for service '{}'",
+                        service.name
+                    )));
                 } else {
-                    report.items.push(Item {
-                        level: Level::Warn,
-                        contextual: false,
-                        message: format!(
+                    report.items.push(Item::warn(
+                        format!(
                             "NGC credentials look incomplete for service '{}'",
                             service.name
                         ),
-                        remediation: Some(
-                            "Add both 'machine nvcr.io ...' and 'machine authn.nvidia.com ...' entries to ENROOT_CONFIG_PATH/.credentials."
-                                .to_string(),
-                        ),
-                    });
+                        "Add both 'machine nvcr.io ...' and 'machine authn.nvidia.com ...' entries to ENROOT_CONFIG_PATH/.credentials.",
+                    ));
                 }
             }
             host => {
                 if entries.contains(host) {
-                    report.items.push(Item {
-                        level: Level::Ok,
-                        contextual: false,
-                        message: format!(
-                            "registry credentials detected for '{}' (service '{}')",
-                            host, service.name
-                        ),
-                        remediation: None,
-                    });
+                    report.items.push(Item::ok(format!(
+                        "registry credentials detected for '{}' (service '{}')",
+                        host, service.name
+                    )));
                 } else {
-                    report.items.push(Item {
-                        level: Level::Warn,
-                        contextual: false,
-                        message: format!(
+                    report.items.push(Item::warn(
+                        format!(
                             "credentials for registry '{}' were not found for service '{}'",
                             host, service.name
                         ),
-                        remediation: Some(format!(
+                        format!(
                             "If '{}' is private, add 'machine {} ...' to {}.",
                             host,
                             host,
                             credential_path_display(credential_path.as_deref())
-                        )),
-                    });
+                        ),
+                    ));
                 }
             }
         }

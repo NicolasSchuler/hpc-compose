@@ -10,17 +10,15 @@ pub(super) fn check_cluster_profile(
 ) {
     let warnings = profile.validate_runtime_plan(plan);
     if warnings.is_empty() {
-        report.items.push(Item {
-            level: Level::Ok,
-            contextual: false,
-            message: "cluster profile is compatible with this plan".to_string(),
-            remediation: None,
-        });
+        report
+            .items
+            .push(Item::ok("cluster profile is compatible with this plan"));
     } else {
         for warning in warnings {
             report.items.push(Item {
                 level: Level::Warn,
                 contextual: false,
+                kind: None,
                 message: warning.message,
                 remediation: warning.remediation,
             });
@@ -43,44 +41,31 @@ pub(super) fn check_distributed_profile_context(
         return;
     }
     if !profile.distributed.env.is_empty() {
-        report.items.push(Item {
-            level: Level::Ok,
-            contextual: false,
-            message: format!(
-                "cluster profile distributed env applies to multi-node services: {}",
-                profile
-                    .distributed
-                    .env
-                    .keys()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            remediation: None,
-        });
+        report.items.push(Item::ok(format!(
+            "cluster profile distributed env applies to multi-node services: {}",
+            profile
+                .distributed
+                .env
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
     }
     if let Some(port) = profile.distributed.rdzv_port {
-        report.items.push(Item {
-            level: Level::Ok,
-            contextual: false,
-            message: format!("cluster profile distributed rendezvous port is fixed at {port}"),
-            remediation: None,
-        });
+        report.items.push(Item::ok(format!(
+            "cluster profile distributed rendezvous port is fixed at {port}"
+        )));
     } else if profile.distributed.rdzv_port_base.is_some()
         || profile.distributed.rdzv_port_span.is_some()
     {
         let base = profile.distributed.effective_rdzv_port_base();
         let span = profile.distributed.effective_rdzv_port_span();
-        report.items.push(Item {
-            level: Level::Ok,
-            contextual: false,
-            message: format!(
-                "cluster profile distributed rendezvous ports derive from range {}..={}",
-                base,
-                u32::from(base) + u32::from(span) - 1
-            ),
-            remediation: None,
-        });
+        report.items.push(Item::ok(format!(
+            "cluster profile distributed rendezvous ports derive from range {}..={}",
+            base,
+            u32::from(base) + u32::from(span) - 1
+        )));
     }
 }
 
@@ -99,18 +84,13 @@ pub(super) fn check_distributed_launch_hints(
             && !command_text.contains("HPC_COMPOSE_DIST_MASTER_PORT")
             && !command_text.contains("HPC_COMPOSE_DIST_HOSTFILE")
         {
-            report.items.push(Item {
-                level: Level::Warn,
-                contextual: false,
-                message: format!(
+            report.items.push(Item::warn(
+                format!(
                     "multi-node service '{}' does not reference generated distributed rendezvous env",
                     service.name
                 ),
-                remediation: Some(
-                    "Use HPC_COMPOSE_DIST_MASTER_ADDR/PORT, HPC_COMPOSE_DIST_RDZV_ENDPOINT, or HPC_COMPOSE_DIST_HOSTFILE in the launcher command."
-                        .to_string(),
-                ),
-            });
+                "Use HPC_COMPOSE_DIST_MASTER_ADDR/PORT, HPC_COMPOSE_DIST_RDZV_ENDPOINT, or HPC_COMPOSE_DIST_HOSTFILE in the launcher command.",
+            ));
         }
         if let Some(profile) = cluster_profile
             && profile_has_fabric_recommendations(profile)
@@ -119,18 +99,13 @@ pub(super) fn check_distributed_launch_hints(
                 name.starts_with("NCCL_") || name.starts_with("UCX_") || name.starts_with("FI_")
             })
         {
-            report.items.push(Item {
-                level: Level::Warn,
-                contextual: false,
-                message: format!(
+            report.items.push(Item::warn(
+                format!(
                     "multi-node service '{}' has no NCCL/UCX/OFI env and cluster profile has distributed env hints",
                     service.name
                 ),
-                remediation: Some(
-                    "Copy site fabric settings into [distributed.env] or service environment when required by the framework."
-                        .to_string(),
-                ),
-            });
+                "Copy site fabric settings into [distributed.env] or service environment when required by the framework.",
+            ));
         }
         if let (Some(gpus), Some(nproc)) = (
             service.slurm.gpus_per_node.or(plan.slurm.gpus_per_node),
@@ -139,18 +114,13 @@ pub(super) fn check_distributed_launch_hints(
                 .and_then(|value| value.parse::<u32>().ok()),
         ) && gpus != nproc
         {
-            report.items.push(Item {
-                level: Level::Warn,
-                contextual: false,
-                message: format!(
+            report.items.push(Item::warn(
+                format!(
                     "service '{}' sets nproc_per_node={nproc}, but GPU request implies {gpus} process(es) per node",
                     service.name
                 ),
-                remediation: Some(
-                    "Align HPC_COMPOSE_DIST_NPROC_PER_NODE/NPROC_PER_NODE with slurm.gpus_per_node unless this launcher intentionally uses a different process count."
-                        .to_string(),
-                ),
-            });
+                "Align HPC_COMPOSE_DIST_NPROC_PER_NODE/NPROC_PER_NODE with slurm.gpus_per_node unless this launcher intentionally uses a different process count.",
+            ));
         }
     }
 }
@@ -196,66 +166,50 @@ pub(super) fn check_site_policy(report: &mut Report, plan: &RuntimePlan, profile
             .iter()
             .any(|known| known == backend)
         {
-            report.items.push(Item {
-                level: Level::Ok,
-                contextual: false,
-                message: format!("cluster profile approves runtime.backend={backend}"),
-                remediation: None,
-            });
+            report.items.push(Item::ok(format!(
+                "cluster profile approves runtime.backend={backend}"
+            )));
         } else {
-            report.items.push(Item {
-                level: Level::Warn,
-                contextual: false,
-                message: format!(
+            report.items.push(Item::warn(
+                format!(
                     "runtime.backend={backend} is not listed in cluster profile containers.approved_backends"
                 ),
-                remediation: Some(format!(
+                format!(
                     "Use one of the site-approved backends: {}",
                     profile.containers.approved_backends.join(", ")
-                )),
-            });
+                ),
+            ));
         }
     }
 
     for (key, value) in &profile.slurm.defaults {
         if slurm_policy_value(plan, key).is_none() {
-            report.items.push(Item {
-                level: Level::Warn,
-                contextual: false,
-                message: format!(
+            report.items.push(Item::warn(
+                format!(
                     "cluster profile recommends slurm.{key}={value}, but the spec does not set it"
                 ),
-                remediation: Some(format!(
-                    "Add slurm.{key}: {value} if it applies to this job."
-                )),
-            });
+                format!("Add slurm.{key}: {value} if it applies to this job."),
+            ));
         }
     }
 
     for (key, expected) in &profile.slurm.required {
         match slurm_policy_value(plan, key) {
-            Some(actual) if actual == *expected => report.items.push(Item {
-                level: Level::Ok,
-                contextual: false,
-                message: format!("cluster profile required slurm.{key} is set to {expected}"),
-                remediation: None,
-            }),
-            Some(actual) => report.items.push(Item {
-                level: Level::Warn,
-                contextual: false,
-                message: format!(
+            Some(actual) if actual == *expected => report.items.push(Item::ok(format!(
+                "cluster profile required slurm.{key} is set to {expected}"
+            ))),
+            Some(actual) => report.items.push(Item::warn(
+                format!(
                     "cluster profile requires slurm.{key}={expected}, but the spec sets {actual}"
                 ),
-                remediation: Some(format!("Set slurm.{key}: {expected} for this site policy.")),
-            }),
-            None => report.items.push(Item {
-                level: Level::Warn,
-                contextual: false,
-                message: format!(
+                format!("Set slurm.{key}: {expected} for this site policy."),
+            )),
+            None => report.items.push(Item::warn(
+                format!(
                     "cluster profile requires slurm.{key}={expected}, but the spec does not set it"
                 ),
-                remediation: Some(format!("Add slurm.{key}: {expected} for this site policy.")),
-            }),
+                format!("Add slurm.{key}: {expected} for this site policy."),
+            )),
         }
     }
 }

@@ -38,6 +38,15 @@ const BASE_BATCH_SCRIPT_OVERHEAD_BYTES: usize = 67_000;
 const MULTI_NODE_METRICS_OVERHEAD_BYTES: usize = 83_000;
 const PER_SERVICE_SCRIPT_OVERHEAD_BYTES: usize = 4_700;
 
+/// Whether lint findings are being produced for a single compose file (where
+/// `lint --fix` can rewrite the file directly) or a layered multi-file `-f`
+/// stack (where `lint --fix` cannot pick one owning file safely).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LintFixScope {
+    SingleFile,
+    MultiFile,
+}
+
 /// Runs lint and the shared static checks, optionally inspecting the
 /// pre-interpolation [`ComposeSpec`] for literal credential leaks (`HPC017`).
 pub(crate) fn analyze_plan_with_raw_spec(
@@ -46,10 +55,29 @@ pub(crate) fn analyze_plan_with_raw_spec(
     raw_spec: Option<&ComposeSpec>,
     cluster_profile: Option<&ClusterProfile>,
 ) -> StaticAnalysis {
+    analyze_plan_for_scope(
+        plan,
+        runtime_plan,
+        raw_spec,
+        cluster_profile,
+        LintFixScope::SingleFile,
+    )
+}
+
+/// Runs lint and the shared static checks with explicit single- vs multi-file
+/// auto-fix scope so recommendation copy and `SuggestedFix` attachment are
+/// composed once inside `lint` rather than rewritten by downstream callers.
+pub(crate) fn analyze_plan_for_scope(
+    plan: &Plan,
+    runtime_plan: &RuntimePlan,
+    raw_spec: Option<&ComposeSpec>,
+    cluster_profile: Option<&ClusterProfile>,
+    fix_scope: LintFixScope,
+) -> StaticAnalysis {
     let mut analysis = resource_checks::analyze(runtime_plan, cluster_profile);
     let findings = &mut analysis.findings;
     lint_dependency_readiness(plan, findings);
-    lint_implicit_dependency_condition(plan, findings);
+    lint_implicit_dependency_condition(plan, fix_scope, findings);
     lint_memory_cpu_ratio(plan, findings);
     lint_bare_memory_units(plan, runtime_plan, findings);
     lint_ignore_shared_writes(plan, runtime_plan, cluster_profile, findings);
@@ -59,7 +87,7 @@ pub(crate) fn analyze_plan_with_raw_spec(
     lint_metrics_step_budget(runtime_plan, findings);
     lint_phase_log_buffering(runtime_plan, findings);
     lint_read_only_writable_scratch(runtime_plan, findings);
-    lint_missing_complete_on(runtime_plan, findings);
+    lint_missing_complete_on(runtime_plan, fix_scope, findings);
     lint_batch_script_size(runtime_plan, findings);
     check_service_name_as_hostname_with_raw(plan, raw_spec, findings);
     if let Some(raw) = raw_spec {
@@ -152,10 +180,17 @@ fn lint_dependency_readiness(plan: &Plan, findings: &mut Vec<LintFinding>) {
     }
 }
 
+const MULTI_FILE_FIX_GUIDANCE: &str =
+    "Run `lint --fix` on the owning base or overlay file directly.";
+
 /// HPC006: `depends_on` edges whose condition is implicit (list-form or
 /// mapping form without an explicit `condition:` key). The fix makes the
 /// implicit `service_started` default explicit, which is semantics-preserving.
-fn lint_implicit_dependency_condition(plan: &Plan, findings: &mut Vec<LintFinding>) {
+fn lint_implicit_dependency_condition(
+    plan: &Plan,
+    fix_scope: LintFixScope,
+    findings: &mut Vec<LintFinding>,
+) {
     for service in &plan.ordered_services {
         for dependency in &service.depends_on {
             if !dependency.implicit {
@@ -167,13 +202,19 @@ fn lint_implicit_dependency_condition(plan: &Plan, findings: &mut Vec<LintFindin
                 .iter()
                 .find(|candidate| candidate.name == dependency.name)
                 .is_some_and(|upstream| upstream.readiness.is_some());
+            let fix_suffix = match fix_scope {
+                LintFixScope::SingleFile => "`lint --fix` writes the current default for you.",
+                LintFixScope::MultiFile => MULTI_FILE_FIX_GUIDANCE,
+            };
             let (message, recommendation) = if upstream_has_readiness {
                 (
                     format!(
                         "service '{}' depends on '{}' without an explicit condition; it currently resolves to '{}' (waits for launch, not the upstream readiness probe)",
                         service.name, dependency.name, condition
                     ),
-                    "Make the condition explicit so author intent is unambiguous (use service_healthy to wait for the upstream readiness probe, or service_completed_successfully for one-shot dependencies). `lint --fix` writes the current default for you.",
+                    format!(
+                        "Make the condition explicit so author intent is unambiguous (use service_healthy to wait for the upstream readiness probe, or service_completed_successfully for one-shot dependencies). {fix_suffix}"
+                    ),
                 )
             } else {
                 (
@@ -181,24 +222,37 @@ fn lint_implicit_dependency_condition(plan: &Plan, findings: &mut Vec<LintFindin
                         "service '{}' depends on '{}' without an explicit condition; it currently resolves to '{}'",
                         service.name, dependency.name, condition
                     ),
-                    "Make the condition explicit so author intent is unambiguous. `lint --fix` writes the current default for you.",
+                    format!(
+                        "Make the condition explicit so author intent is unambiguous. {fix_suffix}"
+                    ),
                 )
             };
-            findings.push(LintFinding::from_rule_with_fix(
-                RULE_HPC006,
-                message,
-                Some(service.name.clone()),
-                Some(format!(
-                    "services.{}.depends_on.{}",
-                    service.name, dependency.name
-                )),
-                recommendation,
-                SuggestedFix::DependsOnCondition {
-                    service: service.name.clone(),
-                    dependency: dependency.name.clone(),
-                    condition: condition.to_string(),
-                },
+            let field = Some(format!(
+                "services.{}.depends_on.{}",
+                service.name, dependency.name
             ));
+            let finding = match fix_scope {
+                LintFixScope::SingleFile => LintFinding::from_rule_with_fix(
+                    RULE_HPC006,
+                    message,
+                    Some(service.name.clone()),
+                    field,
+                    recommendation,
+                    SuggestedFix::DependsOnCondition {
+                        service: service.name.clone(),
+                        dependency: dependency.name.clone(),
+                        condition: condition.to_string(),
+                    },
+                ),
+                LintFixScope::MultiFile => LintFinding::from_rule(
+                    RULE_HPC006,
+                    message,
+                    Some(service.name.clone()),
+                    field,
+                    Some(recommendation),
+                ),
+            };
+            findings.push(finding);
         }
     }
 }
@@ -336,7 +390,11 @@ pub(crate) fn detect_missing_complete_on(
 /// HPC020: warns when a server-like service with an observable readiness probe
 /// is paired with finite client service(s) without `slurm.complete_on`, so the
 /// allocation would keep running until `slurm.time` after the client exits.
-fn lint_missing_complete_on(runtime_plan: &RuntimePlan, findings: &mut Vec<LintFinding>) {
+fn lint_missing_complete_on(
+    runtime_plan: &RuntimePlan,
+    fix_scope: LintFixScope,
+    findings: &mut Vec<LintFinding>,
+) {
     let Some(info) = detect_missing_complete_on(runtime_plan) else {
         return;
     };
@@ -350,17 +408,30 @@ fn lint_missing_complete_on(runtime_plan: &RuntimePlan, findings: &mut Vec<LintF
         (info.persistent_services.len() == 1).then(|| info.persistent_services[0].clone());
     let finding = match info.unambiguous_driver {
         Some(driver) => {
+            let fix_suffix = match fix_scope {
+                LintFixScope::SingleFile => "`lint --fix` can write this for you.",
+                LintFixScope::MultiFile => MULTI_FILE_FIX_GUIDANCE,
+            };
             let recommendation = format!(
-                "Add `slurm.complete_on: {driver}` so the supervisor stops persistent companion service(s) once '{driver}' finishes. `lint --fix` can write this for you."
+                "Add `slurm.complete_on: {driver}` so the supervisor stops persistent companion service(s) once '{driver}' finishes. {fix_suffix}"
             );
-            LintFinding::from_rule_with_fix(
-                RULE_HPC020,
-                message,
-                service,
-                Some("slurm.complete_on".to_string()),
-                recommendation,
-                SuggestedFix::CompleteOn { service: driver },
-            )
+            match fix_scope {
+                LintFixScope::SingleFile => LintFinding::from_rule_with_fix(
+                    RULE_HPC020,
+                    message,
+                    service,
+                    Some("slurm.complete_on".to_string()),
+                    recommendation,
+                    SuggestedFix::CompleteOn { service: driver },
+                ),
+                LintFixScope::MultiFile => LintFinding::from_rule(
+                    RULE_HPC020,
+                    message,
+                    service,
+                    Some("slurm.complete_on".to_string()),
+                    Some(recommendation),
+                ),
+            }
         }
         None => {
             let recommendation = format!(
@@ -2479,7 +2550,11 @@ services:
         second_worker.name = "worker_b".to_string();
         multi_sink.ordered_services.push(second_worker);
         let mut multi_sink_findings = Vec::new();
-        lint_missing_complete_on(&multi_sink, &mut multi_sink_findings);
+        lint_missing_complete_on(
+            &multi_sink,
+            LintFixScope::SingleFile,
+            &mut multi_sink_findings,
+        );
         assert_eq!(multi_sink_findings.len(), 1);
         assert_eq!(multi_sink_findings[0].code, RULE_HPC020.code);
         assert_eq!(multi_sink_findings[0].fix, None);

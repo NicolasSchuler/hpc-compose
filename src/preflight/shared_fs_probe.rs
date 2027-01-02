@@ -150,6 +150,28 @@ impl SharedFsProbeSlurmArgs<'_> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SharedFsProbeError {
+    pub(super) message: String,
+    pub(super) submitted_job_id: Option<String>,
+}
+
+impl SharedFsProbeError {
+    fn without_job(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            submitted_job_id: None,
+        }
+    }
+
+    fn with_job(message: impl Into<String>, job_id: Option<String>) -> Self {
+        Self {
+            message: message.into(),
+            submitted_job_id: job_id,
+        }
+    }
+}
+
 pub(super) fn run_shared_fs_probe(
     target: &SharedFsProbeTarget,
     sbatch_bin: &str,
@@ -157,12 +179,12 @@ pub(super) fn run_shared_fs_probe(
     timeout: Duration,
     slurm_args: &SharedFsProbeSlurmArgs<'_>,
     reporter: &dyn FsProbeReporter,
-) -> std::result::Result<SharedFsProbeOutcome, String> {
+) -> std::result::Result<SharedFsProbeOutcome, SharedFsProbeError> {
     fs::create_dir_all(&target.path).map_err(|err| {
-        format!(
+        SharedFsProbeError::without_job(format!(
             "failed to create probe parent directory {}: {err}",
             target.path.display()
-        )
+        ))
     })?;
 
     let probe_id = shared_fs_probe_id();
@@ -170,10 +192,10 @@ pub(super) fn run_shared_fs_probe(
         .path
         .join(format!(".hpc-compose-fs-probe-{probe_id}"));
     fs::create_dir_all(&probe_root).map_err(|err| {
-        format!(
+        SharedFsProbeError::without_job(format!(
             "failed to create probe directory {}: {err}",
             probe_root.display()
-        )
+        ))
     })?;
 
     let login_token = format!("login:{probe_id}");
@@ -182,42 +204,45 @@ pub(super) fn run_shared_fs_probe(
         format!("{login_token}\n"),
     )
     .map_err(|err| {
-        format!(
+        SharedFsProbeError::without_job(format!(
             "failed to write login sentinel in {}: {err}",
             probe_root.display()
-        )
+        ))
     })?;
 
     let script_path = probe_root.join("probe.sbatch");
     let script = render_shared_fs_probe_script(&probe_root, &login_token);
     crate::secure_io::write(&script_path, script, true).map_err(|err| {
-        format!(
+        SharedFsProbeError::without_job(format!(
             "failed to write probe script {}: {err}",
             script_path.display()
-        )
+        ))
     })?;
 
     let result_path = probe_root.join("result.env");
     let started = Instant::now();
     let Some(deadline) = started.checked_add(timeout) else {
-        return Err(format!(
+        return Err(SharedFsProbeError::without_job(format!(
             "shared filesystem probe timeout is too large; probe files left at {}",
             probe_root.display()
-        ));
+        )));
     };
     let job_id =
         match submit_shared_fs_probe(sbatch_bin, &script_path, slurm_args, deadline, timeout) {
             Ok(job_id) => job_id,
             Err(submit_error) => {
                 let mut message = submit_error.detail;
-                if let Some(job_id) = submit_error.submitted_job_id {
-                    append_probe_cancellation(&mut message, scancel_bin, &job_id);
+                if let Some(job_id) = submit_error.submitted_job_id.as_deref() {
+                    append_probe_cancellation(&mut message, scancel_bin, job_id);
                 }
                 if let Some(probe_message) = read_failed_probe_message(&probe_root) {
                     message.push_str(&format!("; probe reported: {probe_message}"));
                 }
                 message.push_str(&format!("; probe files left at {}", probe_root.display()));
-                return Err(message);
+                return Err(SharedFsProbeError::with_job(
+                    message,
+                    submit_error.submitted_job_id,
+                ));
             }
         };
 
@@ -228,7 +253,7 @@ pub(super) fn run_shared_fs_probe(
             let mut message = format!("interrupted while waiting for probe job {job_id}");
             append_probe_cancellation(&mut message, scancel_bin, &job_id);
             message.push_str(&format!("; probe files left at {}", probe_root.display()));
-            return Err(message);
+            return Err(SharedFsProbeError::with_job(message, Some(job_id)));
         }
         reporter.probe_waiting();
         if Instant::now() >= deadline {
@@ -238,7 +263,7 @@ pub(super) fn run_shared_fs_probe(
             );
             append_probe_cancellation(&mut message, scancel_bin, &job_id);
             message.push_str(&format!("; probe files left at {}", probe_root.display()));
-            return Err(message);
+            return Err(SharedFsProbeError::with_job(message, Some(job_id)));
         }
         thread::sleep(
             FS_PROBE_POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
@@ -246,32 +271,44 @@ pub(super) fn run_shared_fs_probe(
     }
 
     let raw = fs::read_to_string(&result_path).map_err(|err| {
-        format!(
-            "failed to read probe result {}: {err}; probe files left at {}",
-            result_path.display(),
-            probe_root.display()
+        SharedFsProbeError::with_job(
+            format!(
+                "failed to read probe result {}: {err}; probe files left at {}",
+                result_path.display(),
+                probe_root.display()
+            ),
+            Some(job_id.clone()),
         )
     })?;
     let outcome = parse_shared_fs_probe_result(&raw).map_err(|err| {
-        format!(
-            "probe reported: {err}; probe files left at {}",
-            probe_root.display()
+        SharedFsProbeError::with_job(
+            format!(
+                "probe reported: {err}; probe files left at {}",
+                probe_root.display()
+            ),
+            Some(job_id.clone()),
         )
     })?;
 
     let compute_sentinel = probe_root.join("compute-sentinel");
     let compute_payload = fs::read_to_string(&compute_sentinel).map_err(|err| {
-        format!(
-            "login node could not read compute sentinel {}: {err}; probe files left at {}",
-            compute_sentinel.display(),
-            probe_root.display()
+        SharedFsProbeError::with_job(
+            format!(
+                "login node could not read compute sentinel {}: {err}; probe files left at {}",
+                compute_sentinel.display(),
+                probe_root.display()
+            ),
+            Some(job_id.clone()),
         )
     })?;
     if !compute_payload.starts_with("compute:") {
-        return Err(format!(
-            "compute sentinel had unexpected contents in {}; probe files left at {}",
-            compute_sentinel.display(),
-            probe_root.display()
+        return Err(SharedFsProbeError::with_job(
+            format!(
+                "compute sentinel had unexpected contents in {}; probe files left at {}",
+                compute_sentinel.display(),
+                probe_root.display()
+            ),
+            Some(job_id),
         ));
     }
 
@@ -728,8 +765,9 @@ echo "999;test-cluster"
                 })
             })
             .expect("timed-out probe evidence directory");
+        assert_eq!(err.submitted_job_id.as_deref(), Some("5150"));
         assert_eq!(
-            err,
+            err.message,
             format!(
                 "shared filesystem probe job 5150 timed out after 1.5s; canceled submitted job 5150; probe files left at {}",
                 probe_root.display()
@@ -804,13 +842,17 @@ echo "777;test-cluster"
         )
         .expect_err("compute-side probe failure must be reported");
 
+        assert_eq!(err.submitted_job_id.as_deref(), Some("777"));
         assert!(
-            err.contains("login sentinel is not visible on the compute node"),
-            "missing compute diagnostic: {err}"
+            err.message
+                .contains("login sentinel is not visible on the compute node"),
+            "missing compute diagnostic: {}",
+            err.message
         );
         assert!(
-            err.contains("probe files left at"),
-            "missing evidence: {err}"
+            err.message.contains("probe files left at"),
+            "missing evidence: {}",
+            err.message
         );
     }
 
@@ -858,10 +900,16 @@ echo "777;test-cluster"
             elapsed < FAST_HANG_TIMEOUT + FS_PROBE_CANCEL_TIMEOUT + Duration::from_secs(2),
             "probe ignored its client deadline and ran for {elapsed:?}"
         );
-        assert!(err.contains("timed out"), "unexpected error: {err}");
+        assert_eq!(err.submitted_job_id.as_deref(), Some("999"));
+        assert!(
+            err.message.contains("timed out"),
+            "unexpected error: {}",
+            err.message
+        );
         assert_eq!(
             fs::read_to_string(&scancel_log).unwrap_or_else(|read_err| panic!(
-                "scancel invocation missing ({read_err}); {err}"
+                "scancel invocation missing ({read_err}); {}",
+                err.message
             )),
             "999\n",
             "the accepted allocation must be canceled by its parsed job ID"
@@ -878,8 +926,9 @@ echo "777;test-cluster"
             "the timed-out sbatch process group left a heartbeat descendant alive"
         );
         assert!(
-            err.contains("probe files left at"),
-            "missing evidence path: {err}"
+            err.message.contains("probe files left at"),
+            "missing evidence path: {}",
+            err.message
         );
         assert!(
             fs::read_dir(&target.path)
@@ -926,7 +975,12 @@ echo "777;test-cluster"
         )
         .expect_err("oversized submit output must fail safely");
 
-        assert!(err.contains("capture limit"), "unexpected error: {err}");
+        assert_eq!(err.submitted_job_id.as_deref(), Some("999"));
+        assert!(
+            err.message.contains("capture limit"),
+            "unexpected error: {}",
+            err.message
+        );
         assert_eq!(
             fs::read_to_string(scancel_log).expect("scancel invocation"),
             "999\n",

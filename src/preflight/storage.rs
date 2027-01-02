@@ -8,7 +8,7 @@ use super::shared_fs_probe::{
 };
 use super::tools::check_binary;
 use crate::cache::observation::runtime_image_ready;
-use crate::diagnostics::{Item, Level, Report};
+use crate::diagnostics::{Item, ItemKind, Report};
 use crate::domain::{MountParts, split_mount_parts};
 use crate::path_util::{cache_path_policy_issue, is_node_local_path, runtime_root_policy_issue};
 use crate::planner::ImageSource;
@@ -26,49 +26,36 @@ pub(super) fn check_runtime_root_policy(report: &mut Report, plan: &RuntimePlan)
         .map(|cwd| crate::path_util::absolute_path(Path::new(raw), &cwd))
         .unwrap_or_else(|_| PathBuf::from(raw));
     if let Some(issue) = runtime_root_policy_issue(&resolved) {
-        report.items.push(Item {
-            level: Level::Error,
-            contextual: false,
-            message: issue,
-            remediation: Some("Set slurm.runtime_root to a shared workspace or another filesystem visible from both login and compute nodes.".to_string()),
-        });
+        report.items.push(Item::error(
+            issue,
+            "Set slurm.runtime_root to a shared workspace or another filesystem visible from both login and compute nodes.",
+        ));
     } else {
-        report.items.push(Item {
-            level: Level::Ok,
-            contextual: false,
-            message: format!(
-                "runtime root passes shared-path policy: {}",
-                resolved.display()
-            ),
-            remediation: None,
-        });
+        report.items.push(Item::ok(format!(
+            "runtime root passes shared-path policy: {}",
+            resolved.display()
+        )));
     }
 }
 
 pub(super) fn check_cache_path_policy(report: &mut Report, plan: &RuntimePlan) {
     if let Some(issue) = cache_path_policy_issue(&plan.cache_dir) {
-        report.items.push(Item {
-            level: Level::Error,
-            contextual: false,
-            message: issue,
-            remediation: Some("Set slurm.cache_dir to a shared workspace or another filesystem visible from both login and compute nodes.".to_string()),
-        });
+        report.items.push(Item::error(
+            issue,
+            "Set slurm.cache_dir to a shared workspace or another filesystem visible from both login and compute nodes.",
+        ));
     } else {
-        report.items.push(Item {
-            level: Level::Ok,
-            contextual: false,
-            message: format!(
-                "cache directory passes shared-path policy: {}",
-                plan.cache_dir.display()
-            ),
-            remediation: None,
-        });
+        report.items.push(Item::ok(format!(
+            "cache directory passes shared-path policy: {}",
+            plan.cache_dir.display()
+        )));
     }
 
     if let Some(home) = env::var_os("HOME").map(PathBuf::from)
         && plan.cache_dir.starts_with(&home)
     {
-        let message = if plan.slurm.cache_dir.is_none() {
+        let defaulted = plan.slurm.cache_dir.is_none();
+        let message = if defaulted {
             format!(
                 "cache directory defaults under HOME: {}",
                 plan.cache_dir.display()
@@ -79,29 +66,25 @@ pub(super) fn check_cache_path_policy(report: &mut Report, plan: &RuntimePlan) {
                 plan.cache_dir.display()
             )
         };
-        report.items.push(Item {
-            level: Level::Warn,
-            contextual: false,
-            message,
-            remediation: Some("Prepare runs on the login node, but compute nodes must reuse the same cache at runtime. Choose a shared filesystem path such as workspace, project, or other shared storage; a local HOME path can prepare successfully and still fail at runtime.".to_string()),
-        });
+        report.items.push(
+            Item::warn(
+                message,
+                "Prepare runs on the login node, but compute nodes must reuse the same cache at runtime. Choose a shared filesystem path such as workspace, project, or other shared storage; a local HOME path can prepare successfully and still fail at runtime.",
+            )
+            .with_kind(ItemKind::CacheDirUnderHome { defaulted }),
+        );
     }
 }
 
 pub(super) fn check_cache_dir_access(report: &mut Report, cache_dir: &Path) {
     if let Err(err) = fs::create_dir_all(cache_dir) {
-        report.items.push(Item {
-            level: Level::Error,
-            contextual: false,
-            message: format!(
+        report.items.push(Item::error(
+            format!(
                 "cache directory '{}' is not creatable: {err}",
                 cache_dir.display()
             ),
-            remediation: Some(
-                "Choose a writable slurm.cache_dir and ensure the parent directory exists."
-                    .to_string(),
-            ),
-        });
+            "Choose a writable slurm.cache_dir and ensure the parent directory exists.",
+        ));
         return;
     }
 
@@ -109,25 +92,18 @@ pub(super) fn check_cache_dir_access(report: &mut Report, cache_dir: &Path) {
     match fs::write(&probe, "probe") {
         Ok(()) => {
             let _ = fs::remove_file(&probe);
-            report.items.push(Item {
-                level: Level::Ok,
-                contextual: false,
-                message: format!("cache directory is writable: {}", cache_dir.display()),
-                remediation: None,
-            });
+            report.items.push(Item::ok(format!(
+                "cache directory is writable: {}",
+                cache_dir.display()
+            )));
         }
-        Err(err) => report.items.push(Item {
-            level: Level::Error,
-            contextual: false,
-            message: format!(
+        Err(err) => report.items.push(Item::error(
+            format!(
                 "cache directory '{}' is not writable: {err}",
                 cache_dir.display()
             ),
-            remediation: Some(
-                "Pick a writable cache directory on a shared filesystem before submitting jobs."
-                    .to_string(),
-            ),
-        }),
+            "Pick a writable cache directory on a shared filesystem before submitting jobs.",
+        )),
     }
 }
 
@@ -140,29 +116,22 @@ pub(super) fn check_local_and_mount_paths(report: &mut Report, plan: &RuntimePla
                 "local image"
             };
             if path.is_file() {
-                report.items.push(Item {
-                    level: Level::Ok,
-                    contextual: false,
-                    message: format!(
-                        "{label} for service '{}' is present: {}",
-                        service.name,
-                        path.display()
-                    ),
-                    remediation: None,
-                });
+                report.items.push(Item::ok(format!(
+                    "{label} for service '{}' is present: {}",
+                    service.name,
+                    path.display()
+                )));
             } else {
-                report.items.push(Item {
-                    level: Level::Error,
-                    contextual: false,
-                    message: format!(
+                report.items.push(Item::error(
+                    format!(
                         "{label} for service '{}' does not exist or is not a regular file: {}",
                         service.name,
                         path.display()
                     ),
-                    remediation: Some(format!(
+                    format!(
                         "Fix the image path in compose.yaml or create the {ext} file before submitting."
-                    )),
-                });
+                    ),
+                ));
             }
         }
 
@@ -220,18 +189,13 @@ pub(super) fn check_disk_space_with_available(
     };
     if avail < LOW_SPACE_THRESHOLD_BYTES {
         let gib = avail as f64 / (1024.0 * 1024.0 * 1024.0);
-        report.items.push(Item {
-            level: Level::Warn,
-            contextual: false,
-            message: format!(
+        report.items.push(Item::warn(
+            format!(
                 "cache filesystem at '{}' has only {gib:.1} GiB available",
                 cache_dir.display()
             ),
-            remediation: Some(
-                "Image import and artifact writes can exhaust this; free space, raise your quota, or point slurm.cache_dir at a filesystem with more room before submitting."
-                    .to_string(),
-            ),
-        });
+            "Image import and artifact writes can exhaust this; free space, raise your quota, or point slurm.cache_dir at a filesystem with more room before submitting.",
+        ));
     }
 }
 
@@ -243,15 +207,10 @@ pub(super) fn check_shared_fs_probes(
 ) {
     let targets = shared_fs_probe_targets(plan);
     if targets.is_empty() {
-        report.items.push(Item {
-            level: Level::Warn,
-            contextual: false,
-            message: "shared filesystem probes were requested, but no shared filesystem paths were found".to_string(),
-            remediation: Some(
-                "Set slurm.cache_dir, slurm.runtime_root, resume, or shared scratch paths before running active filesystem probes."
-                    .to_string(),
-            ),
-        });
+        report.items.push(Item::warn(
+            "shared filesystem probes were requested, but no shared filesystem paths were found",
+            "Set slurm.cache_dir, slurm.runtime_root, resume, or shared scratch paths before running active filesystem probes.",
+        ));
         return;
     }
     if !check_binary(
@@ -285,49 +244,41 @@ pub(super) fn check_shared_fs_probes(
             reporter,
         ) {
             Ok(outcome) => {
-                report.items.push(Item {
-                    level: Level::Ok,
-                    contextual: false,
-                    message: format!(
-                        "shared filesystem probe passed for {}: {} (compute saw login write, login saw compute write, rename atomicity ok{})",
-                        target.label,
-                        target.path.display(),
-                        format_probe_headroom(outcome.available_bytes).as_deref().unwrap_or(""),
-                    ),
-                    remediation: None,
-                });
+                report.items.push(Item::ok(format!(
+                    "shared filesystem probe passed for {}: {} (compute saw login write, login saw compute write, rename atomicity ok{})",
+                    target.label,
+                    target.path.display(),
+                    format_probe_headroom(outcome.available_bytes).as_deref().unwrap_or(""),
+                )));
                 if let Some(avail) = outcome.available_bytes
                     && avail < LOW_SPACE_THRESHOLD_BYTES
                 {
                     let gib = avail as f64 / (1024.0 * 1024.0 * 1024.0);
-                    report.items.push(Item {
-                        level: Level::Warn,
-                        contextual: false,
-                        message: format!(
+                    report.items.push(Item::warn(
+                        format!(
                             "shared filesystem probe for {} saw only {gib:.1} GiB available on compute: {}",
                             target.label,
                             target.path.display()
                         ),
-                        remediation: Some(
-                            "Free space, raise your quota, or choose a shared filesystem with more headroom before submitting image-heavy or artifact-heavy jobs."
-                                .to_string(),
-                        ),
-                    });
+                        "Free space, raise your quota, or choose a shared filesystem with more headroom before submitting image-heavy or artifact-heavy jobs.",
+                    ));
                 }
             }
-            Err(err) => report.items.push(Item {
-                level: Level::Error,
-                contextual: false,
-                message: format!(
-                    "shared filesystem probe failed for {} '{}': {err}",
-                    target.label,
-                    target.path.display()
-                ),
-                remediation: Some(
-                    "Choose a path that is visible and coherent from both login and compute nodes, then rerun `hpc-compose preflight --fs-probes`."
-                        .to_string(),
-                ),
-            }),
+            Err(err) => {
+                let mut item = Item::error(
+                    format!(
+                        "shared filesystem probe failed for {} '{}': {}",
+                        target.label,
+                        target.path.display(),
+                        err.message
+                    ),
+                    "Choose a path that is visible and coherent from both login and compute nodes, then rerun `hpc-compose preflight --fs-probes`.",
+                );
+                if let Some(job_id) = err.submitted_job_id {
+                    item = item.with_kind(ItemKind::SharedFsProbeJobFailure { job_id });
+                }
+                report.items.push(item);
+            }
         }
     }
 }
@@ -346,45 +297,30 @@ pub(super) fn check_resume_path(report: &mut Report, plan: &RuntimePlan) {
 
     let resume_path = Path::new(resume_dir);
     if is_node_local_path(resume_dir) {
-        report.items.push(Item {
-            level: Level::Warn,
-            contextual: false,
-            message: format!(
+        report.items.push(Item::warn(
+            format!(
                 "resume directory uses a node-local temporary root and may not survive requeue/resume safely: {}",
                 resume_path.display()
             ),
-            remediation: Some(
-                "Use a shared filesystem path such as /shared/$USER/... for slurm.resume.path."
-                    .to_string(),
-            ),
-        });
+            "Use a shared filesystem path such as /shared/$USER/... for slurm.resume.path.",
+        ));
         return;
     }
 
-    report.items.push(Item {
-        level: Level::Ok,
-        contextual: false,
-        message: format!(
-            "resume directory is configured on host storage: {}",
-            resume_path.display()
-        ),
-        remediation: None,
-    });
+    report.items.push(Item::ok(format!(
+        "resume directory is configured on host storage: {}",
+        resume_path.display()
+    )));
 }
 
 fn check_mount_path(report: &mut Report, service_name: &str, mount: &str, kind: &str) {
     let host = host_path_from_mount(mount);
     let path = Path::new(host);
     if path.exists() {
-        report.items.push(Item {
-            level: Level::Ok,
-            contextual: false,
-            message: format!(
-                "{kind} for service '{service_name}' is present: {}",
-                path.display()
-            ),
-            remediation: None,
-        });
+        report.items.push(Item::ok(format!(
+            "{kind} for service '{service_name}' is present: {}",
+            path.display()
+        )));
     } else {
         let remediation = if path.is_absolute() {
             "Check the mount path in compose.yaml. The source file or directory must exist \
@@ -394,15 +330,13 @@ fn check_mount_path(report: &mut Report, service_name: &str, mount: &str, kind: 
             "Check the mount path in compose.yaml. Create the source file or directory before \
              preflight. For remote runs, make sure the project includes it when staged."
         };
-        report.items.push(Item {
-            level: Level::Error,
-            contextual: false,
-            message: format!(
+        report.items.push(Item::error(
+            format!(
                 "{kind} for service '{service_name}' is missing: {}",
                 path.display()
             ),
-            remediation: Some(remediation.to_string()),
-        });
+            remediation,
+        ));
     }
 }
 
@@ -417,33 +351,23 @@ pub(super) fn check_skip_prepare_readiness(report: &mut Report, plan: &RuntimePl
             continue;
         }
         if runtime_image_ready(service, plan.runtime.backend) {
-            report.items.push(Item {
-                level: Level::Ok,
-                contextual: false,
-                message: format!(
-                    "skip-prepare can reuse runtime image for service '{}': {}",
-                    service.name,
-                    service.runtime_image.display()
-                ),
-                remediation: None,
-            });
+            report.items.push(Item::ok(format!(
+                "skip-prepare can reuse runtime image for service '{}': {}",
+                service.name,
+                service.runtime_image.display()
+            )));
         } else {
-            report.items.push(Item {
-                level: Level::Error,
-                contextual: false,
-                message: format!(
+            report.items.push(Item::error(
+                format!(
                     "skip-prepare requested, but the runtime image for service '{}' has not been \
                      prepared yet or has no matching cache manifest: {}",
                     service.name,
                     service.runtime_image.display()
                 ),
-                remediation: Some(
-                    "Run `hpc-compose up` or `hpc-compose prepare` without --skip-prepare to \
-                     build a regular image file and its matching manifest. A failed rebuild \
-                     can leave an image file without a valid manifest."
-                        .to_string(),
-                ),
-            });
+                "Run `hpc-compose up` or `hpc-compose prepare` without --skip-prepare to \
+                 build a regular image file and its matching manifest. A failed rebuild \
+                 can leave an image file without a valid manifest.",
+            ));
         }
     }
 }

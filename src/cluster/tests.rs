@@ -1409,3 +1409,14 @@ fn probe_cluster_profile_discovers_intel_mpi_pmi2_env_roots_and_storage_hints() 
         vec!["pmi2".to_string()]
     );
 }
+
+#[test]
+fn generate_cluster_profile_records_structured_incomplete_probes() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    // Missing binaries fail every probe cleanly and populate structured flags.
+    let missing_bins = resolved_binaries(&tmpdir.path().join("no-such-bin"));
+    let generated = generate_cluster_profile(&missing_bins);
+    assert!(generated.incomplete_probes.partitions);
+    assert!(generated.incomplete_probes.slurm_version);
+    assert!(generated.incomplete_probes.mpi_types);
+}

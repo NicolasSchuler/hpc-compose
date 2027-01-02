@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::OutputFormat;
 use hpc_compose::cluster::{
-    ClusterProfile, ClusterProfileDrift, default_cluster_profile_path, diff_cluster_profiles,
-    discover_cluster_profile_path, generate_cluster_profile, load_cluster_profile,
-    merge_probed_preserving_policy, write_cluster_profile,
+    ClusterProfile, ClusterProfileDrift, IncompleteClusterProbes, default_cluster_profile_path,
+    diff_cluster_profiles, discover_cluster_profile_path, generate_cluster_profile,
+    load_cluster_profile, merge_probed_preserving_policy, write_cluster_profile,
 };
 use hpc_compose::context::ResolvedBinaries;
 use hpc_compose::diagnostics::{Item, Level, Report};
@@ -57,6 +57,7 @@ impl RemoteGroupedReport {
             items.push(Item {
                 level: Level::Error,
                 contextual: false,
+                kind: None,
                 message: item.message,
                 remediation: item.remediation,
             });
@@ -65,6 +66,7 @@ impl RemoteGroupedReport {
             items.push(Item {
                 level: Level::Warn,
                 contextual: false,
+                kind: None,
                 message: item.message,
                 remediation: item.remediation,
             });
@@ -73,6 +75,7 @@ impl RemoteGroupedReport {
             items.push(Item {
                 level: Level::Warn,
                 contextual: true,
+                kind: None,
                 message: item.message,
                 remediation: item.remediation,
             });
@@ -81,6 +84,7 @@ impl RemoteGroupedReport {
             items.push(Item {
                 level: Level::Ok,
                 contextual: false,
+                kind: None,
                 message: item.message,
                 remediation: item.remediation,
             });
@@ -99,16 +103,30 @@ struct RemoteClusterReportEnvelope {
     diagnostics: RemoteGroupedReport,
 }
 
-fn probe_failed_for_command(diagnostics: &Report, cmd_hint: &str) -> bool {
-    diagnostics.items.iter().any(|item| {
-        matches!(item.level, Level::Warn | Level::Error)
-            && !item.contextual
-            && item.message.contains(cmd_hint)
-            && (item.message.contains("exited with status")
-                || item.message.contains("failed to run")
-                || item.message.contains("not found")
-                || item.message.contains("timed out"))
-    })
+impl RemoteClusterReportEnvelope {
+    /// Derives [`IncompleteClusterProbes`] from a remote JSON wire envelope
+    /// whose schema predates structured probe-failure flags. Local probing
+    /// fills [`IncompleteClusterProbes`] directly in `cluster::probe`.
+    fn into_parts(self) -> (ClusterProfile, Report, IncompleteClusterProbes) {
+        let report = self.diagnostics.into_report();
+        let failed = |cmd_hint: &str| {
+            report.items.iter().any(|item| {
+                matches!(item.level, Level::Warn | Level::Error)
+                    && !item.contextual
+                    && item.message.contains(cmd_hint)
+                    && (item.message.contains("exited with status")
+                        || item.message.contains("failed to run")
+                        || item.message.contains("not found")
+                        || item.message.contains("timed out"))
+            })
+        };
+        let incomplete = IncompleteClusterProbes {
+            partitions: failed("sinfo") || failed("scontrol"),
+            slurm_version: failed("--version"),
+            mpi_types: failed("--mpi=list"),
+        };
+        (self.profile, report, incomplete)
+    }
 }
 
 pub(crate) fn doctor_cluster_report_with_options(
@@ -119,7 +137,9 @@ pub(crate) fn doctor_cluster_report_with_options(
     let output_format = output::resolve_output_format(format);
     let cwd = std::env::current_dir()?;
 
-    let (probed_profile, diagnostics) = if let Some(remote_flag) = opts.remote.as_deref() {
+    let (probed_profile, diagnostics, incomplete_probes) = if let Some(remote_flag) =
+        opts.remote.as_deref()
+    {
         let bare_host =
             crate::commands::runtime::resolve_remote_host(remote_flag, opts.login_host.as_deref())?;
         let env_user = env::var("HPC_COMPOSE_REMOTE_USER").ok();
@@ -157,10 +177,14 @@ pub(crate) fn doctor_cluster_report_with_options(
                     "failed to parse remote `doctor cluster-report --format json` output from {host}"
                 )
             })?;
-        (parsed.profile, parsed.diagnostics.into_report())
+        parsed.into_parts()
     } else {
         let generated = generate_cluster_profile(binaries);
-        (generated.profile, generated.diagnostics)
+        (
+            generated.profile,
+            generated.diagnostics,
+            generated.incomplete_probes,
+        )
     };
 
     if opts.diff || opts.check {
@@ -180,8 +204,7 @@ pub(crate) fn doctor_cluster_report_with_options(
         let mut incomplete_probe_reasons: Vec<&'static str> = Vec::new();
         if effective_probed.partitions.is_empty()
             && !baseline.partitions.is_empty()
-            && (probe_failed_for_command(&diagnostics, "sinfo")
-                || probe_failed_for_command(&diagnostics, "scontrol"))
+            && incomplete_probes.partitions
         {
             effective_probed.partitions = baseline.partitions.clone();
             effective_probed.qos = baseline.qos.clone();
@@ -190,14 +213,14 @@ pub(crate) fn doctor_cluster_report_with_options(
         }
         if effective_probed.slurm_version.is_none()
             && baseline.slurm_version.is_some()
-            && probe_failed_for_command(&diagnostics, "--version")
+            && incomplete_probes.slurm_version
         {
             effective_probed.slurm_version = baseline.slurm_version.clone();
             incomplete_probe_reasons.push("slurm_version probe failed");
         }
         if effective_probed.mpi_types.is_empty()
             && !baseline.mpi_types.is_empty()
-            && probe_failed_for_command(&diagnostics, "--mpi=list")
+            && incomplete_probes.mpi_types
         {
             effective_probed.mpi_types = baseline.mpi_types.clone();
             incomplete_probe_reasons.push("mpi_types probe failed");
@@ -430,49 +453,59 @@ mod tests {
     }
 
     #[test]
-    fn probe_failed_for_command_matches_only_non_contextual_warn_or_error_failures() {
-        let report_with = |level: Level, contextual: bool, message: &str| Report {
-            items: vec![Item {
-                level,
-                contextual,
-                message: message.to_string(),
-                remediation: None,
-            }],
-            ..Report::default()
+    fn remote_envelope_detects_incomplete_probes_from_non_contextual_failures() {
+        let envelope_with = |actionable: &[&str], contextual: &[&str], passed: &[&str]| {
+            RemoteClusterReportEnvelope {
+                profile: ClusterProfile::default(),
+                diagnostics: RemoteGroupedReport {
+                    blockers: Vec::new(),
+                    actionable_warnings: actionable
+                        .iter()
+                        .map(|m| RemoteDiagnosticItem {
+                            message: (*m).to_string(),
+                            remediation: None,
+                        })
+                        .collect(),
+                    contextual_warnings: contextual
+                        .iter()
+                        .map(|m| RemoteDiagnosticItem {
+                            message: (*m).to_string(),
+                            remediation: None,
+                        })
+                        .collect(),
+                    passed_checks: passed
+                        .iter()
+                        .map(|m| RemoteDiagnosticItem {
+                            message: (*m).to_string(),
+                            remediation: None,
+                        })
+                        .collect(),
+                },
+            }
+            .into_parts()
+            .2
         };
 
-        for phrase in [
-            "sinfo exited with status 1",
-            "sinfo failed to run: EACCES",
-            "sinfo not found on PATH",
-            "sinfo timed out after 5s",
-        ] {
-            assert!(
-                probe_failed_for_command(&report_with(Level::Warn, false, phrase), "sinfo"),
-                "expected Warn match for {phrase}"
-            );
-            assert!(
-                probe_failed_for_command(&report_with(Level::Error, false, phrase), "sinfo"),
-                "expected Error match for {phrase}"
-            );
-        }
+        let failed = envelope_with(
+            &[
+                "sinfo exited with status 1",
+                "sbatch --version failed to run: EACCES",
+                "srun --mpi=list timed out after 5s",
+            ],
+            &[],
+            &[],
+        );
+        assert!(failed.partitions && failed.slurm_version && failed.mpi_types);
 
-        // Contextual warnings, Ok checks, wrong command, or non-failure warnings must not match
-        assert!(!probe_failed_for_command(
-            &report_with(Level::Warn, true, "sinfo timed out"),
-            "sinfo"
-        ));
-        assert!(!probe_failed_for_command(
-            &report_with(Level::Ok, false, "sinfo not found"),
-            "sinfo"
-        ));
-        assert!(!probe_failed_for_command(
-            &report_with(Level::Warn, false, "scontrol timed out"),
-            "sinfo"
-        ));
-        assert!(!probe_failed_for_command(
-            &report_with(Level::Warn, false, "sinfo returned zero partitions"),
-            "sinfo"
-        ));
+        let contextual_and_ok = envelope_with(
+            &["sinfo returned zero partitions"],
+            &["sinfo timed out"],
+            &["sinfo not found"],
+        );
+        assert!(
+            !contextual_and_ok.partitions
+                && !contextual_and_ok.slurm_version
+                && !contextual_and_ok.mpi_types
+        );
     }
 }

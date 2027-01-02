@@ -1,7 +1,7 @@
 use std::env;
 
 use crate::cluster::{ClusterProfile, MpiInstallationProfile, mpi_type_compatible_with_profile};
-use crate::diagnostics::{Item, Level, Report};
+use crate::diagnostics::{Item, Report};
 use crate::mpi_util::{advertised_mpi_types, preferred_mpi_type_description};
 use crate::process_probe;
 use crate::runtime_plan::RuntimePlan;
@@ -24,14 +24,10 @@ pub(super) fn check_mpi_support(
     let output = match process_probe::capture(srun_bin, &["--mpi=list"], "srun") {
         Ok(output) => output,
         Err(err) => {
-            report.items.push(Item {
-                level: Level::Warn,
-                contextual: false,
-                message: format!("failed to query '{srun_bin} --mpi=list': {err}"),
-                remediation: Some(
-                    "Run 'srun --mpi=list' on the target cluster and confirm the requested slurm.mpi.type is available.".to_string(),
-                ),
-            });
+            report.items.push(Item::warn(
+                format!("failed to query '{srun_bin} --mpi=list': {err}"),
+                "Run 'srun --mpi=list' on the target cluster and confirm the requested slurm.mpi.type is available.",
+            ));
             return;
         }
     };
@@ -39,14 +35,10 @@ pub(super) fn check_mpi_support(
     let text = String::from_utf8_lossy(&output.stdout).to_string()
         + &String::from_utf8_lossy(&output.stderr);
     if !output.status.success() && text.trim().is_empty() {
-        report.items.push(Item {
-            level: Level::Warn,
-            contextual: false,
-            message: format!("'{srun_bin} --mpi=list' exited without listing MPI plugin types"),
-            remediation: Some(
-                "Run 'srun --mpi=list' on the target cluster and confirm the requested slurm.mpi.type is available.".to_string(),
-            ),
-        });
+        report.items.push(Item::warn(
+            format!("'{srun_bin} --mpi=list' exited without listing MPI plugin types"),
+            "Run 'srun --mpi=list' on the target cluster and confirm the requested slurm.mpi.type is available.",
+        ));
         return;
     }
 
@@ -58,47 +50,33 @@ pub(super) fn check_mpi_support(
         let service_name = service.name.as_str();
         let mpi_type = mpi.mpi_type.as_srun_value();
         if advertised.iter().any(|value| value == mpi_type) {
-            report.items.push(Item {
-                level: Level::Ok,
-                contextual: false,
-                message: format!("srun reports MPI type '{mpi_type}' for service '{service_name}'"),
-                remediation: None,
-            });
+            report.items.push(Item::ok(format!(
+                "srun reports MPI type '{mpi_type}' for service '{service_name}'"
+            )));
         } else {
-            report.items.push(Item {
-                level: Level::Warn,
-                contextual: false,
-                message: format!(
+            report.items.push(Item::warn(
+                format!(
                     "service '{service_name}' requests slurm.mpi.type='{mpi_type}', but 'srun --mpi=list' did not advertise it"
                 ),
-                remediation: Some(
-                    "Use a supported services.<name>.slurm.mpi.type for this cluster, or keep site-specific MPI launch flags in services.<name>.slurm.extra_srun_args.".to_string(),
-                ),
-            });
+                "Use a supported services.<name>.slurm.mpi.type for this cluster, or keep site-specific MPI launch flags in services.<name>.slurm.extra_srun_args.",
+            ));
         }
 
         if let Some(profile) = mpi.profile {
             if mpi_type_compatible_with_profile(profile, mpi_type) {
-                report.items.push(Item {
-                    level: Level::Ok,
-                    contextual: false,
-                    message: format!(
-                        "service '{service_name}' MPI profile '{}' is compatible with slurm.mpi.type='{mpi_type}'",
-                        profile.as_str()
-                    ),
-                    remediation: None,
-                });
+                report.items.push(Item::ok(format!(
+                    "service '{service_name}' MPI profile '{}' is compatible with slurm.mpi.type='{mpi_type}'",
+                    profile.as_str()
+                )));
             } else {
-                report.items.push(Item {
-                    level: Level::Warn,
-                    contextual: false,
-                    message: format!(
+                report.items.push(Item::warn(
+                    format!(
                         "service '{service_name}' MPI profile '{}' usually expects {}, but slurm.mpi.type='{mpi_type}' was requested",
                         profile.as_str(),
                         preferred_mpi_type_description(profile)
                     ),
-                    remediation: Some(profile_mpi_type_remediation(profile).to_string()),
-                });
+                    profile_mpi_type_remediation(profile),
+                ));
             }
 
             let has_intel_pmi_env = service
@@ -110,32 +88,26 @@ pub(super) fn check_mpi_support(
                 && env::var_os("I_MPI_PMI_LIBRARY").is_none()
                 && !cluster_profile_has_pmi_library(cluster_profile)
             {
-                report.items.push(Item {
-                    level: Level::Warn,
-                    contextual: false,
-                    message: format!(
+                report.items.push(Item::warn(
+                    format!(
                         "service '{service_name}' uses MPI profile 'intel_mpi' without I_MPI_PMI_LIBRARY and no Slurm PMI-2 library was discovered"
                     ),
-                    remediation: Some(
-                        "Set services.<name>.slurm.mpi.host_mpi.env.I_MPI_PMI_LIBRARY to the cluster's libpmi2.so path.".to_string(),
-                    ),
-                });
+                    "Set services.<name>.slurm.mpi.host_mpi.env.I_MPI_PMI_LIBRARY to the cluster's libpmi2.so path.",
+                ));
             }
 
             if let Some(install) = matching_mpi_installation(cluster_profile, profile)
                 && mpi.host_mpi.is_none()
                 && (!install.bind_paths.is_empty() || !install.env.is_empty())
             {
-                report.items.push(Item {
-                    level: Level::Warn,
-                    contextual: false,
-                    message: format!(
+                report.items.push(Item::warn(
+                    format!(
                         "service '{service_name}' selects MPI profile '{}' and cluster profile has MPI installation '{}', but host_mpi is not configured",
                         profile.as_str(),
                         install.name
                     ),
-                    remediation: Some(host_mpi_remediation_snippet(install)),
-                });
+                    host_mpi_remediation_snippet(install),
+                ));
             }
         }
     }

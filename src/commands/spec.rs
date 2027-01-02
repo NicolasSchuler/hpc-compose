@@ -139,26 +139,6 @@ pub(crate) struct LintOptions {
     pub dry_run: bool,
 }
 
-/// Clears auto-fix metadata on multi-file `-f` stacks where `lint --fix`
-/// cannot rewrite a single leaf file safely.
-fn clear_multi_file_fix_metadata(findings: &mut [LintFinding]) {
-    for finding in findings {
-        if finding.fix.take().is_some()
-            && let Some(rec) = finding.recommendation.as_mut()
-        {
-            let note = "Run `lint --fix` on the owning base or overlay file directly.";
-            if let Some(prefix) =
-                rec.strip_suffix(" `lint --fix` writes the current default for you.")
-            {
-                *rec = format!("{prefix} {note}");
-            } else if !rec.contains("owning base or overlay file") {
-                rec.push(' ');
-                rec.push_str(note);
-            }
-        }
-    }
-}
-
 pub(crate) fn lint(
     context: ResolvedContext,
     options: LintOptions,
@@ -192,28 +172,34 @@ pub(crate) fn lint(
     let runtime_plan = load::analysis_plan(&plan);
     let cluster_profile = load_discovered_cluster_profile(&context)?;
     let original_text = input.primary_text;
-    let analysis = hpc_compose::lint::analyze_plan_with_raw_spec(
+    let fix_scope = if effective_files.len() > 1 {
+        hpc_compose::lint::LintFixScope::MultiFile
+    } else {
+        hpc_compose::lint::LintFixScope::SingleFile
+    };
+    let analysis = hpc_compose::lint::analyze_plan_for_scope(
         &plan,
         &runtime_plan,
         Some(&input.raw_spec),
         cluster_profile.as_ref(),
+        fix_scope,
     );
     let mut limitations = analysis.limitations;
     let mut limitation_details = analysis.limitation_details;
     let mut findings = analysis.findings;
-    let (planned_fixes, mut fixable_indices) = if effective_files.len() > 1 {
-        clear_multi_file_fix_metadata(&mut findings);
-        (Vec::new(), std::collections::BTreeSet::new())
-    } else {
-        lint_fix::plan_leaf_fixes(
-            &context.compose_file.value,
-            &original_text,
-            &plan,
-            &runtime_plan,
-            &context.interpolation_vars,
-            &mut findings,
-        )?
-    };
+    let (planned_fixes, mut fixable_indices) =
+        if fix_scope == hpc_compose::lint::LintFixScope::MultiFile {
+            (Vec::new(), std::collections::BTreeSet::new())
+        } else {
+            lint_fix::plan_leaf_fixes(
+                &context.compose_file.value,
+                &original_text,
+                &plan,
+                &runtime_plan,
+                &context.interpolation_vars,
+                &mut findings,
+            )?
+        };
     let fixable_count = fixable_indices.len();
 
     let mut displayed_findings = findings;
@@ -525,15 +511,19 @@ fn lint_migrate(
 }
 
 /// What Ctrl-C during `preflight --fs-probes` did to the probe job, taken
-/// from the probe's own report line: it says "canceled submitted job N" only
-/// when `scancel` succeeded, and otherwise names the `scancel N` to run. When
-/// no probe job had been confirmed yet, nothing was cancelled.
+/// from the probe's structured [`hpc_compose::diagnostics::ItemKind::SharedFsProbeJobFailure`]
+/// item. When no probe job had been confirmed yet, nothing was cancelled.
 fn fs_probe_interrupt_detail(report: &hpc_compose::diagnostics::Report) -> String {
     report
         .items
         .iter()
         .rev()
-        .find(|item| item.message.contains("submitted job "))
+        .find(|item| {
+            matches!(
+                item.kind,
+                Some(hpc_compose::diagnostics::ItemKind::SharedFsProbeJobFailure { .. })
+            )
+        })
         .map(|item| item.message.clone())
         .unwrap_or_else(|| {
             "no probe job was confirmed when Ctrl-C arrived, so nothing was cancelled; check `squeue --me` for a leftover probe job and cancel it with `scancel <id>`; probe directories may be left in place".to_string()
@@ -1873,9 +1863,13 @@ mod tests {
 
     #[test]
     fn fs_probe_interrupt_detail_reports_the_actual_cancellation_outcome() {
-        use hpc_compose::diagnostics::{Item, Report};
+        use hpc_compose::diagnostics::{Item, ItemKind, Report};
 
-        let probe_failure = |message: &str| Item::error(message.to_string(), "rerun");
+        let probe_failure = |message: &str, job_id: &str| {
+            Item::error(message.to_string(), "rerun").with_kind(ItemKind::SharedFsProbeJobFailure {
+                job_id: job_id.to_string(),
+            })
+        };
         let report = |items: Vec<Item>| Report {
             items,
             ..Report::default()
@@ -1883,6 +1877,7 @@ mod tests {
 
         let cancelled = fs_probe_interrupt_detail(&report(vec![probe_failure(
             "shared filesystem probe failed for cache directory '/c': interrupted while waiting for probe job 9; canceled submitted job 9; probe files left at /c/p",
+            "9",
         )]));
         assert!(
             cancelled.contains("canceled submitted job 9"),
@@ -1891,6 +1886,7 @@ mod tests {
 
         let failed = fs_probe_interrupt_detail(&report(vec![probe_failure(
             "shared filesystem probe failed for cache directory '/c': interrupted while waiting for probe job 9; failed to cancel submitted job 9: scancel exited with exit status: 1; cancel it manually with `scancel 9`; probe files left at /c/p",
+            "9",
         )]));
         assert!(!failed.contains("canceled submitted job"), "{failed}");
         assert!(failed.contains("`scancel 9`"), "{failed}");
@@ -2714,20 +2710,26 @@ services:
             .resolve()
             .expect("resolve multi-file plan");
         let runtime_plan = load::analysis_plan(&plan);
-        let mut analysis = hpc_compose::lint::analyze_plan_with_raw_spec(
+        let single_analysis = hpc_compose::lint::analyze_plan_with_raw_spec(
             &plan,
             &runtime_plan,
             Some(&input.raw_spec),
             None,
         );
         assert!(
-            analysis.findings.iter().any(|f| f.fix.is_some()),
-            "precondition: merged stack has a finding with SuggestedFix"
+            single_analysis.findings.iter().any(|f| f.fix.is_some()),
+            "precondition: single-file scope has a finding with SuggestedFix"
         );
-        clear_multi_file_fix_metadata(&mut analysis.findings);
+        let analysis = hpc_compose::lint::analyze_plan_for_scope(
+            &plan,
+            &runtime_plan,
+            Some(&input.raw_spec),
+            None,
+            hpc_compose::lint::LintFixScope::MultiFile,
+        );
         assert!(
             analysis.findings.iter().all(|f| f.fix.is_none()),
-            "multi-file lint must clear finding.fix"
+            "multi-file lint must omit finding.fix"
         );
         assert!(
             analysis.findings.iter().all(|f| {
@@ -3006,25 +3008,17 @@ services:
     #[test]
     fn spec_command_helpers_cover_explain_field_selection_lint_totals_and_multi_file_fix_clearing()
     {
-        use crate::findings::SuggestedFix;
         use hpc_compose::lint::{LintFinding, LintLevel};
 
-        // clear_multi_file_fix_metadata
-        let mut findings = vec![
+        let findings = vec![
             LintFinding {
                 code: "HPC001".into(),
                 level: LintLevel::Warning,
                 service: Some("app".into()),
                 field: Some("services.app.depends_on".into()),
                 message: "implicit condition".into(),
-                recommendation: Some(
-                    "Make it explicit. `lint --fix` writes the current default for you.".into(),
-                ),
-                fix: Some(SuggestedFix::DependsOnCondition {
-                    service: "app".into(),
-                    dependency: "db".into(),
-                    condition: "service_started".into(),
-                }),
+                recommendation: Some("Make it explicit.".into()),
+                fix: None,
             },
             LintFinding {
                 code: "HPC020".into(),
@@ -3033,29 +3027,9 @@ services:
                 field: None,
                 message: "missing complete_on".into(),
                 recommendation: Some("Add slurm.complete_on.".into()),
-                fix: Some(SuggestedFix::DependsOnCondition {
-                    service: "client".into(),
-                    dependency: "api".into(),
-                    condition: "service_healthy".into(),
-                }),
+                fix: None,
             },
         ];
-        clear_multi_file_fix_metadata(&mut findings);
-        assert!(findings.iter().all(|f| f.fix.is_none()));
-        assert!(
-            findings[0]
-                .recommendation
-                .as_deref()
-                .unwrap()
-                .contains("owning base or overlay file")
-        );
-        assert!(
-            findings[1]
-                .recommendation
-                .as_deref()
-                .unwrap()
-                .contains("owning base or overlay file")
-        );
 
         // lint_totals_line
         assert_eq!(
