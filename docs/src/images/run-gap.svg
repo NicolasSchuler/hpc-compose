@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="178mm" height="153.8mm" viewBox="0 0 720 622" role="img">
   <title>hpc-compose run 194 telemetry &amp; phase figure</title>
   <desc>bench-blackout · Job 194: telemetry uptime 71.2%, GPU energy ≥2.97 Wh</desc>
-  <metadata>{&quot;cli_command&quot;:&quot;hpc-compose stats --archive-root tests/fixtures/run-receipts --job-id 194 --summary --by-phase --svg &lt;FILE&gt;&quot;,&quot;dataset_sha256&quot;:&quot;88431df0114e2f372ad9fce58cff8ea6ac0d49d4a66c19cb6e71c176697ff11c&quot;,&quot;design_tokens_schema_version&quot;:1,&quot;job_ids&quot;:[&quot;194&quot;],&quot;tool&quot;:&quot;hpc-compose&quot;,&quot;tool_version&quot;:&quot;0.5.3&quot;}</metadata>
+  <metadata>{&quot;cli_command&quot;:&quot;hpc-compose stats --archive-root tests/fixtures/run-receipts --job-id 194 --summary --by-phase --svg &lt;FILE&gt;&quot;,&quot;dataset_sha256&quot;:&quot;88431df0114e2f372ad9fce58cff8ea6ac0d49d4a66c19cb6e71c176697ff11c&quot;,&quot;design_tokens_schema_version&quot;:1,&quot;job_ids&quot;:[&quot;194&quot;],&quot;tool&quot;:&quot;hpc-compose&quot;,&quot;tool_version&quot;:&quot;0.5.4&quot;}</metadata>
   <style>
     .bg { fill: #FFFFFF; }
     .title { font-family: SF Pro, -apple-system, BlinkMacSystemFont, Inter, 'Noto Sans', system-ui, sans-serif; font-size: 14px; font-weight: 600; fill: #1D1D1F; letter-spacing: -0.01em; }
