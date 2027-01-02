@@ -59,7 +59,7 @@ pub(crate) fn run_with_fs_probe_reporter(
             );
         }
         if plan.runtime.backend.uses_pyxis() {
-            tools::check_haicore_mount_helpers(&mut report);
+            tools::check_cluster_bind_paths(&mut report, options.cluster_profile.as_ref());
         }
     }
 

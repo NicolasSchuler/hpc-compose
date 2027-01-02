@@ -73,32 +73,6 @@ pub(super) fn check_registry_credentials(report: &mut Report, plan: &RuntimePlan
                     });
                 }
             }
-            host if host == "registry.scc.kit.edu" || host.ends_with(".scc.kit.edu") => {
-                if entries.contains(host) {
-                    report.items.push(Item {
-                        level: Level::Ok,
-                        contextual: false,
-                        message: format!(
-                            "KIT registry credentials detected for service '{}'",
-                            service.name
-                        ),
-                        remediation: None,
-                    });
-                } else {
-                    report.items.push(Item {
-                        level: Level::Warn,
-                        contextual: false,
-                        message: format!(
-                            "credentials for registry '{}' were not found for service '{}'",
-                            host, service.name
-                        ),
-                        remediation: Some(format!(
-                            "Add 'machine {host} ...' to {} if this image is private.",
-                            credential_path_display(credential_path.as_deref())
-                        )),
-                    });
-                }
-            }
             host => {
                 if entries.contains(host) {
                     report.items.push(Item {

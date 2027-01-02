@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use super::options::Options;
+use crate::cluster::ClusterProfile;
 use crate::diagnostics::{Item, Level, Report};
+use crate::domain::{MountParts, split_mount_parts};
 use crate::process_probe;
 use crate::readiness_analysis::readiness_uses_implicit_localhost;
 use crate::runtime_plan::RuntimePlan;
@@ -451,17 +453,91 @@ pub(super) fn check_readiness_host_tools(report: &mut Report, plan: &RuntimePlan
     }
 }
 
-pub(super) fn check_haicore_mount_helpers(report: &mut Report) {
-    check_haicore_mount_helpers_with_paths(
+const HAICORE_TASK_PROLOG_PATH: &str = "/etc/slurm/task_prolog.hk";
+const FALLBACK_TASK_PROLOG_PATH: &str = "/etc/slurm/task_prolog";
+const HAICORE_HELPER_PATHS: &[&str] = &[
+    "/scratch",
+    "/usr/lib64/slurm/libslurmfull.so",
+    "/usr/lib64/libhwloc.so.15",
+];
+
+/// Checks site-required Pyxis host bind paths.
+///
+/// When a [`ClusterProfile`] is active, checks are driven solely by
+/// `profile.containers.required_bind_paths`. When no profile is active, the
+/// legacy HAICORE helper mount checks run only if `/etc/slurm/task_prolog.hk`
+/// exists on the current host so non-HAICORE Pyxis clusters do not receive
+/// spurious site-specific warnings.
+pub(super) fn check_cluster_bind_paths(
+    report: &mut Report,
+    cluster_profile: Option<&ClusterProfile>,
+) {
+    let default_helpers: Vec<&Path> = HAICORE_HELPER_PATHS.iter().map(Path::new).collect();
+    check_cluster_bind_paths_with_paths(
         report,
-        Path::new("/etc/slurm/task_prolog.hk"),
-        Path::new("/etc/slurm/task_prolog"),
-        &[
-            Path::new("/scratch"),
-            Path::new("/usr/lib64/slurm/libslurmfull.so"),
-            Path::new("/usr/lib64/libhwloc.so.15"),
-        ],
+        cluster_profile,
+        Path::new(HAICORE_TASK_PROLOG_PATH),
+        Path::new(FALLBACK_TASK_PROLOG_PATH),
+        &default_helpers,
     );
+}
+
+pub(super) fn check_cluster_bind_paths_with_paths(
+    report: &mut Report,
+    cluster_profile: Option<&ClusterProfile>,
+    haicore_task_prolog: &Path,
+    fallback_prolog: &Path,
+    haicore_helper_paths: &[&Path],
+) {
+    if let Some(profile) = cluster_profile {
+        for entry in &profile.containers.required_bind_paths {
+            let host_path = bind_entry_host_path(entry);
+            if host_path.exists() {
+                report.items.push(Item {
+                    level: Level::Ok,
+                    contextual: false,
+                    message: format!(
+                        "cluster profile required bind path is present: {}",
+                        host_path.display()
+                    ),
+                    remediation: None,
+                });
+            } else {
+                report.items.push(Item {
+                    level: Level::Warn,
+                    contextual: true,
+                    message: format!(
+                        "cluster profile required bind path is absent on this node: {}",
+                        host_path.display()
+                    ),
+                    remediation: Some(
+                        "Verify this host bind path exists on the cluster nodes where Pyxis mounts it, or update containers.required_bind_paths in the cluster profile."
+                            .to_string(),
+                    ),
+                });
+            }
+        }
+        return;
+    }
+
+    if haicore_task_prolog.exists() {
+        check_haicore_mount_helpers_with_paths(
+            report,
+            haicore_task_prolog,
+            fallback_prolog,
+            haicore_helper_paths,
+        );
+    }
+}
+
+fn bind_entry_host_path(entry: &str) -> &Path {
+    let host = match split_mount_parts(entry) {
+        MountParts::HostContainer { host, .. } => host,
+        MountParts::UnsupportedMode(_) | MountParts::InvalidShape => {
+            entry.split_once(':').map_or(entry, |(host, _)| host)
+        }
+    };
+    Path::new(host.trim())
 }
 
 pub(super) fn check_haicore_mount_helpers_with_paths(

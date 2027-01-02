@@ -17,8 +17,8 @@ use super::storage::{
     host_path_from_mount,
 };
 use super::tools::{
-    check_binary, check_haicore_mount_helpers_with_paths, check_metrics_collectors,
-    check_pyxis_support, check_software_environment, find_binary,
+    check_binary, check_cluster_bind_paths_with_paths, check_haicore_mount_helpers_with_paths,
+    check_metrics_collectors, check_pyxis_support, check_software_environment, find_binary,
     host_module_command_available_with,
 };
 use crate::cluster::ClusterProfile;
@@ -1045,6 +1045,148 @@ fn haicore_missing_helpers_preserve_exact_order_messages_and_remediations() {
 }
 
 #[test]
+fn cluster_bind_paths_uses_profile_required_bind_paths_when_profile_active() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let present_host = tmpdir.path().join("opt-site");
+    let missing_host = tmpdir.path().join("missing-bind");
+    let bare_present = tmpdir.path().join("bare-scratch");
+    fs::create_dir_all(&present_host).expect("present host");
+    fs::create_dir_all(&bare_present).expect("bare present");
+
+    // Even when task_prolog.hk exists on the host, an active cluster profile
+    // takes full ownership of bind-path checks and must not emit hardcoded
+    // HAICORE helper items.
+    let task_prolog_hk = tmpdir.path().join("task_prolog.hk");
+    fs::write(&task_prolog_hk, "").expect("task_prolog.hk");
+
+    let mut profile = ClusterProfile::default();
+    profile.containers.required_bind_paths = vec![
+        format!("{}:/opt/site:ro", present_host.display()),
+        bare_present.display().to_string(),
+        format!("{}:/opt/missing", missing_host.display()),
+    ];
+
+    let mut report = Report::default();
+    check_cluster_bind_paths_with_paths(
+        &mut report,
+        Some(&profile),
+        &task_prolog_hk,
+        &tmpdir.path().join("task_prolog"),
+        &[&tmpdir.path().join("unused-helper")],
+    );
+
+    assert_eq!(report.items.len(), 3, "{:?}", report.items);
+    assert_eq!(report.items[0].level, Level::Ok);
+    assert_eq!(
+        report.items[0].message,
+        format!(
+            "cluster profile required bind path is present: {}",
+            present_host.display()
+        )
+    );
+    assert_eq!(report.items[1].level, Level::Ok);
+    assert_eq!(
+        report.items[1].message,
+        format!(
+            "cluster profile required bind path is present: {}",
+            bare_present.display()
+        )
+    );
+    assert_eq!(report.items[2].level, Level::Warn);
+    assert!(report.items[2].contextual);
+    assert_eq!(
+        report.items[2].message,
+        format!(
+            "cluster profile required bind path is absent on this node: {}",
+            missing_host.display()
+        )
+    );
+    assert!(
+        report
+            .items
+            .iter()
+            .all(|item| !item.message.contains("task_prolog")
+                && !item.message.contains("Pyxis helper")),
+        "active profile must suppress hardcoded HAICORE helper checks: {:?}",
+        report.items
+    );
+
+    // An active profile with empty required_bind_paths emits nothing.
+    let empty_profile = ClusterProfile::default();
+    let mut empty_report = Report::default();
+    check_cluster_bind_paths_with_paths(
+        &mut empty_report,
+        Some(&empty_profile),
+        &task_prolog_hk,
+        &tmpdir.path().join("task_prolog"),
+        &[&tmpdir.path().join("unused-helper")],
+    );
+    assert!(empty_report.items.is_empty(), "{:?}", empty_report.items);
+}
+
+#[test]
+fn cluster_bind_paths_runs_haicore_helpers_only_when_unprofiled_with_task_prolog_hk() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let task_prolog_hk = tmpdir.path().join("task_prolog.hk");
+    let fallback_prolog = tmpdir.path().join("task_prolog");
+    let helper_present = tmpdir.path().join("scratch");
+    let helper_absent = tmpdir.path().join("libhwloc.so.15");
+    fs::create_dir_all(&helper_present).expect("helper_present");
+
+    // 1. Unprofiled non-HAICORE host (task_prolog.hk absent, even if generic
+    //    task_prolog exists): emit zero spurious HAICORE/RHEL warnings.
+    fs::write(&fallback_prolog, "").expect("generic task_prolog");
+    let mut non_haicore = Report::default();
+    check_cluster_bind_paths_with_paths(
+        &mut non_haicore,
+        None,
+        &task_prolog_hk,
+        &fallback_prolog,
+        &[&helper_present, &helper_absent],
+    );
+    assert!(
+        non_haicore.items.is_empty(),
+        "unprofiled non-HAICORE host must not emit HAICORE helper items: {:?}",
+        non_haicore.items
+    );
+
+    // 2. Unprofiled HAICORE host (task_prolog.hk present): preserve HAICORE
+    //    bind-path helper checks.
+    fs::write(&task_prolog_hk, "").expect("task_prolog.hk");
+    let mut haicore = Report::default();
+    check_cluster_bind_paths_with_paths(
+        &mut haicore,
+        None,
+        &task_prolog_hk,
+        &fallback_prolog,
+        &[&helper_present, &helper_absent],
+    );
+    assert_eq!(haicore.items.len(), 3, "{:?}", haicore.items);
+    assert_eq!(haicore.items[0].level, Level::Ok);
+    assert_eq!(
+        haicore.items[0].message,
+        "found a Slurm task_prolog helper mount used by Pyxis sites"
+    );
+    assert_eq!(haicore.items[1].level, Level::Ok);
+    assert_eq!(
+        haicore.items[1].message,
+        format!(
+            "site Pyxis helper path is present: {}",
+            helper_present.display()
+        )
+    );
+    assert_eq!(haicore.items[2].level, Level::Warn);
+    assert!(haicore.items[2].contextual);
+    assert_eq!(
+        haicore.items[2].message,
+        format!(
+            "site Pyxis helper path is absent on this node: {}",
+            helper_absent.display()
+        )
+    );
+}
+
+#[test]
 fn metrics_collectors_are_reported_as_contextual_warnings() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let _guard = env_lock().lock().expect("lock");
@@ -1374,7 +1516,9 @@ fn registry_credentials_cover_ok_and_warn_variants() {
     let text = report.render_verbose();
     assert!(text.contains("Docker Hub credentials detected"));
     assert!(text.contains("NGC credentials detected"));
-    assert!(text.contains("KIT registry credentials detected"));
+    assert!(
+        text.contains("registry credentials detected for 'registry.scc.kit.edu' (service 'kit')")
+    );
     assert!(text.contains("registry credentials detected for 'ghcr.io'"));
     assert!(!text.contains("service 'local'"));
 
