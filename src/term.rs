@@ -126,14 +126,14 @@ fn resolve_local_osc_dialect() -> OscDialect {
             _ => {}
         }
     }
-    detect_osc_dialect_from_env(
-        std::env::var("TERM_PROGRAM").ok().as_deref(),
-        std::env::var_os("KITTY_WINDOW_ID").is_some(),
-        std::env::var_os("VTE_VERSION").is_some(),
-        std::env::var_os("WEZTERM_EXECUTABLE").is_some(),
-        std::env::var_os("GHOSTTY_RESOURCES_DIR").is_some(),
-        std::env::var_os("WT_SESSION").is_some(),
-    )
+    detect_osc_dialect_from_env(OscEnvHints {
+        term_program: std::env::var("TERM_PROGRAM").ok().as_deref(),
+        kitty: std::env::var_os("KITTY_WINDOW_ID").is_some(),
+        vte: std::env::var_os("VTE_VERSION").is_some(),
+        wezterm: std::env::var_os("WEZTERM_EXECUTABLE").is_some(),
+        ghostty: std::env::var_os("GHOSTTY_RESOURCES_DIR").is_some(),
+        wt_session: std::env::var_os("WT_SESSION").is_some(),
+    })
 }
 
 fn resolve_local_in_tmux() -> bool {
@@ -197,23 +197,27 @@ pub(crate) fn sanitize_notification_text(raw: &str) -> String {
     out.trim().to_string()
 }
 
+/// Terminal environment hints used to select an OSC notification dialect.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct OscEnvHints<'a> {
+    pub(crate) term_program: Option<&'a str>,
+    pub(crate) kitty: bool,
+    pub(crate) vte: bool,
+    pub(crate) wezterm: bool,
+    pub(crate) ghostty: bool,
+    pub(crate) wt_session: bool,
+}
+
 /// Selects the best OSC notification dialect from terminal environment hints.
 #[must_use]
-pub(crate) fn detect_osc_dialect_from_env(
-    term_program: Option<&str>,
-    kitty: bool,
-    vte: bool,
-    wezterm: bool,
-    ghostty: bool,
-    wt_session: bool,
-) -> OscDialect {
-    if kitty || vte || wezterm || ghostty {
+pub(crate) fn detect_osc_dialect_from_env(hints: OscEnvHints<'_>) -> OscDialect {
+    if hints.kitty || hints.vte || hints.wezterm || hints.ghostty {
         return OscDialect::Osc777;
     }
-    if wt_session {
+    if hints.wt_session {
         return OscDialect::Osc9;
     }
-    if let Some(prog) = term_program {
+    if let Some(prog) = hints.term_program {
         let lower = prog.to_ascii_lowercase();
         if lower.contains("iterm") || lower.contains("apple_terminal") {
             return OscDialect::Osc9;
@@ -451,15 +455,29 @@ fn colors_enabled_for(stream: OutputStream) -> bool {
     }
 }
 
+/// Environment and TTY signals consulted by [`auto_detect_color_with_terminal_state`].
+#[derive(Debug, Clone, Copy, Default)]
+struct ColorEnvProbe<'a> {
+    no_color: bool,
+    clicolor_force: bool,
+    clicolor_off: bool,
+    term: Option<&'a str>,
+    stdout_is_terminal: bool,
+    stderr_is_terminal: bool,
+}
+
 fn auto_detect_color(stream: OutputStream) -> bool {
+    let term = std::env::var("TERM").ok();
     auto_detect_color_with_terminal_state(
         stream,
-        no_color_requested(std::env::var_os("NO_COLOR")),
-        clicolor_force_active(std::env::var_os("CLICOLOR_FORCE")),
-        clicolor_disabled(std::env::var_os("CLICOLOR")),
-        std::env::var("TERM").ok().as_deref(),
-        io::stdout().is_terminal(),
-        io::stderr().is_terminal(),
+        ColorEnvProbe {
+            no_color: no_color_requested(std::env::var_os("NO_COLOR")),
+            clicolor_force: clicolor_force_active(std::env::var_os("CLICOLOR_FORCE")),
+            clicolor_off: clicolor_disabled(std::env::var_os("CLICOLOR")),
+            term: term.as_deref(),
+            stdout_is_terminal: io::stdout().is_terminal(),
+            stderr_is_terminal: io::stderr().is_terminal(),
+        },
     )
 }
 
@@ -497,32 +515,24 @@ fn clicolor_disabled(value: Option<std::ffi::OsString>) -> bool {
 /// 4. Not a terminal -> disabled.
 /// 5. `CLICOLOR=0` -> disabled.
 /// 6. Otherwise (a tty, `CLICOLOR` unset or non-zero) -> enabled.
-fn auto_detect_color_with_terminal_state(
-    stream: OutputStream,
-    no_color: bool,
-    clicolor_force: bool,
-    clicolor_off: bool,
-    term: Option<&str>,
-    stdout_is_terminal: bool,
-    stderr_is_terminal: bool,
-) -> bool {
-    if no_color {
+fn auto_detect_color_with_terminal_state(stream: OutputStream, probe: ColorEnvProbe<'_>) -> bool {
+    if probe.no_color {
         return false;
     }
-    if clicolor_force {
+    if probe.clicolor_force {
         return true;
     }
-    if term == Some("dumb") {
+    if probe.term == Some("dumb") {
         return false;
     }
     let is_terminal = match stream {
-        OutputStream::Stdout => stdout_is_terminal,
-        OutputStream::Stderr => stderr_is_terminal,
+        OutputStream::Stdout => probe.stdout_is_terminal,
+        OutputStream::Stderr => probe.stderr_is_terminal,
     };
     if !is_terminal {
         return false;
     }
-    !clicolor_off
+    !probe.clicolor_off
 }
 
 /// True when the active locale can display UTF-8 glyphs. Independent of color.
@@ -1219,7 +1229,13 @@ mod tests {
         stderr_tty: bool,
     ) -> bool {
         auto_detect_color_with_terminal_state(
-            stream, false, false, false, term, stdout_tty, stderr_tty,
+            stream,
+            ColorEnvProbe {
+                term,
+                stdout_is_terminal: stdout_tty,
+                stderr_is_terminal: stderr_tty,
+                ..ColorEnvProbe::default()
+            },
         )
     }
 
@@ -1370,12 +1386,13 @@ mod tests {
     fn auto_color_detection_respects_no_color_and_dumb_term() {
         assert!(!auto_detect_color_with_terminal_state(
             OutputStream::Stdout,
-            true,
-            false,
-            false,
-            Some("xterm-256color"),
-            true,
-            true,
+            ColorEnvProbe {
+                no_color: true,
+                term: Some("xterm-256color"),
+                stdout_is_terminal: true,
+                stderr_is_terminal: true,
+                ..ColorEnvProbe::default()
+            },
         ));
         assert!(!detect(OutputStream::Stderr, Some("dumb"), true, true,));
     }
@@ -1399,22 +1416,20 @@ mod tests {
         // CLICOLOR_FORCE forces color on even without a terminal...
         assert!(auto_detect_color_with_terminal_state(
             OutputStream::Stdout,
-            false,
-            true, // CLICOLOR_FORCE
-            false,
-            Some("xterm-256color"),
-            false, // not a tty
-            false,
+            ColorEnvProbe {
+                clicolor_force: true,
+                term: Some("xterm-256color"),
+                ..ColorEnvProbe::default()
+            },
         ));
         // ...and even under TERM=dumb.
         assert!(auto_detect_color_with_terminal_state(
             OutputStream::Stdout,
-            false,
-            true,
-            false,
-            Some("dumb"),
-            false,
-            false,
+            ColorEnvProbe {
+                clicolor_force: true,
+                term: Some("dumb"),
+                ..ColorEnvProbe::default()
+            },
         ));
     }
 
@@ -1422,12 +1437,13 @@ mod tests {
     fn clicolor_zero_disables_color_on_a_tty() {
         assert!(!auto_detect_color_with_terminal_state(
             OutputStream::Stdout,
-            false,
-            false,
-            true, // CLICOLOR=0
-            Some("xterm-256color"),
-            true, // is a tty
-            true,
+            ColorEnvProbe {
+                clicolor_off: true,
+                term: Some("xterm-256color"),
+                stdout_is_terminal: true,
+                stderr_is_terminal: true,
+                ..ColorEnvProbe::default()
+            },
         ));
     }
 
@@ -1438,32 +1454,34 @@ mod tests {
         // 1. NO_COLOR wins over CLICOLOR_FORCE.
         assert!(!auto_detect_color_with_terminal_state(
             OutputStream::Stdout,
-            true, // NO_COLOR
-            true, // CLICOLOR_FORCE
-            false,
-            Some("xterm-256color"),
-            true,
-            true,
+            ColorEnvProbe {
+                no_color: true,
+                clicolor_force: true,
+                term: Some("xterm-256color"),
+                stdout_is_terminal: true,
+                stderr_is_terminal: true,
+                ..ColorEnvProbe::default()
+            },
         ));
         // 2. CLICOLOR_FORCE wins over TERM=dumb, not-a-tty, and CLICOLOR=0.
         assert!(auto_detect_color_with_terminal_state(
             OutputStream::Stdout,
-            false,
-            true, // CLICOLOR_FORCE
-            true, // CLICOLOR=0 (ignored under force)
-            Some("dumb"),
-            false, // not a tty
-            false,
+            ColorEnvProbe {
+                clicolor_force: true,
+                clicolor_off: true,
+                term: Some("dumb"),
+                ..ColorEnvProbe::default()
+            },
         ));
         // 3. TERM=dumb wins over a live tty and CLICOLOR (non-force).
         assert!(!auto_detect_color_with_terminal_state(
             OutputStream::Stdout,
-            false,
-            false,
-            false,
-            Some("dumb"),
-            true, // tty, but dumb
-            true,
+            ColorEnvProbe {
+                term: Some("dumb"),
+                stdout_is_terminal: true,
+                stderr_is_terminal: true,
+                ..ColorEnvProbe::default()
+            },
         ));
         // 4. not-a-tty wins over CLICOLOR=0 being absent (still off).
         assert!(!detect(
@@ -1475,12 +1493,13 @@ mod tests {
         // 5. CLICOLOR=0 disables an otherwise-colorable tty.
         assert!(!auto_detect_color_with_terminal_state(
             OutputStream::Stdout,
-            false,
-            false,
-            true, // CLICOLOR=0
-            Some("xterm-256color"),
-            true,
-            true,
+            ColorEnvProbe {
+                clicolor_off: true,
+                term: Some("xterm-256color"),
+                stdout_is_terminal: true,
+                stderr_is_terminal: true,
+                ..ColorEnvProbe::default()
+            },
         ));
         // 6. Default: tty with no overrides -> color on.
         assert!(detect(
@@ -1489,6 +1508,42 @@ mod tests {
             true,
             true,
         ));
+    }
+
+    #[test]
+    fn osc_dialect_detection_respects_terminal_env_hints() {
+        assert_eq!(
+            detect_osc_dialect_from_env(OscEnvHints {
+                kitty: true,
+                ..OscEnvHints::default()
+            }),
+            OscDialect::Osc777
+        );
+        assert_eq!(
+            detect_osc_dialect_from_env(OscEnvHints {
+                wt_session: true,
+                ..OscEnvHints::default()
+            }),
+            OscDialect::Osc9
+        );
+        assert_eq!(
+            detect_osc_dialect_from_env(OscEnvHints {
+                term_program: Some("iTerm.app"),
+                ..OscEnvHints::default()
+            }),
+            OscDialect::Osc9
+        );
+        assert_eq!(
+            detect_osc_dialect_from_env(OscEnvHints {
+                term_program: Some("WezTerm"),
+                ..OscEnvHints::default()
+            }),
+            OscDialect::Osc777
+        );
+        assert_eq!(
+            detect_osc_dialect_from_env(OscEnvHints::default()),
+            OscDialect::Osc9
+        );
     }
 
     #[test]

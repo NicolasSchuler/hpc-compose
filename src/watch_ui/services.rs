@@ -10,8 +10,8 @@ use super::text::{
     fit_line, pad_line, sanitize_plain_text, strip_ansi, visible_width, yes_no_short,
 };
 use super::widgets::{
-    Glyphs, ellipsize, ellipsize_middle, ellipsize_start, format_compact_duration, framed_panel,
-    gauge_bar, memory_usage_text, mib_to_gib,
+    Glyphs, PaneSize, PanelChrome, RenderStyle, ellipsize, ellipsize_middle, ellipsize_start,
+    format_compact_duration, framed_panel, gauge_bar, memory_usage_text, mib_to_gib,
 };
 use crate::design_tokens::design_tokens;
 use crate::insight::service_graph::{service_was_launched, unmet_dependencies};
@@ -371,11 +371,11 @@ fn service_row(
     m: &WatchFrameModel<'_>,
     index: usize,
     service: &PsServiceRow,
-    selected: bool,
     columns: TableColumns,
     g: &Glyphs,
     width: usize,
 ) -> String {
+    let selected = index == m.selected_index;
     let style = &m.style;
     let queued = job_is_queued(&m.snapshot.scheduler);
     let label = service_display_label(m, service, queued);
@@ -493,22 +493,34 @@ fn services_title(m: &WatchFrameModel<'_>, g: &Glyphs, count: usize) -> String {
     format!("{title}{extra}")
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Layout and chrome options for rendering the services pane.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ServicePaneOpts {
+    pub(super) size: PaneSize,
+    pub(super) with_details: bool,
+    pub(super) framed: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ServiceTableOpts {
+    size: PaneSize,
+    with_details: bool,
+    show_header: bool,
+}
+
 pub(super) fn render_services_column(
     m: &WatchFrameModel<'_>,
     effective: &[&PsServiceRow],
     selected: Option<&PsServiceRow>,
     g: &Glyphs,
-    width: usize,
-    height: usize,
-    with_details: bool,
-    framed: bool,
+    opts: ServicePaneOpts,
 ) -> Vec<String> {
+    let PaneSize { width, height } = opts.size;
     if height == 0 {
         return Vec::new();
     }
     let title = services_title(m, g, effective.len());
-    if framed && height >= 3 {
+    if opts.framed && height >= 3 {
         let inner = width.saturating_sub(4);
         let rows = height - 2;
         let content = services_table_lines(
@@ -516,20 +528,21 @@ pub(super) fn render_services_column(
             effective,
             selected,
             g,
-            inner,
-            rows,
-            with_details,
-            rows >= 2,
+            ServiceTableOpts {
+                size: PaneSize::new(inner, rows),
+                with_details: opts.with_details,
+                show_header: rows >= 2,
+            },
         );
         return framed_panel(
-            &title,
-            "",
+            PanelChrome {
+                title: &title,
+                right: "",
+                focused: m.focus == PaneFocus::Services,
+            },
             content,
-            width,
-            height,
-            m.focus == PaneFocus::Services,
-            g,
-            &m.style,
+            opts.size,
+            RenderStyle::new(g, &m.style),
         );
     }
     let show_header = height >= 4;
@@ -542,42 +555,40 @@ pub(super) fn render_services_column(
         effective,
         selected,
         g,
-        width,
-        height - out.len(),
-        with_details,
-        show_header,
+        ServiceTableOpts {
+            size: PaneSize::new(width, height - out.len()),
+            with_details: opts.with_details,
+            show_header,
+        },
     ));
     out
 }
 
-/// Exactly `height` rows: the column header (when `show_header`), the
-/// service rows, then the selected service's details and per-node GPU bars.
-#[allow(clippy::too_many_arguments)]
+/// Exactly `opts.size.height` rows: the column header (when `opts.show_header`),
+/// the service rows, then the selected service's details and per-node GPU bars.
 fn services_table_lines(
     m: &WatchFrameModel<'_>,
     effective: &[&PsServiceRow],
     selected: Option<&PsServiceRow>,
     g: &Glyphs,
-    width: usize,
-    height: usize,
-    with_details: bool,
-    show_header: bool,
+    opts: ServiceTableOpts,
 ) -> Vec<String> {
+    let PaneSize { width, height } = opts.size;
     let style = &m.style;
     let mut out = Vec::with_capacity(height);
     if height == 0 {
         return out;
     }
     let columns = table_columns(m, effective, width, g);
-    if show_header {
+    if opts.show_header {
         out.push(fit_line(&style.muted(&table_header(columns)), width));
     }
 
-    let details = match selected.filter(|_| with_details) {
+    let details = match selected.filter(|_| opts.with_details) {
         Some(service) => selected_detail_lines(m, service, columns, g, width),
         None => Vec::new(),
     };
-    let gpu_probe = if with_details {
+    let gpu_probe = if opts.with_details {
         gpu_node_lines(
             m,
             selected,
@@ -614,15 +625,7 @@ fn services_table_lines(
         };
         let first = service_viewport_start(m.selected_index, effective.len(), visible_rows);
         for (index, service) in effective.iter().enumerate().skip(first).take(visible_rows) {
-            out.push(service_row(
-                m,
-                index,
-                service,
-                index == m.selected_index,
-                columns,
-                g,
-                width,
-            ));
+            out.push(service_row(m, index, service, columns, g, width));
         }
         if overflow && out.len() < height {
             let hidden = effective.len() - visible_rows;
@@ -642,7 +645,7 @@ fn services_table_lines(
             }
             out.push(fit_line(&line, width));
         }
-        if with_details {
+        if opts.with_details {
             let gpu_budget = height.saturating_sub(out.len());
             for line in gpu_node_lines(m, selected, g, width, gpu_budget, has_details) {
                 if out.len() >= height {

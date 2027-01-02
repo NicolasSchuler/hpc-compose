@@ -1772,35 +1772,39 @@ fn wait_live_message(
     parts.join(&separator)
 }
 
+/// Borrowed fields formatted into a live filesystem-probe status line.
+struct FsProbeLine<'a> {
+    step_prefix: &'a str,
+    step_message: &'a str,
+    probe: &'a str,
+    path: &'a str,
+    job_id: Option<&'a str>,
+    remaining: &'a str,
+}
+
 /// The live line of a filesystem probe inside its preflight step:
 /// `{step} · fs probe i/n: {label} {path} · job {id} · {time left}`. On a
 /// terminal the time left always stays whole: the probe target is
 /// middle-ellipsized first (its full text is printed once above the live
 /// line), then the step message gives way, then the target, then the job id.
-#[allow(clippy::too_many_arguments)]
 fn fs_probe_live_message(
     style: &StyleContext,
-    step_prefix: &str,
-    step_message: &str,
-    probe: &str,
-    path: &str,
-    job_id: Option<&str>,
-    remaining: &str,
+    line: &FsProbeLine<'_>,
     width: Option<usize>,
 ) -> String {
     use unicode_width::UnicodeWidthStr;
 
     let separator = format!(" {} ", style.glyph_separator());
-    let job = job_id.map(|job_id| format!("job {job_id}"));
-    let probe_prefix = if probe.is_empty() || path.is_empty() {
-        probe.to_string()
+    let job = line.job_id.map(|job_id| format!("job {job_id}"));
+    let probe_prefix = if line.probe.is_empty() || line.path.is_empty() {
+        line.probe.to_string()
     } else {
-        format!("{probe} ")
+        format!("{} ", line.probe)
     };
     let mut parts = match width {
         Some(width) => {
-            let budget = step_message_budget(width, step_prefix)
-                .saturating_sub(remaining.width() + separator.width());
+            let budget = step_message_budget(width, line.step_prefix)
+                .saturating_sub(line.remaining.width() + separator.width());
             let with_job = |mut fields: Vec<LiveField>| {
                 fields.extend(job.as_deref().map(LiveField::whole));
                 fields
@@ -1809,29 +1813,29 @@ fn fs_probe_live_message(
             // keeping its first and last directories.
             let layouts = vec![
                 with_job(vec![
-                    LiveField::whole(step_message),
-                    LiveField::shrinkable_after(probe_prefix.as_str(), path, 16),
+                    LiveField::whole(line.step_message),
+                    LiveField::shrinkable_after(probe_prefix.as_str(), line.path, 16),
                 ]),
                 with_job(vec![LiveField::shrinkable_after(
                     probe_prefix.as_str(),
-                    path,
+                    line.path,
                     12,
                 )]),
-                with_job(vec![LiveField::whole(probe)]),
+                with_job(vec![LiveField::whole(line.probe)]),
                 with_job(Vec::new()),
             ];
             first_fitting_layout(style, layouts, separator.width(), budget)
         }
         None => [
-            Some(step_message.to_string()),
-            Some(format!("{probe_prefix}{path}")),
+            Some(line.step_message.to_string()),
+            Some(format!("{probe_prefix}{}", line.path)),
             job,
         ]
         .into_iter()
         .flatten()
         .collect(),
     };
-    parts.push(style.muted(remaining));
+    parts.push(style.muted(line.remaining));
     parts.join(&separator)
 }
 
@@ -1871,14 +1875,19 @@ impl<'a> FsProbeProgress<'a> {
     fn refresh(&self) {
         let style = &self.step.style;
         let current = self.current.borrow();
+        let prefix = step_prefix(self.step.step);
+        let job_id = self.job_id.borrow();
+        let remaining = format!("{} left", format_elapsed_compact(self.remaining()));
         self.step.set_message(fs_probe_live_message(
             style,
-            &step_prefix(self.step.step),
-            &self.step.message,
-            &current.0,
-            &current.1,
-            self.job_id.borrow().as_deref(),
-            &format!("{} left", format_elapsed_compact(self.remaining())),
+            &FsProbeLine {
+                step_prefix: &prefix,
+                step_message: &self.step.message,
+                probe: &current.0,
+                path: &current.1,
+                job_id: job_id.as_deref(),
+                remaining: &remaining,
+            },
             style.max_width(),
         ));
     }
@@ -2593,12 +2602,14 @@ mod tests {
             for width in [40, 80, 120] {
                 let message = fs_probe_live_message(
                     &style,
-                    "[1/5] ",
-                    "Running preflight checks",
-                    probe,
-                    path,
-                    Some("90300250"),
-                    "44s left",
+                    &FsProbeLine {
+                        step_prefix: "[1/5] ",
+                        step_message: "Running preflight checks",
+                        probe,
+                        path,
+                        job_id: Some("90300250"),
+                        remaining: "44s left",
+                    },
                     Some(width),
                 );
                 let row = format!("| [1/5] {message} {:>6}", "59m59s");

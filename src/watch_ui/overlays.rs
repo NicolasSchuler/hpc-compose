@@ -20,7 +20,10 @@ use super::text::{
     fit_line, pad_line, sanitize_plain_text, skip_cells, strip_ansi, truncate_cell, visible_width,
     wrap_words,
 };
-use super::widgets::{Glyphs, ellipsize, ellipsize_command, ellipsize_middle, framed_panel};
+use super::widgets::{
+    Glyphs, PaneSize, PanelChrome, RenderStyle, ellipsize, ellipsize_command, ellipsize_middle,
+    framed_panel,
+};
 use crate::insight::files::{JobFileEntry, JobFilesInventory};
 use crate::insight::patterns::{PatternFinding, PatternSeverity};
 use crate::job::measurements::{
@@ -1188,15 +1191,16 @@ pub(super) fn overlay_files_drawer(
     } else {
         format!("{right} {} F close", g.dot)
     };
+    let right_label = style.muted(&right);
     let drawer = framed_panel(
-        &title,
-        &style.muted(&right),
+        PanelChrome {
+            title: &title,
+            right: &right_label,
+            focused: true,
+        },
         content,
-        width,
-        drawer_height,
-        true,
-        g,
-        style,
+        PaneSize::new(width, drawer_height),
+        RenderStyle::new(g, style),
     );
     let top = height - drawer_height;
     body.truncate(top);

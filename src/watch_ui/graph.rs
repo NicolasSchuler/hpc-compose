@@ -10,7 +10,8 @@ use super::services::{
 };
 use super::text::{fit_line, pad_line, sanitize_plain_text, visible_width};
 use super::widgets::{
-    Glyphs, ellipsize, ellipsize_middle, ellipsize_start, format_compact_duration, framed_panel,
+    Glyphs, PaneSize, PanelChrome, RenderStyle, ellipsize, ellipsize_middle, ellipsize_start,
+    format_compact_duration, framed_panel,
 };
 use crate::design_tokens::design_tokens;
 use crate::job::observations::PsServiceRow;
@@ -222,15 +223,17 @@ pub(super) fn render_dag_view(
     } else {
         content
     };
+    let heading = style.heading(&title);
+    let right = style.muted(&legend);
     framed_panel(
-        &style.heading(&title),
-        &style.muted(&legend),
+        PanelChrome {
+            title: &heading,
+            right: &right,
+            focused: true,
+        },
         content,
-        width,
-        height,
-        true,
-        g,
-        style,
+        PaneSize::new(width, height),
+        RenderStyle::new(g, style),
     )
 }
 

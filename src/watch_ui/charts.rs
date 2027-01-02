@@ -10,7 +10,8 @@ use super::telemetry::{
 };
 use super::text::{pad_line, sanitize_plain_text, visible_width};
 use super::widgets::{
-    Glyphs, Tint, compose_left_right, ellipsize, ellipsize_start, framed_panel, gauge_bar,
+    Glyphs, PaneSize, PanelChrome, RenderStyle, Tint, compose_left_right, ellipsize,
+    ellipsize_start, framed_panel, gauge_bar,
 };
 use crate::insight::run_telemetry::{
     RunHealthInput, RunHealthTone, best_observed_fraction, derive_run_health, percentile_linear,
@@ -153,9 +154,9 @@ fn render_waveform(
     metric: &MetricSeries,
     rows: usize,
     total_cells: usize,
-    g: &Glyphs,
-    style: &StyleContext,
+    rs: RenderStyle<'_>,
 ) -> Vec<String> {
+    let g = rs.glyphs;
     let steps = g.ramp.len();
     let top_level = (rows * steps).saturating_sub(1) as f64;
     let scale = metric.scale.max(f64::EPSILON);
@@ -179,7 +180,7 @@ fn render_waveform(
                     None => (CellKind::ChartGap, g.hatch),
                 })
                 .collect::<Vec<_>>();
-            paint_cells(&cells, total_cells, metric.tint, style)
+            paint_cells(&cells, total_cells, metric.tint, rs.style)
         })
         .collect()
 }
@@ -636,31 +637,44 @@ fn pick_live_now_sample(
     None
 }
 
+/// Horizontal column geometry shared by finished and live NODES tracks.
+#[derive(Debug, Clone, Copy)]
+struct TrackGeometry {
+    plot_cells: usize,
+    widen: usize,
+    total_cells: usize,
+}
+
+/// Collector cadence and primary-source configuration for a live NODES track.
+#[derive(Debug, Clone, Copy)]
+struct LiveTrackConfig {
+    gpu_primary: bool,
+    nominal_interval: u64,
+    resample_interval: u64,
+}
+
 /// Renders the finished-run NODES track directly from `run.coverage_windows`,
 /// matching the HTML report's coverage timeline, left-aligned across
-/// `plot_cells * widen` with trailing blank padding up to `total_cells`.
-#[allow(clippy::too_many_arguments)]
+/// `geom.plot_cells * geom.widen` with trailing blank padding up to
+/// `geom.total_cells`.
 fn render_finished_nodes_track(
     run: &FinishedRun,
     start_unix: u64,
     span: f64,
-    plot_cells: usize,
-    widen: usize,
-    total_cells: usize,
-    g: &Glyphs,
-    style: &StyleContext,
+    geom: TrackGeometry,
+    rs: RenderStyle<'_>,
 ) -> (String, bool) {
     let best = best_observed_fraction(&run.coverage_windows);
-    let slots = if widen > 1 {
-        plot_cells
+    let slots = if geom.widen > 1 {
+        geom.plot_cells
     } else {
-        plot_cells * 2
+        geom.plot_cells * 2
     };
     let slot_width = (span / slots as f64).max(f64::EPSILON);
     let chart_end = start_unix as f64 + span;
     let nominal = run.headline.interval_seconds.max(1) as f64;
     let last_idx = run.coverage_windows.len().saturating_sub(1);
-    let mut coverage_slots = Vec::with_capacity(plot_cells * widen * 2);
+    let mut coverage_slots = Vec::with_capacity(geom.plot_cells * geom.widen * 2);
     for slot in 0..slots {
         let slot_lo = start_unix as f64 + slot as f64 * slot_width;
         let slot_hi = slot_lo + slot_width;
@@ -700,34 +714,29 @@ fn render_finished_nodes_track(
         } else {
             Some(2.0)
         };
-        if widen > 1 {
-            coverage_slots.extend(std::iter::repeat_n(level, widen * 2));
+        if geom.widen > 1 {
+            coverage_slots.extend(std::iter::repeat_n(level, geom.widen * 2));
         } else {
             coverage_slots.push(level);
         }
     }
-    paint_coverage(&coverage_slots, total_cells, g, style)
+    paint_coverage(&coverage_slots, geom.total_cells, rs)
 }
 
 /// Renders the live NODES track from history samples, ignoring standalone
 /// staggered CPU-only ticks on GPU-primary runs when a GPU tick exists strictly
-/// closer than `nominal_interval`, left-aligned across `plot_cells * widen`
-/// with trailing blank padding up to `total_cells`.
-#[allow(clippy::too_many_arguments)]
+/// closer than `cfg.nominal_interval`, left-aligned across
+/// `geom.plot_cells * geom.widen` with trailing blank padding up to
+/// `geom.total_cells`.
 fn render_live_nodes_track(
     samples: &[TelemetryTickSample],
     view: &ChartView<'_>,
-    gpu_primary: bool,
-    nominal_interval: u64,
-    resample_interval: u64,
-    plot_cells: usize,
-    widen: usize,
-    total_cells: usize,
-    g: &Glyphs,
-    style: &StyleContext,
+    cfg: LiveTrackConfig,
+    geom: TrackGeometry,
+    rs: RenderStyle<'_>,
 ) -> (String, bool) {
-    let nominal = nominal_interval.max(1) as f64;
-    let gpu_offsets: Vec<f64> = if gpu_primary {
+    let nominal = cfg.nominal_interval.max(1) as f64;
+    let gpu_offsets: Vec<f64> = if cfg.gpu_primary {
         samples
             .iter()
             .zip(&view.offsets)
@@ -739,7 +748,7 @@ fn render_live_nodes_track(
     let mut filtered_offsets = Vec::with_capacity(samples.len());
     let mut coverage = Vec::with_capacity(samples.len());
     for (sample, &offset) in samples.iter().zip(&view.offsets) {
-        if gpu_primary && !sample.has_gpu_reading() && sample.cpu_util_pct.is_some() {
+        if cfg.gpu_primary && !sample.has_gpu_reading() && sample.cpu_util_pct.is_some() {
             // Skip staggered standalone CPU-only ticks when a GPU tick exists
             // strictly within `< nominal_interval`; real GPU outages at
             // `>= nominal_interval` remain visible as gaps.
@@ -755,7 +764,7 @@ fn render_live_nodes_track(
             }
         }
         filtered_offsets.push(offset);
-        coverage.push(Some(if sample.primary_missing(gpu_primary) {
+        coverage.push(Some(if sample.primary_missing(cfg.gpu_primary) {
             0.0
         } else if sample.is_partial() {
             1.0
@@ -763,27 +772,27 @@ fn render_live_nodes_track(
             2.0
         }));
     }
-    let coverage_slots = if widen > 1 {
+    let coverage_slots = if geom.widen > 1 {
         resample_span(
             &filtered_offsets,
             &coverage,
-            resample_interval.max(1),
+            cfg.resample_interval.max(1),
             view.span,
-            plot_cells,
+            geom.plot_cells,
         )
         .into_iter()
-        .flat_map(|level| std::iter::repeat_n(level, widen * 2))
+        .flat_map(|level| std::iter::repeat_n(level, geom.widen * 2))
         .collect()
     } else {
         resample_span(
             &filtered_offsets,
             &coverage,
-            resample_interval.max(1),
+            cfg.resample_interval.max(1),
             view.span,
-            plot_cells * 2,
+            geom.plot_cells * 2,
         )
     };
-    paint_coverage(&coverage_slots, total_cells, g, style)
+    paint_coverage(&coverage_slots, geom.total_cells, rs)
 }
 
 /// Draws coverage levels, two per cell (2 observed, 1 partial, `None` not
@@ -793,9 +802,9 @@ fn render_live_nodes_track(
 fn paint_coverage(
     levels: &[Option<f64>],
     total_cells: usize,
-    g: &Glyphs,
-    style: &StyleContext,
+    rs: RenderStyle<'_>,
 ) -> (String, bool) {
+    let g = rs.glyphs;
     let cells = levels
         .chunks(2)
         .map(|halves| {
@@ -810,7 +819,7 @@ fn paint_coverage(
         })
         .collect::<Vec<_>>();
     let any_partial = cells.iter().any(|(kind, _)| *kind == CellKind::Partial);
-    let track = paint_cells(&cells, total_cells, StyleContext::muted, style);
+    let track = paint_cells(&cells, total_cells, StyleContext::muted, rs.style);
     (track, any_partial)
 }
 
@@ -1128,6 +1137,12 @@ pub(super) fn render_telemetry_panel(
     .map(|flag| flag.is_some_and(|flag| flag > 0.0))
     .collect::<Vec<_>>();
 
+    let rs = RenderStyle::new(g, style);
+    let track_geom = TrackGeometry {
+        plot_cells,
+        widen,
+        total_cells: wave_cells,
+    };
     let mut content = Vec::with_capacity(series.len() * chart_rows + 2);
     for (metric, (lead, text)) in series.iter().zip(&stats) {
         let meter_percent = lead.map_or(0, |v| {
@@ -1154,8 +1169,7 @@ pub(super) fn render_telemetry_panel(
             metric,
             chart_rows,
             wave_cells,
-            g,
-            style,
+            rs,
         );
         // The label, meter, and statistics sit on the chart's baseline row.
         let baseline = wave.pop().unwrap_or_default();
@@ -1179,21 +1193,18 @@ pub(super) fn render_telemetry_panel(
         m.finished.filter(|run| !run.coverage_windows.is_empty())
         && let Some(start_unix) = view.start_unix
     {
-        render_finished_nodes_track(
-            run, start_unix, view.span, plot_cells, widen, wave_cells, g, style,
-        )
+        render_finished_nodes_track(run, start_unix, view.span, track_geom, rs)
     } else {
         render_live_nodes_track(
             samples,
             &view,
-            gpu_primary,
-            nominal,
-            plot_interval,
-            plot_cells,
-            widen,
-            wave_cells,
-            g,
-            style,
+            LiveTrackConfig {
+                gpu_primary,
+                nominal_interval: nominal,
+                resample_interval: plot_interval,
+            },
+            track_geom,
+            rs,
         )
     };
     content.push(format!(
@@ -1237,16 +1248,17 @@ pub(super) fn render_telemetry_panel(
         legend.push_str(&format!(" {} {} partial", g.dot, g.shade));
     }
     let rows = content.len() + 2;
+    let right = style.muted(&legend);
     TelemetryPanel {
         rows: framed_panel(
-            &title,
-            &style.muted(&legend),
+            PanelChrome {
+                title: &title,
+                right: &right,
+                focused: false,
+            },
             content,
-            width,
-            rows,
-            false,
-            g,
-            style,
+            PaneSize::new(width, rows),
+            rs,
         ),
         seconds_per_column: per_column,
     }

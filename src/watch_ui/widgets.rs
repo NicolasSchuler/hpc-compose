@@ -187,33 +187,65 @@ impl Glyphs {
     }
 }
 
-/// Draws `content` inside a rounded frame of exactly `width` × `height`
-/// cells, with `title` (and an optional right-aligned label) in the top
+/// Width and height of a TUI pane or framed panel in terminal cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PaneSize {
+    pub(super) width: usize,
+    pub(super) height: usize,
+}
+
+impl PaneSize {
+    pub(super) const fn new(width: usize, height: usize) -> Self {
+        Self { width, height }
+    }
+}
+
+/// Glyph set and terminal style context paired for rendering a frame.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RenderStyle<'a> {
+    pub(super) glyphs: &'a Glyphs,
+    pub(super) style: &'a StyleContext,
+}
+
+impl<'a> RenderStyle<'a> {
+    pub(super) const fn new(glyphs: &'a Glyphs, style: &'a StyleContext) -> Self {
+        Self { glyphs, style }
+    }
+}
+
+/// Header metadata and focus state for a [`framed_panel`].
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PanelChrome<'a> {
+    pub(super) title: &'a str,
+    pub(super) right: &'a str,
+    pub(super) focused: bool,
+}
+
+/// Draws `content` inside a rounded frame of exactly `size.width` × `size.height`
+/// cells, with `chrome.title` (and an optional right-aligned label) in the top
 /// border. A focused panel gets a highlighted border.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn framed_panel(
-    title: &str,
-    right: &str,
+    chrome: PanelChrome<'_>,
     content: Vec<String>,
-    width: usize,
-    height: usize,
-    focused: bool,
-    g: &Glyphs,
-    style: &StyleContext,
+    size: PaneSize,
+    rs: RenderStyle<'_>,
 ) -> Vec<String> {
+    let PaneSize { width, height } = size;
+    let g = rs.glyphs;
+    let style = rs.style;
     if height == 0 {
         return Vec::new();
     }
     if height < 3 || width < 8 {
         // No room for borders: a title row, then the content.
-        let mut rows = vec![fit_line(title, width)];
+        let mut rows = vec![fit_line(chrome.title, width)];
         rows.extend(content.into_iter().map(|line| fit_line(&line, width)));
         rows.truncate(height);
         rows.resize_with(height, || pad_line("", width));
         return rows;
     }
     let paint = |text: &str| {
-        if focused {
+        if chrome.focused {
             style.info(text)
         } else {
             style.muted(text)
@@ -222,17 +254,17 @@ pub(super) fn framed_panel(
     let inner = width - 4;
     // `╭─ ` + title + ` ` + fill + ` right ` + `─╮`
     let available = width - 5;
-    let mut right_part = if right.is_empty() {
+    let mut right_part = if chrome.right.is_empty() {
         String::new()
     } else {
-        format!(" {right} ")
+        format!(" {} ", chrome.right)
     };
     let mut budget = available.saturating_sub(1 + visible_width(&right_part));
     if budget < 4 {
         right_part.clear();
         budget = available.saturating_sub(1);
     }
-    let title = ellipsize(title, budget, g);
+    let title = ellipsize(chrome.title, budget, g);
     let fill = available.saturating_sub(visible_width(&title) + 1 + visible_width(&right_part));
     let mut rows = Vec::with_capacity(height);
     rows.push(format!(

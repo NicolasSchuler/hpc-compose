@@ -8,7 +8,7 @@ use super::header::{
     header_status_row, header_title_row, render_jobs_strip, render_phase_strip,
 };
 use super::input::{BandMode, InputMode, PaneFocus};
-use super::log_pane::render_logs_pane;
+use super::log_pane::{LogPaneOpts, render_logs_pane};
 #[cfg(test)]
 use super::model::WatchModel;
 use super::model::{
@@ -21,9 +21,11 @@ use super::overlays::{
 };
 use super::preferences::QuitAction;
 use super::selection::effective_services;
-use super::services::{left_pane_width, render_service_detail, render_services_column};
+use super::services::{
+    ServicePaneOpts, left_pane_width, render_service_detail, render_services_column,
+};
 use super::text::{fit_line, pad_line, sanitize_plain_text, sanitize_rendered_row, visible_width};
-use super::widgets::{Glyphs, framed_panel};
+use super::widgets::{Glyphs, PaneSize, PanelChrome, RenderStyle, framed_panel};
 use crate::job::observations::PsServiceRow;
 use std::borrow::Cow;
 
@@ -155,26 +157,34 @@ pub(super) fn render_watch_frame_model(
             Some(service) => {
                 let detail = if full_chrome {
                     let inner = width.saturating_sub(4);
+                    let title = format!(
+                        "Service {} {}",
+                        g.dot,
+                        sanitize_plain_text(&service.service_name)
+                    );
                     framed_panel(
-                        &format!(
-                            "Service {} {}",
-                            g.dot,
-                            sanitize_plain_text(&service.service_name)
-                        ),
-                        "",
+                        PanelChrome {
+                            title: &title,
+                            right: "",
+                            focused: true,
+                        },
                         render_service_detail(m, service, inner, body_height),
-                        width,
-                        body_height,
-                        true,
-                        &g,
-                        &m.style,
+                        PaneSize::new(width, body_height),
+                        RenderStyle::new(&g, &m.style),
                     )
                 } else {
                     render_service_detail(m, service, width, body_height)
                 };
                 (detail, None)
             }
-            None => render_body(m, &effective, selected, &g, width, body_height, full_chrome),
+            None => render_body(
+                m,
+                &effective,
+                selected,
+                &g,
+                PaneSize::new(width, body_height),
+                full_chrome,
+            ),
         }
     };
     body.resize_with(body_height, || pad_line("", width));
@@ -339,10 +349,10 @@ fn render_body(
     effective: &[&PsServiceRow],
     selected: Option<&PsServiceRow>,
     g: &Glyphs,
-    width: usize,
-    height: usize,
+    size: PaneSize,
     framed: bool,
 ) -> (Vec<String>, Option<LogViewport>) {
+    let PaneSize { width, height } = size;
     if height == 0 {
         return (Vec::new(), None);
     }
@@ -351,9 +361,27 @@ fn render_body(
             let left_width = left_pane_width(m, effective, width, framed);
             let gap = if framed { 1 } else { 3 };
             let log_width = width.saturating_sub(left_width + gap);
-            let left =
-                render_services_column(m, effective, selected, g, left_width, height, true, framed);
-            let (right, view) = render_logs_pane(m, selected, g, log_width, height, true, framed);
+            let left = render_services_column(
+                m,
+                effective,
+                selected,
+                g,
+                ServicePaneOpts {
+                    size: PaneSize::new(left_width, height),
+                    with_details: true,
+                    framed,
+                },
+            );
+            let (right, view) = render_logs_pane(
+                m,
+                selected,
+                g,
+                LogPaneOpts {
+                    size: PaneSize::new(log_width, height),
+                    rail: true,
+                    framed,
+                },
+            );
             let separator = if framed {
                 " ".to_string()
             } else {
@@ -373,22 +401,50 @@ fn render_body(
                 effective,
                 selected,
                 g,
-                width,
-                service_rows,
-                false,
-                framed,
+                ServicePaneOpts {
+                    size: PaneSize::new(width, service_rows),
+                    with_details: false,
+                    framed,
+                },
             );
-            let (logs, view) =
-                render_logs_pane(m, selected, g, width, height - service_rows, true, framed);
+            let (logs, view) = render_logs_pane(
+                m,
+                selected,
+                g,
+                LogPaneOpts {
+                    size: PaneSize::new(width, height - service_rows),
+                    rail: true,
+                    framed,
+                },
+            );
             rows.extend(logs);
             (rows, Some(view))
         }
         BodyLayout::ZoomServices => (
-            render_services_column(m, effective, selected, g, width, height, true, framed),
+            render_services_column(
+                m,
+                effective,
+                selected,
+                g,
+                ServicePaneOpts {
+                    size,
+                    with_details: true,
+                    framed,
+                },
+            ),
             None,
         ),
         BodyLayout::ZoomLogs => {
-            let (rows, view) = render_logs_pane(m, selected, g, width, height, false, framed);
+            let (rows, view) = render_logs_pane(
+                m,
+                selected,
+                g,
+                LogPaneOpts {
+                    size,
+                    rail: false,
+                    framed,
+                },
+            );
             (rows, Some(view))
         }
     }

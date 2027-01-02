@@ -10,7 +10,7 @@ use super::text::{
     ANSI_RESET_ALL, fit_line, highlight_matches, pad_line, sanitize_plain_text, skip_cells,
     strip_ansi, truncate_cell, visible_width, wrap_cells, wrap_words,
 };
-use super::widgets::{Glyphs, framed_panel};
+use super::widgets::{Glyphs, PaneSize, PanelChrome, RenderStyle, framed_panel};
 use crate::insight::files::{LogSeverity, log_severity};
 use crate::job::observations::PsServiceRow;
 use std::borrow::Cow;
@@ -24,31 +24,56 @@ struct DisplayRow<'a> {
     wrapped: bool,
 }
 
-/// Renders the log pane. `framed` puts the title in a rounded border;
+/// Layout and chrome options for rendering the log pane.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct LogPaneOpts {
+    pub(super) size: PaneSize,
+    pub(super) rail: bool,
+    pub(super) framed: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LogRowLayout {
+    rail: bool,
+    text_width: usize,
+    content_width: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LogTitleContext<'a> {
+    view: &'a LogViewport,
+    total_lines: usize,
+    clipped: bool,
+    width: usize,
+}
+
+/// Renders the log pane. `opts.framed` puts the title in a rounded border;
 /// otherwise the title takes the first row.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_logs_pane(
     m: &WatchFrameModel<'_>,
     selected: Option<&PsServiceRow>,
     g: &Glyphs,
-    width: usize,
-    height: usize,
-    rail: bool,
-    framed: bool,
+    opts: LogPaneOpts,
 ) -> (Vec<String>, LogViewport) {
+    let PaneSize { width, height } = opts.size;
     let style = &m.style;
     if height == 0 {
         return (Vec::new(), LogViewport::default());
     }
-    let framed = framed && height >= 3 && width >= 8;
+    let framed = opts.framed && height >= 3 && width >= 8;
     let (content_width, rows_available) = if framed {
         (width - 4, height - 2)
     } else {
         (width, height - 1)
     };
     let total_lines = m.log_lines.len() + m.log_partials.len();
-    let gutter = if rail { 2 } else { 0 };
+    let gutter = if opts.rail { 2 } else { 0 };
     let text_width = content_width.saturating_sub(gutter).max(1);
+    let row_layout = LogRowLayout {
+        rail: opts.rail,
+        text_width,
+        content_width,
+    };
 
     let mut body = Vec::with_capacity(rows_available);
     // Some line is cut at the pane edge: the title offers `w wrap`.
@@ -108,25 +133,35 @@ pub(super) fn render_logs_pane(
             })
         };
         for row in &rows[start..start + visible] {
-            body.push(render_log_row(
-                m,
-                row,
-                matching(row.line),
-                rail,
-                text_width,
-                content_width,
-                g,
-            ));
+            body.push(render_log_row(m, row, matching(row.line), row_layout, g));
         }
     }
     body.truncate(rows_available);
     body.resize_with(rows_available, || pad_line("", content_width));
 
-    let title = log_pane_title(m, selected, g, &view, total_lines, clipped, width);
+    let title = log_pane_title(
+        m,
+        selected,
+        g,
+        LogTitleContext {
+            view: &view,
+            total_lines,
+            clipped,
+            width,
+        },
+    );
     if framed {
-        let focused = m.focus == PaneFocus::Logs;
         return (
-            framed_panel(&title, "", body, width, height, focused, g, style),
+            framed_panel(
+                PanelChrome {
+                    title: &title,
+                    right: "",
+                    focused: m.focus == PaneFocus::Logs,
+                },
+                body,
+                opts.size,
+                RenderStyle::new(g, style),
+            ),
             view,
         );
     }
@@ -199,14 +234,11 @@ fn log_display_rows<'a>(m: &'a WatchFrameModel<'_>, text_width: usize) -> Vec<Di
     rows
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_log_row(
     m: &WatchFrameModel<'_>,
     row: &DisplayRow<'_>,
     is_match: bool,
-    rail: bool,
-    text_width: usize,
-    width: usize,
+    layout: LogRowLayout,
     g: &Glyphs,
 ) -> String {
     let style = &m.style;
@@ -226,7 +258,7 @@ fn render_log_row(
         highlighted
     } else if row.text.contains('\x1b') && style.color() {
         format!("{}{ANSI_RESET_ALL}", row.text)
-    } else if !rail {
+    } else if !layout.rail {
         match severity {
             Some(LogSeverity::Error) => style.danger(&plain),
             Some(LogSeverity::Warn) => style.warning(&plain),
@@ -235,18 +267,18 @@ fn render_log_row(
     } else {
         plain.to_string()
     };
-    let content = if !row.wrapped && visible_width(&plain) > text_width {
+    let content = if !row.wrapped && visible_width(&plain) > layout.text_width {
         let marker_width = UnicodeWidthStr::width(g.more);
         format!(
             "{}{}",
-            truncate_cell(&content, text_width.saturating_sub(marker_width)),
+            truncate_cell(&content, layout.text_width.saturating_sub(marker_width)),
             style.muted(g.more)
         )
     } else {
         content
     };
-    if !rail {
-        return fit_line(&content, width);
+    if !layout.rail {
+        return fit_line(&content, layout.content_width);
     }
     let marker = if is_cursor {
         style.info(g.cursor)
@@ -259,17 +291,14 @@ fn render_log_row(
             None => " ".to_string(),
         }
     };
-    fit_line(&format!("{marker} {content}"), width)
+    fit_line(&format!("{marker} {content}"), layout.content_width)
 }
 
 fn log_pane_title(
     m: &WatchFrameModel<'_>,
     selected: Option<&PsServiceRow>,
     g: &Glyphs,
-    view: &LogViewport,
-    total_lines: usize,
-    clipped: bool,
-    width: usize,
+    ctx: LogTitleContext<'_>,
 ) -> String {
     let style = &m.style;
     let name = match m.log_view_mode {
@@ -303,15 +332,16 @@ fn log_pane_title(
     }
     if m.log_wrap {
         parts.push("WRAP".to_string());
-    } else if clipped {
+    } else if ctx.clipped {
         parts.push(style.muted("w wrap"));
     }
-    if total_lines > 0 && view.end_line > view.first_line {
+    if ctx.total_lines > 0 && ctx.view.end_line > ctx.view.first_line {
         parts.push(style.muted(&format!(
-            "lines {}{}{} of {total_lines}",
-            view.first_line + 1,
+            "lines {}{}{} of {}",
+            ctx.view.first_line + 1,
             g.dash,
-            view.end_line
+            ctx.view.end_line,
+            ctx.total_lines
         )));
     }
     if let Some(query) = m.log_query.filter(|query| !query.is_empty()) {
@@ -329,8 +359,9 @@ fn log_pane_title(
     // A pane too narrow for the whole note keeps its short form, or none
     // rather than a cut `not …`; the parts after it are cut first.
     let frame_cells = 6;
-    let fits =
-        |parts: &[String]| visible_width(&parts[..=order_note].join("  ")) + frame_cells <= width;
+    let fits = |parts: &[String]| {
+        visible_width(&parts[..=order_note].join("  ")) + frame_cells <= ctx.width
+    };
     if m.log_view_mode == LogViewMode::All && !fits(&parts) {
         parts[order_note] = style.muted(MERGED_ORDER_NOTE_SHORT);
         if !fits(&parts) {
