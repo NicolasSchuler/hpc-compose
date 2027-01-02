@@ -579,7 +579,8 @@ const LAYERS: &[(&str, u8)] = &[
     // Layer 4: notifications and text status renderers.
     ("notify", 4),
     ("render_text", 4),
-    // Layer 5: tray menu model.
+    // Layer 5: CLI command transactions and tray menu model.
+    ("commands", 5),
     ("tray_menu", 5),
     // Layer 6: Linux tray backend.
     ("tray_linux", 6),

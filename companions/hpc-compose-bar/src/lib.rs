@@ -4,6 +4,7 @@
 
 #![warn(missing_docs, unreachable_pub)]
 
+pub mod commands;
 pub mod config;
 pub mod fetch_guard;
 pub(crate) mod fs_lock;

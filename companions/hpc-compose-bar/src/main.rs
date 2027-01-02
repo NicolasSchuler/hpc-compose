@@ -1,31 +1,23 @@
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::PathBuf;
 
-use anyhow::{Result, bail};
-use clap::{Parser, Subcommand, ValueEnum};
+use anyhow::Result;
+#[cfg(not(target_os = "linux"))]
+use anyhow::bail;
+use clap::{Parser, Subcommand};
 
+use hpc_compose_bar::commands::{
+    CopyOutcome, IconCommandOptions, JobTarget, OpenCommandOptions, PollCommandOptions,
+    RenderCommandOptions, RenderTarget, SnoozeCommandOptions, ack_job_command,
+    format_effective_config, run_add_command, run_copy_command, run_icon_command, run_open_command,
+    run_poll_command, run_render_command, snooze_job_command,
+};
 use hpc_compose_bar::config::{
-    AddProjectOptions, AddProjectOutcome, EffectiveConfigOutput, GlanceMode, add_project,
-    default_config_dir, default_config_toml, default_state_dir, load_config, load_projects,
+    AddProjectOptions, GlanceMode, default_config_dir, default_config_toml, default_state_dir,
+    load_config,
 };
-use hpc_compose_bar::fetch_guard::poll_all_projects_with_lock;
-use hpc_compose_bar::icons::{BlinkFrame, PetPose, render_icon_svg, render_pet_pose_svg};
-use hpc_compose_bar::launcher::{
-    HandOffTarget, copy_to_clipboard, format_shell_command_in_dir, launch_in_terminal,
-};
-use hpc_compose_bar::notify::{
-    PollAlertContext, SinkBinaries, dispatch_and_record_poll_alerts_with_lock, local_minute_of_day,
-    record_snooze_annotation,
-};
-use hpc_compose_bar::render_text::{
-    RenderOptions, render_swiftbar, render_tmux, render_waybar_json,
-};
-use hpc_compose_bar::sanitize::{validate_job_id, validate_remote_host, validate_safe_ident};
-use hpc_compose_bar::snapshot::{
-    BarSnapshot, Freshness, JobCardKey, StateLock, VisualAttention, demo_snapshot,
-    derive_pet_state, empty_offline_snapshot, job_cluster_key, load_seen_state, read_snapshot,
-    reduce_fleet, retain_transitions, save_seen_state, write_demo_snapshot, write_snapshot_atomic,
-};
+use hpc_compose_bar::icons::PetPose;
+use hpc_compose_bar::launcher::HandOffTarget;
+use hpc_compose_bar::snapshot::{Freshness, VisualAttention};
 
 #[derive(Parser)]
 #[command(
@@ -42,13 +34,6 @@ struct Cli {
     state_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Commands,
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum RenderTarget {
-    Tmux,
-    Swiftbar,
-    Waybar,
 }
 
 #[derive(Subcommand)]
@@ -211,75 +196,6 @@ enum Commands {
     },
 }
 
-fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-/// Refuse an incomplete target before persisting a mute for the wrong cluster.
-/// Jobs outside the current snapshot can still be marked by their exact key.
-fn snapshot_for_job(
-    state_dir: &Path,
-    job: &str,
-    profile: Option<&str>,
-    remote: Option<&str>,
-) -> Result<Option<BarSnapshot>> {
-    validate_job_id(job)?;
-    if let Some(p) = profile {
-        validate_safe_ident("profile", p)?;
-    }
-    if let Some(r) = remote {
-        validate_remote_host(r)?;
-    }
-    let snapshot = read_snapshot(state_dir).ok();
-    refuse_example_data(snapshot.as_ref())?;
-    if let Some(snapshot) = &snapshot
-        && snapshot.jobs.iter().any(|card| card.job_id == job)
-        && !snapshot.jobs.iter().any(|card| {
-            card.job_id == job
-                && card.profile.as_deref() == profile
-                && card.remote.as_deref() == remote
-        })
-    {
-        bail!(
-            "job {job} is listed on a different cluster. Supply its exact --profile and --remote when configured"
-        );
-    }
-    Ok(snapshot)
-}
-
-/// Example data (`poll --demo`) describes no real job: nothing about it may
-/// change monitoring state or reach a cluster.
-fn refuse_example_data(snapshot: Option<&BarSnapshot>) -> Result<()> {
-    if snapshot.is_some_and(|s| s.demo) {
-        bail!(
-            "snapshot.json shows example data from `poll --demo`; run `hpc-compose-bar poll` to return to your jobs first"
-        );
-    }
-    Ok(())
-}
-
-/// Refuses a hand-off to a job of the example data shown right now.
-fn refuse_example_job(state_dir: &Path, target: &HandOffTarget) -> Result<()> {
-    let Some(job) = target.job() else {
-        return Ok(());
-    };
-    let snapshot = read_snapshot(state_dir).ok().filter(|s| s.demo);
-    let is_example_job = snapshot.as_ref().is_some_and(|s| {
-        s.jobs.iter().any(|card| {
-            card.job_id == job
-                && card.profile.as_deref() == target.profile()
-                && card.remote.as_deref() == target.remote()
-        })
-    });
-    if is_example_job {
-        refuse_example_data(snapshot.as_ref())?;
-    }
-    Ok(())
-}
-
 fn main() -> Result<()> {
     let cli = Cli::parse();
     if matches!(
@@ -299,20 +215,9 @@ fn main() -> Result<()> {
     match cli.command {
         Commands::Config {
             print_defaults: false,
-            json: true,
+            json,
         } => {
-            let output = EffectiveConfigOutput::from_config(&cfg_dir.join("config.toml"), &config);
-            println!("{}", serde_json::to_string_pretty(&output)?);
-        }
-        Commands::Config {
-            print_defaults: false,
-            json: false,
-        } => {
-            println!(
-                "# Effective config from {}",
-                cfg_dir.join("config.toml").display()
-            );
-            print!("{}", toml::to_string_pretty(&config)?);
+            print!("{}", format_effective_config(&cfg_dir, &config, json)?);
         }
         Commands::Config {
             print_defaults: true,
@@ -326,7 +231,7 @@ fn main() -> Result<()> {
             remote,
             dry_run,
         } => {
-            let outcome = add_project(
+            let out = run_add_command(
                 &cfg_dir,
                 &AddProjectOptions {
                     path: path.unwrap_or_else(|| PathBuf::from(".")),
@@ -337,45 +242,7 @@ fn main() -> Result<()> {
                     dry_run,
                 },
             )?;
-            match outcome {
-                AddProjectOutcome::Added {
-                    project,
-                    projects_path,
-                } => {
-                    let mut details = vec![project.project_root.display().to_string()];
-                    if let Some(cf) = project.configured_compose_file() {
-                        details.push(cf.to_string());
-                    }
-                    if let Some(p) = project.profile.as_deref() {
-                        details.push(format!("profile={p}"));
-                    }
-                    if let Some(r) = project.remote.as_deref() {
-                        details.push(format!("remote={r}"));
-                    }
-                    println!(
-                        "Added project '{}' ({}) to {}",
-                        project.alias,
-                        details.join(", "),
-                        projects_path.display()
-                    );
-                }
-                AddProjectOutcome::AlreadyTracked {
-                    existing_alias,
-                    projects_path,
-                } => {
-                    println!(
-                        "Already tracked as '{existing_alias}' in {}",
-                        projects_path.display()
-                    );
-                }
-                AddProjectOutcome::DryRun {
-                    entry_toml,
-                    projects_path,
-                    ..
-                } => {
-                    print!("# Would add to {}\n{entry_toml}", projects_path.display());
-                }
-            }
+            print!("{out}");
         }
         Commands::Poll {
             demo,
@@ -383,65 +250,18 @@ fn main() -> Result<()> {
             json,
             no_desktop_notify,
         } => {
-            let lock = StateLock::acquire(&state_dir)?;
-            let snap = if demo {
-                // Demo jobs are fabricated, so they never reach real alert
-                // sinks, and the real snapshot is set aside, not replaced.
-                let s = demo_snapshot(now_unix());
-                write_demo_snapshot(&state_dir, &s)?;
-                s
-            } else {
-                let registry = load_projects(&cfg_dir)?;
-                let mut outcome =
-                    poll_all_projects_with_lock(&config, &registry, &state_dir, manual, &lock)?;
-                // After every poll, also one without new transitions: that
-                // is when alerts held back earlier are delivered. The alerts
-                // released are added to the snapshot as `banner_alerts`.
-                let bins = SinkBinaries::system_defaults();
-                if let Err(err) = dispatch_and_record_poll_alerts_with_lock(
-                    &PollAlertContext {
-                        config: &config,
-                        state_dir: &state_dir,
-                        local_minute: local_minute_of_day(),
-                        desktop: !no_desktop_notify,
-                        bins: &bins,
-                    },
-                    &mut outcome,
-                    &lock,
-                ) {
-                    // snapshot.json is already written; report without failing the poll.
-                    eprintln!("hpc-compose-bar: alert dispatch failed: {err:#}");
-                }
-                outcome.snapshot
-            };
-            drop(lock);
-            if json {
-                println!("{}", serde_json::to_string_pretty(&snap)?);
-            } else if manual {
-                let projects_n = if demo {
-                    snap.sessions.len()
-                } else {
-                    snap.projects.len()
-                };
-                let jobs_n = snap.jobs.len();
-                let attn_n = snap.counts.action_required;
-                let degraded_n = snap.counts.degraded;
-                let attention_summary = if degraded_n > 0 {
-                    format!("{attn_n} need attention, {degraded_n} degraded")
-                } else {
-                    format!("{attn_n} need attention")
-                };
-                let snapshot_path = state_dir.join("snapshot.json");
-                println!(
-                    "Polled {projects_n} {}: {jobs_n} {} ({attention_summary}). Wrote {}",
-                    if projects_n == 1 {
-                        "project"
-                    } else {
-                        "projects"
-                    },
-                    if jobs_n == 1 { "job" } else { "jobs" },
-                    snapshot_path.display()
-                );
+            if let Some(out) = run_poll_command(
+                &cfg_dir,
+                &state_dir,
+                &config,
+                &PollCommandOptions {
+                    demo,
+                    manual,
+                    json,
+                    no_desktop_notify,
+                },
+            )? {
+                print!("{out}");
             }
         }
         Commands::Render {
@@ -453,43 +273,19 @@ fn main() -> Result<()> {
             ascii,
             demo,
         } => {
-            let now = now_unix();
-            let snap = if demo {
-                demo_snapshot(now)
-            } else {
-                match read_snapshot(&state_dir) {
-                    Ok(s) => s,
-                    Err(_) => {
-                        if matches!(target, RenderTarget::Tmux) {
-                            println!("hpc?");
-                            return Ok(());
-                        }
-                        empty_offline_snapshot(now)
-                    }
-                }
-            };
-            let mode = glance.unwrap_or(config.glance_mode);
-            let use_pet = pet || config.pet_enabled;
-            let out = match target {
-                RenderTarget::Tmux => render_tmux(
-                    &snap,
-                    now,
-                    RenderOptions {
-                        mode,
-                        styled,
-                        light_theme: light,
-                        pet: use_pet,
-                        ascii,
-                    },
-                ),
-                RenderTarget::Swiftbar => {
-                    let self_bin = std::env::current_exe()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|_| "hpc-compose-bar".to_string());
-                    render_swiftbar(&snap, now, mode, use_pet, ascii, &self_bin)
-                }
-                RenderTarget::Waybar => render_waybar_json(&snap, now, mode, use_pet, ascii),
-            };
+            let out = run_render_command(
+                &state_dir,
+                &config,
+                &RenderCommandOptions {
+                    target,
+                    glance,
+                    styled,
+                    light,
+                    pet,
+                    ascii,
+                    demo,
+                },
+            );
             println!("{out}");
         }
         Commands::Icon {
@@ -499,17 +295,16 @@ fn main() -> Result<()> {
             pose,
             blink_frame,
         } => {
-            let blink = match blink_frame {
-                Some(1) => Some(BlinkFrame::SquashOld),
-                Some(2) => Some(BlinkFrame::ClosedNew),
-                Some(3) => Some(BlinkFrame::SquashNew),
-                _ => None,
-            };
-            let svg = match pose {
-                Some(pose) => render_pet_pose_svg(state, freshness, pose, blink),
-                None => render_icon_svg(state, freshness, pet, blink),
-            };
-            print!("{svg}");
+            print!(
+                "{}",
+                run_icon_command(&IconCommandOptions {
+                    state,
+                    freshness,
+                    pet,
+                    pose,
+                    blink_frame,
+                })
+            );
         }
         Commands::Open {
             target,
@@ -517,105 +312,44 @@ fn main() -> Result<()> {
             json,
             expect_command,
         } => {
-            refuse_example_job(&state_dir, &target)?;
-            let argv = target.argv(&config.hpc_compose_bin, &state_dir)?;
-            let root = target.project_root.as_deref();
-            let command = format_shell_command_in_dir(root, &argv)?;
-            anyhow::ensure!(
-                expect_command.is_none_or(|expected| expected == command),
-                "the selected command changed since preview. Check the target and try again"
-            );
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&target.preview(&argv, &command))?
-                );
-                return Ok(());
+            if let Some(out) = run_open_command(
+                &state_dir,
+                &config,
+                &OpenCommandOptions {
+                    target,
+                    dry_run,
+                    json,
+                    expect_command,
+                },
+            )? {
+                print!("{out}");
             }
-            for warning in target.target_warnings() {
-                eprintln!("hpc-compose-bar: warning: {warning}");
+        }
+        Commands::Copy { target } => match run_copy_command(&state_dir, &config, &target)? {
+            CopyOutcome::Copied { command, backend } => {
+                println!("{command} (clipboard: {backend})");
             }
-            if dry_run {
+            CopyOutcome::ClipboardUnavailable { command, error } => {
+                // The command stays selectable on stdout; the failure is
+                // reported, not passed off as a copy.
                 println!("{command}");
-            } else {
-                launch_in_terminal(config.terminal.as_deref(), root, &argv)?;
+                eprintln!("hpc-compose-bar: not copied: {error}");
+                std::process::exit(1);
             }
-        }
-        Commands::Copy { target } => {
-            refuse_example_job(&state_dir, &target)?;
-            let argv = target.argv(&config.hpc_compose_bin, &state_dir)?;
-            let cmd = format_shell_command_in_dir(target.project_root.as_deref(), &argv)?;
-            for warning in target.target_warnings() {
-                eprintln!("hpc-compose-bar: warning: {warning}");
-            }
-            match copy_to_clipboard(&cmd) {
-                Ok(backend) => println!("{cmd} (clipboard: {backend})"),
-                Err(err) => {
-                    // The command stays selectable on stdout; the failure is
-                    // reported, not passed off as a copy.
-                    println!("{cmd}");
-                    eprintln!("hpc-compose-bar: not copied: {err:#}");
-                    std::process::exit(1);
-                }
-            }
-        }
+        },
         Commands::Ack {
             job,
             profile,
             remote,
         } => {
-            let _lock = StateLock::acquire(&state_dir)?;
-            let snapshot =
-                snapshot_for_job(&state_dir, &job, profile.as_deref(), remote.as_deref())?;
-            let target_cluster = job_cluster_key(profile.as_deref(), remote.as_deref());
-            if let Some(card) = snapshot.as_ref().and_then(|snap| {
-                snap.jobs
-                    .iter()
-                    .find(|card| card.job_id == job && card.cluster_key() == target_cluster)
-            }) && !card.terminal
-            {
-                bail!(
-                    "job {job} is still {}: an acknowledgment is for the outcome of a finished job, and this one has none yet",
-                    card.scheduler_state.to_lowercase()
-                );
-            }
-            let target_key = JobCardKey::new(profile.as_deref(), remote.as_deref(), &job);
-            let mut seen = load_seen_state(&state_dir);
-            seen.mark_job_seen(target_key);
-            save_seen_state(&state_dir, &seen)?;
-            let card_key = target_key.encode();
-            if let Some(mut snap) = snapshot {
-                let mut changed = false;
-                for card in &mut snap.jobs {
-                    if card.terminal
-                        && card.job_id == job
-                        && card.cluster_key() == target_cluster
-                        && (!card.seen || card.attention != VisualAttention::None)
-                    {
-                        card.seen = true;
-                        card.attention = VisualAttention::None;
-                        changed = true;
-                    }
-                }
-                let before_alerts = snap.banner_alerts.len();
-                snap.banner_alerts
-                    .retain(|alert| alert.job_card_key.as_deref() != Some(card_key.as_str()));
-                if snap.banner_alerts.len() != before_alerts {
-                    changed = true;
-                }
-                if changed {
-                    let now = now_unix();
-                    let retained = retain_transitions(&[], Some(&snap), &snap.jobs, now);
-                    snap.transitions = retained;
-                    // An acknowledgment changes attention, not how current
-                    // the data is: the poll's freshness stays.
-                    let (worst_attention, _, counts) = reduce_fleet(&snap.jobs, &snap.sessions);
-                    snap.worst_attention = worst_attention;
-                    snap.counts = counts;
-                    snap.pet_state = Some(derive_pet_state(&snap, now));
-                    write_snapshot_atomic(&state_dir, &snap)?;
-                }
-            }
+            ack_job_command(
+                &state_dir,
+                &JobTarget {
+                    job,
+                    profile,
+                    remote,
+                },
+            )?;
         }
         Commands::Snooze {
             job,
@@ -624,51 +358,18 @@ fn main() -> Result<()> {
             job_root,
             minutes,
         } => {
-            let now = now_unix();
-            let until = now.saturating_add(minutes.saturating_mul(60));
-            let _lock = StateLock::acquire(&state_dir)?;
-            let snapshot =
-                snapshot_for_job(&state_dir, &job, profile.as_deref(), remote.as_deref())?;
-            let target_cluster = job_cluster_key(profile.as_deref(), remote.as_deref());
-            if let Some(card) = snapshot.as_ref().and_then(|snap| {
-                snap.jobs
-                    .iter()
-                    .find(|card| card.job_id == job && card.cluster_key() == target_cluster)
-            }) && card.terminal
-            {
-                bail!(
-                    "job {job} has already finished ({}): snoozing is for active jobs; use `hpc-compose-bar ack` instead",
-                    card.scheduler_state.to_lowercase()
-                );
-            }
-            let target_key = JobCardKey::new(profile.as_deref(), remote.as_deref(), &job);
-            let mut seen = load_seen_state(&state_dir);
-            seen.set_job_snooze(target_key, until);
-            seen.prune_expired_snoozes(now);
-            save_seen_state(&state_dir, &seen)?;
-            let card_key = target_key.encode();
-            if let Some(mut snap) = snapshot {
-                for card in &mut snap.jobs {
-                    if card.job_id == job && card.cluster_key() == target_cluster {
-                        card.snoozed_until_unix = (until > now).then_some(until);
-                    }
-                }
-                if until > now {
-                    snap.banner_alerts.retain(|alert| {
-                        alert.urgent || alert.job_card_key.as_deref() != Some(card_key.as_str())
-                    });
-                    snap.transitions.retain(|transition| {
-                        transition.urgent || transition.card_key() != card_key
-                    });
-                }
-                snap.snoozed_until_unix = seen.active_snooze_until(now);
-                write_snapshot_atomic(&state_dir, &snap)?;
-            }
-            if until > now
-                && let Some(job_root) = job_root
-            {
-                record_snooze_annotation(&job_root, &job, now, until)?;
-            }
+            snooze_job_command(
+                &state_dir,
+                &SnoozeCommandOptions {
+                    target: JobTarget {
+                        job,
+                        profile,
+                        remote,
+                    },
+                    job_root,
+                    minutes,
+                },
+            )?;
         }
         Commands::Tray { pet, light, demo } => {
             #[cfg(target_os = "linux")]

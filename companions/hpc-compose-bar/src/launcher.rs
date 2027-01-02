@@ -71,7 +71,7 @@ impl HandOffAction {
 }
 
 /// Common selection for terminal and clipboard actions.
-#[derive(Args)]
+#[derive(Debug, Clone, Args)]
 pub struct HandOffTarget {
     /// Read-only or mutating hpc-compose action to open or copy
     #[arg(long, value_enum)]
