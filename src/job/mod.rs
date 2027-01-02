@@ -169,12 +169,12 @@ pub mod measurements {
     };
     // Declared phases of a record, for the declared-idle windows `insight` derives.
     pub(crate) use super::app_metrics::{AppMetricSeries, load_app_metrics_for_record};
-    pub(crate) use super::phases::load_declared_phases_for_record;
     pub use super::phases::{
         LivePhaseOverlayItem, LivePhaseStrip, LivePhaseStripItem, LivePhaseStripItemState,
         PhaseConservationSummary, PhaseSourceKind, PhaseTelemetryReport, PhaseTelemetryRow,
         build_phase_telemetry_report_bounded_in_window,
     };
+    pub(crate) use super::phases::{load_declared_phases_for_record, reconstruct_phase_strip};
     pub use super::sampler_protocol::load_collector_coverage_summaries;
     pub(crate) use super::sampler_protocol::{
         CURRENT_SAMPLER_PROTOCOL, CpuSampleRow, GpuDeviceSampleRow, MigCoveredParents,

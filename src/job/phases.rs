@@ -338,6 +338,45 @@ pub(super) fn build_live_phase_strip_from_events(
     };
 
     let timeline = reconstruct_declared_timeline(&declared, events, obs_end, terminal);
+    let (strip, signals) = live_phase_strip_and_signals_from_timeline(&timeline, obs_end);
+    (Some(strip), signals)
+}
+
+/// Reconstructs the live or replay [`LivePhaseStrip`] as of `cursor_unix`
+/// (optionally filtered to one requeue `attempt`), sharing the exact same
+/// timeline state machine as [`build_live_phase_strip_from_events`].
+///
+/// Event-only phases appearing anywhere in `events` for the selected attempt
+/// are pre-seeded so upcoming phases render as [`LivePhaseStripItemState::Pending`]
+/// before they are entered during DVR replay.
+#[must_use]
+pub(crate) fn reconstruct_phase_strip(
+    declared: &[PhaseSpec],
+    events: &[JobEvent],
+    attempt: Option<u32>,
+    cursor_unix: u64,
+    terminal: bool,
+) -> Option<LivePhaseStrip> {
+    let has_any_phase_events = events.iter().any(|ev| ev.kind.starts_with("phase."));
+    if declared.is_empty() && !has_any_phase_events {
+        return None;
+    }
+    let timeline = reconstruct_declared_timeline_at(
+        declared,
+        events,
+        attempt,
+        Some(cursor_unix),
+        cursor_unix,
+        terminal,
+    );
+    let (strip, _) = live_phase_strip_and_signals_from_timeline(&timeline, cursor_unix);
+    Some(strip)
+}
+
+fn live_phase_strip_and_signals_from_timeline(
+    timeline: &DeclaredTimeline,
+    obs_end: u64,
+) -> (LivePhaseStrip, PhaseAttentionSignals) {
     let mut main_phases = Vec::new();
     let mut active_overlays = Vec::new();
     let mut signals = PhaseAttentionSignals::default();
@@ -408,10 +447,10 @@ pub(super) fn build_live_phase_strip_from_events(
     }
 
     (
-        Some(LivePhaseStrip {
+        LivePhaseStrip {
             main_phases,
             active_overlays,
-        }),
+        },
         signals,
     )
 }
@@ -924,6 +963,17 @@ fn reconstruct_declared_timeline(
     obs_end: u64,
     terminal: bool,
 ) -> DeclaredTimeline {
+    reconstruct_declared_timeline_at(declared, events, None, None, obs_end, terminal)
+}
+
+fn reconstruct_declared_timeline_at(
+    declared: &[PhaseSpec],
+    events: &[JobEvent],
+    attempt: Option<u32>,
+    cursor_unix: Option<u64>,
+    obs_end: u64,
+    terminal: bool,
+) -> DeclaredTimeline {
     let mut entries: Vec<DeclaredPhaseEntry> = declared
         .iter()
         .map(|spec| DeclaredPhaseEntry {
@@ -954,25 +1004,23 @@ fn reconstruct_declared_timeline(
         .map(|(i, e)| (e.name.clone(), i))
         .collect();
 
-    for ev in events {
-        if !ev.kind.starts_with("phase.") {
-            continue;
-        }
-        let Some(phase_name) = ev.phase.as_deref() else {
-            continue;
-        };
-        let track = ev
-            .track
-            .as_deref()
-            .unwrap_or(DEFAULT_PHASE_TRACK)
-            .to_string();
-        let idx = if let Some(&existing) = index_by_name.get(phase_name) {
-            existing
-        } else {
+    let seed_event_phase =
+        |ev: &JobEvent,
+         entries: &mut Vec<DeclaredPhaseEntry>,
+         index_by_name: &mut BTreeMap<String, usize>| {
+            let phase_name = ev.phase.as_deref()?;
+            if let Some(&existing) = index_by_name.get(phase_name) {
+                return Some(existing);
+            }
+            let track = ev
+                .track
+                .as_deref()
+                .unwrap_or(DEFAULT_PHASE_TRACK)
+                .to_string();
             let new_idx = entries.len();
             entries.push(DeclaredPhaseEntry {
                 name: phase_name.to_string(),
-                track: track.clone(),
+                track,
                 intervals: Vec::new(),
                 iteration_count: 0,
                 expect_count: None,
@@ -991,7 +1039,35 @@ fn reconstruct_declared_timeline(
                 max_boundary_uncertainty: 0,
             });
             index_by_name.insert(phase_name.to_string(), new_idx);
-            new_idx
+            Some(new_idx)
+        };
+
+    // When replaying at an intermediate cursor, pre-seed event-only phase names
+    // from the whole selected attempt so upcoming phases render as Pending.
+    if cursor_unix.is_some() {
+        for ev in events {
+            if !ev.kind.starts_with("phase.") {
+                continue;
+            }
+            if attempt.is_some_and(|att| ev.attempt != att) {
+                continue;
+            }
+            let _ = seed_event_phase(ev, &mut entries, &mut index_by_name);
+        }
+    }
+
+    for ev in events {
+        if !ev.kind.starts_with("phase.") {
+            continue;
+        }
+        if attempt.is_some_and(|att| ev.attempt != att) {
+            continue;
+        }
+        if cursor_unix.is_some_and(|cursor| ev.ts_unix > cursor) {
+            continue;
+        }
+        let Some(idx) = seed_event_phase(ev, &mut entries, &mut index_by_name) else {
+            continue;
         };
 
         let entry_track = entries[idx].track.clone();
@@ -3391,5 +3467,97 @@ slurm:
             .unwrap();
         assert!(teardown_no_cov.unobserved);
         assert_eq!(teardown_no_cov.gpu_util_pct, None);
+    }
+
+    #[test]
+    fn reconstruct_phase_strip_preseeds_upcoming_event_phases_filters_attempts_and_matches_live() {
+        let mk_ev = |seq: u64,
+                     ts_unix: u64,
+                     attempt: u32,
+                     kind: &str,
+                     phase: &str,
+                     track: Option<&str>,
+                     warn_after: Option<u64>| JobEvent {
+            seq,
+            ts_unix,
+            attempt,
+            kind: kind.to_string(),
+            service: None,
+            log_offset: None,
+            exit_code: None,
+            signal: None,
+            stop_reason: None,
+            job_status: None,
+            node: None,
+            phase: Some(phase.to_string()),
+            track: track.map(str::to_string),
+            phase_iteration: None,
+            not_before_unix: None,
+            trigger_type: None,
+            elapsed_seconds: None,
+            warn_after_seconds: warn_after,
+            min_seconds: None,
+            request_id: None,
+            restart_count: None,
+            failure_restart_count: None,
+            backoff_seconds: None,
+            backoff_until_unix: None,
+            is_resume: None,
+        };
+
+        let events = vec![
+            // Prior attempt 0 phase should be excluded when filtering to attempt 1.
+            mk_ev(1, 900, 0, "phase.entered", "stale_attempt", None, None),
+            mk_ev(2, 1000, 1, "phase.entered", "load", None, Some(15)),
+            mk_ev(3, 1020, 1, "phase.entered", "train", None, Some(60)),
+            mk_ev(4, 1025, 1, "phase.entered", "ckpt", Some("io"), None),
+            mk_ev(5, 1040, 1, "phase.exited", "ckpt", Some("io"), None),
+            mk_ev(6, 1050, 1, "phase.exited", "train", None, None),
+        ];
+
+        // At cursor 1010 (attempt 1): `load` is Active, upcoming `train` is Pending,
+        // and attempt 0's `stale_attempt` is absent.
+        let early = reconstruct_phase_strip(&[], &events, Some(1), 1010, false)
+            .expect("strip at cursor 1010");
+        assert!(
+            early.main_phases.iter().all(|p| p.name != "stale_attempt"),
+            "attempt filter must exclude earlier attempt phases"
+        );
+        assert_eq!(early.main_phases.len(), 2);
+        assert_eq!(early.main_phases[0].name, "load");
+        assert_eq!(early.main_phases[0].state, LivePhaseStripItemState::Active);
+        assert_eq!(early.main_phases[0].elapsed_seconds, Some(10));
+        assert_eq!(early.main_phases[1].name, "train");
+        assert_eq!(early.main_phases[1].state, LivePhaseStripItemState::Pending);
+        assert_eq!(early.main_phases[1].elapsed_seconds, None);
+        assert!(early.active_overlays.is_empty());
+
+        // At cursor 1030: `load` completed with overrun (20s >= 15s), `train` is Active,
+        // and non-main overlay `ckpt` is active on track `io`.
+        let mid = reconstruct_phase_strip(&[], &events, Some(1), 1030, false)
+            .expect("strip at cursor 1030");
+        assert_eq!(
+            mid.main_phases[0].state,
+            LivePhaseStripItemState::CompletedOverrun
+        );
+        assert_eq!(mid.main_phases[0].elapsed_seconds, Some(20));
+        assert_eq!(mid.main_phases[1].state, LivePhaseStripItemState::Active);
+        assert_eq!(mid.main_phases[1].elapsed_seconds, Some(10));
+        assert_eq!(mid.active_overlays.len(), 1);
+        assert_eq!(mid.active_overlays[0].track, "io");
+        assert_eq!(mid.active_overlays[0].name, "ckpt");
+        assert_eq!(mid.active_overlays[0].elapsed_seconds, 5);
+
+        // At terminal end (1050), replay strip matches live timeline reconstruction identically.
+        let att1_events: Vec<JobEvent> = events
+            .iter()
+            .filter(|ev| ev.attempt == 1)
+            .cloned()
+            .collect();
+        let terminal_replay = reconstruct_phase_strip(&[], &events, Some(1), 1050, true)
+            .expect("terminal replay strip");
+        let timeline = reconstruct_declared_timeline(&[], &att1_events, 1050, true);
+        let (live_strip, _) = live_phase_strip_and_signals_from_timeline(&timeline, 1050);
+        assert_eq!(terminal_replay, live_strip);
     }
 }
