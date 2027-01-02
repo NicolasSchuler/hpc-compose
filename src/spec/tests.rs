@@ -343,9 +343,16 @@ fn effective_config_maps_every_slurm_field_with_no_silent_drop() {
         "/src/spec/effective.rs"
     ))
     .expect("effective source");
-    let slurm_source =
-        fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/spec/slurm.rs"))
-            .expect("slurm source");
+    let allocation_source = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/spec/slurm/allocation.rs"
+    ))
+    .expect("slurm allocation source");
+    let service_source = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/spec/slurm/service.rs"
+    ))
+    .expect("slurm service source");
     let body = {
         let impl_start = effective_source
             .find("impl ComposeSpec {")
@@ -367,7 +374,7 @@ fn effective_config_maps_every_slurm_field_with_no_silent_drop() {
     //  - software_env: #[serde(skip)] internal field, surfaced at the spec level.
     //  - cache_dir:    replaced by the resolved `cache_dir` parameter.
     let slurm_exempt = ["software_env", "cache_dir"];
-    for field in struct_field_names(&slurm_source, "pub struct SlurmConfig {") {
+    for field in struct_field_names(&allocation_source, "pub struct SlurmConfig {") {
         if slurm_exempt.contains(&field.as_str()) {
             continue;
         }
@@ -386,7 +393,7 @@ fn effective_config_maps_every_slurm_field_with_no_silent_drop() {
     //  - software_env: #[serde(skip)] internal field.
     //  - failure_policy: derived from the normalized failure policies, not the raw field.
     let service_exempt = ["software_env", "failure_policy"];
-    for field in struct_field_names(&slurm_source, "pub struct ServiceSlurmConfig {") {
+    for field in struct_field_names(&service_source, "pub struct ServiceSlurmConfig {") {
         if service_exempt.contains(&field.as_str()) {
             continue;
         }
