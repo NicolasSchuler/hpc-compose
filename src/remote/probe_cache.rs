@@ -155,7 +155,7 @@ pub(super) fn read_probe_cache_in(
     #[cfg(not(unix))]
     let raw = fs::read_to_string(&path).ok()?;
     let entry: ProbeCacheEntry = serde_json::from_str(&raw).ok()?;
-    let now = hpc_compose::time_util::unix_timestamp_now();
+    let now = crate::time_util::unix_timestamp_now();
     if entry.checked_at_unix > now.saturating_add(60)
         || now.saturating_sub(entry.checked_at_unix) > PROBE_CACHE_TTL_SECONDS
     {
@@ -237,10 +237,10 @@ pub(super) fn write_probe_cache_in(
     let entry = ProbeCacheEntry {
         path: binary.path.clone(),
         version: binary.version,
-        checked_at_unix: hpc_compose::time_util::unix_timestamp_now(),
+        checked_at_unix: crate::time_util::unix_timestamp_now(),
     };
     if let Ok(bytes) = serde_json::to_vec(&entry) {
-        let _ = hpc_compose::secure_io::write_atomic(&path, &bytes, true);
+        let _ = crate::secure_io::write_atomic(&path, &bytes, true);
     }
 }
 
@@ -270,11 +270,11 @@ pub(super) fn invalidate_probe_cache_for_socket_in(
 
 /// The login node's resolved `hpc-compose`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct RemoteBinary {
+pub(crate) struct RemoteBinary {
     /// Invocation path, e.g. `/home/u/.local/bin/hpc-compose`.
-    pub(super) path: String,
+    pub(crate) path: String,
     /// Parsed version; `None` when the printed `--version` was unrecognizable.
-    pub(super) version: Option<(u64, u64, u64)>,
+    pub(crate) version: Option<(u64, u64, u64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -395,7 +395,7 @@ mod tests {
         fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).expect("chmod 600");
 
         // Expired TTL (> 600s old) rejected.
-        let now = hpc_compose::time_util::unix_timestamp_now();
+        let now = crate::time_util::unix_timestamp_now();
         let expired_entry = ProbeCacheEntry {
             path: bin.path.clone(),
             version: bin.version,

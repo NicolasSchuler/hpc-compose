@@ -1199,7 +1199,7 @@ pub(crate) fn jobs_list_all_profiles(
                 .login_user
                 .as_deref()
                 .or(settings.defaults.login_user.as_deref());
-            let host = super::remote::apply_login_user(raw_host, login_user, env_user.as_deref());
+            let host = crate::remote::apply_login_user(raw_host, login_user, env_user.as_deref());
             let profile_ssh_bin = profile.binaries.ssh.as_deref().unwrap_or(ssh_bin);
             let ssh_opts = if !profile.ssh_opts.is_empty() {
                 profile.ssh_opts.as_slice()
@@ -1210,7 +1210,7 @@ pub(crate) fn jobs_list_all_profiles(
                 .remote_dir
                 .as_deref()
                 .or(settings.defaults.remote_dir.as_deref());
-            let stage = super::remote::remote_stage_path_with_base(&settings_base, remote_dir);
+            let stage = crate::remote::remote_stage_path_with_base(&settings_base, remote_dir);
             let mut remote_args = vec![
                 "jobs".to_string(),
                 "list".to_string(),
@@ -1232,7 +1232,7 @@ pub(crate) fn jobs_list_all_profiles(
                 remote_args.push("--limit".to_string());
                 remote_args.push(limit.to_string());
             }
-            match super::remote::run_remote_host_command_capture_with_options(
+            match crate::remote::run_remote_host_command_capture_with_options(
                 profile_ssh_bin,
                 &host,
                 Some(&stage),
@@ -1240,7 +1240,7 @@ pub(crate) fn jobs_list_all_profiles(
                 &remote_args,
                 mux_only,
             ) {
-                super::remote::RemoteHostCaptureOutcome::Ok(stdout) => {
+                crate::remote::RemoteHostCaptureOutcome::Ok(stdout) => {
                     match serde_json::from_str::<RemoteJobsListEnvelope>(&stdout) {
                         Ok(parsed) => {
                             profile_results.push(output::contract::RemoteProfileJobsEntry {
@@ -1268,7 +1268,7 @@ pub(crate) fn jobs_list_all_profiles(
                         }
                     }
                 }
-                super::remote::RemoteHostCaptureOutcome::VersionSkew(msg) => {
+                crate::remote::RemoteHostCaptureOutcome::VersionSkew(msg) => {
                     profile_results.push(output::contract::RemoteProfileJobsEntry {
                         profile: profile_name.clone(),
                         login_host: host,
@@ -1279,16 +1279,10 @@ pub(crate) fn jobs_list_all_profiles(
                         jobs: Vec::new(),
                     });
                 }
-                super::remote::RemoteHostCaptureOutcome::Unreachable {
-                    detail,
-                    reason_kind,
-                } => {
-                    let freshness = match reason_kind.as_deref() {
-                        Some("auth_required") => {
+                crate::remote::RemoteHostCaptureOutcome::Unreachable { detail, reason } => {
+                    let freshness = match reason {
+                        crate::remote::RemoteUnreachableReason::AuthRequired => {
                             Some(hpc_compose::job::diagnosis::FreshnessLevel::AuthRequired)
-                        }
-                        Some("network" | "timeout") => {
-                            Some(hpc_compose::job::diagnosis::FreshnessLevel::Offline)
                         }
                         _ => Some(hpc_compose::job::diagnosis::FreshnessLevel::Offline),
                     };
@@ -1296,7 +1290,7 @@ pub(crate) fn jobs_list_all_profiles(
                         profile: profile_name.clone(),
                         login_host: host,
                         status: "unreachable".to_string(),
-                        reason_kind,
+                        reason_kind: Some(reason.as_str().to_string()),
                         freshness,
                         error: Some(detail),
                         jobs: Vec::new(),

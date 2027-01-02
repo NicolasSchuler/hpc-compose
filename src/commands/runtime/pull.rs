@@ -19,8 +19,8 @@ use hpc_compose::job::{
     repository::load_submission_record,
 };
 
-use super::ssh_hint::{OTP_MULTIPLEX_NOTE, control_master_opts_str};
 use crate::output::runtime::PullOutput;
+use crate::remote::{OTP_MULTIPLEX_NOTE, control_master_opts_str};
 use crate::{output, term};
 
 /// Build the cluster-side path label and the rsync command `pull` suggests.

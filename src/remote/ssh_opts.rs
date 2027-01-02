@@ -1,9 +1,9 @@
-//! Shared SSH connection-multiplexing helpers for the laptop-facing commands
-//! (`reach`, `pull`, `notebook`). Emitting identical ControlMaster options
-//! everywhere keeps a per-session OTP/2FA prompt down to a single
-//! authentication that is then reused across tunnels and transfers.
+//! Shared SSH connection-multiplexing helpers for remote-facing commands
+//! (`up --remote`, `remote`, `reach`, `pull`, `notebook`). Emitting identical
+//! ControlMaster options everywhere keeps a per-session OTP/2FA prompt down to
+//! a single authentication that is then reused across tunnels and transfers.
 
-/// ssh options that establish (and reuse) one master connection, so a login
+/// SSH options that establish (and reuse) one master connection, so a login
 /// node requiring an OTP authenticates once within `ControlPersist`. Kept as an
 /// array so it can be spread into `Command` args verbatim.
 pub(crate) const CONTROL_MASTER_SSH_OPTS: [&str; 6] = [
@@ -15,7 +15,7 @@ pub(crate) const CONTROL_MASTER_SSH_OPTS: [&str; 6] = [
     "ControlPersist=10m",
 ];
 
-/// Fail-closed ssh options for non-interactive mux-only polling (`--mux-only` /
+/// Fail-closed SSH options for non-interactive mux-only polling (`--mux-only` /
 /// `HPC_COMPOSE_REMOTE_MUX_ONLY=1`). Prepended ahead of `CONTROL_MASTER_SSH_OPTS`
 /// so OpenSSH's first-value-wins precedence forces reuse of an existing
 /// ControlMaster socket and executes `ProxyCommand=false` locally (0 network
@@ -31,7 +31,7 @@ pub(crate) const FAIL_CLOSED_MUX_ONLY_SSH_OPTS: [&str; 8] = [
     "ConnectTimeout=5",
 ];
 
-/// ssh options that neutralize an interactive Host alias for non-interactive
+/// SSH options that neutralize an interactive Host alias for non-interactive
 /// automation. A `~/.ssh/config` block tailored for human use (e.g.
 /// `RemoteCommand tmux new -A ...` + `RequestTTY yes`) otherwise hijacks the
 /// commands `up --remote` runs (`mkdir`, the version probe, the delegated `up`):

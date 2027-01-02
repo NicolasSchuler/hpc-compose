@@ -16,8 +16,8 @@ use hpc_compose::spec::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::ssh_hint::{OTP_MULTIPLEX_NOTE, ssh_forward_command};
 use crate::output::runtime::NotebookConnectionOutput;
+use crate::remote::{OTP_MULTIPLEX_NOTE, ssh_forward_command};
 use crate::term::StyleContext;
 
 /// Which interactive server preset to launch.

@@ -1,9 +1,9 @@
-//! Relay the delegated process output while retaining the scheduler acknowledgement.
+//! Relay delegated remote process output while retaining the scheduler
+//! submission acknowledgement.
 
 use crate::domain::extract_human_sbatch_job_id;
 use anyhow::{Context, Result};
-use std::io;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::process::{Command, Stdio};
 
 /// Runs the delegated `up` over ssh, relaying its stdout and stderr back live
@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 /// result line (`✓ Job <id> submitted`, `+ Job <id> submitted` in ASCII mode)
 /// or from raw sbatch chatter (`Submitted batch job <id>`), which the remote
 /// `up` echoes on stderr; a stdout match wins over a stderr one.
-pub(super) fn run_delegate_capturing_job_id(
+pub(crate) fn run_delegate_capturing_job_id(
     ssh_bin: &str,
     ssh_args: &[String],
 ) -> Result<(std::process::ExitStatus, Option<String>)> {

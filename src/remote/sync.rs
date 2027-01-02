@@ -1,21 +1,20 @@
-//! Construct, preview and execute the same rsync operation with project protection rules.
+//! Construct, preview, and execute rsync project mirrors with remote-output
+//! protection rules without depending on CLI or presentation layers.
 
 use super::install::parse_version;
 use super::staging::{lexical_join, warn_volumes_outside_stage};
 use crate::memory::format_binary_bytes;
-use crate::progress::ProgressReporter;
 use crate::shell_quote;
-use crate::term::StyleContext;
+use crate::spec::ComposeSpec;
 use anyhow::{Context, Result};
-use hpc_compose::context::ResolvedContext;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 /// Builds the `rsync -e` SSH transport command string, leaving safe SSH option
 /// tokens unquoted while quoting tokens containing whitespace or shell
 /// metacharacters.
-pub(super) fn build_rsync_ssh_transport(ssh_bin: &str, base_ssh_args: &[String]) -> String {
+pub(crate) fn build_rsync_ssh_transport(ssh_bin: &str, base_ssh_args: &[String]) -> String {
     shell_quote::join_quoted_for_shell(
         std::iter::once(ssh_bin).chain(base_ssh_args.iter().map(String::as_str)),
     )
@@ -23,7 +22,7 @@ pub(super) fn build_rsync_ssh_transport(ssh_bin: &str, base_ssh_args: &[String])
 
 /// How the live project sync reports progress.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RsyncProgress {
+pub(crate) enum RsyncProgress {
     /// No progress flags (`--quiet` runs and the dry-run deletion preview).
     None,
     /// rsync's own single-line whole-transfer progress (`--info=progress2`),
@@ -37,7 +36,7 @@ pub(super) enum RsyncProgress {
 /// Picks the sync progress style. `supports_progress2` probes the local rsync
 /// and only runs for interactive, non-quiet invocations, so scripted and CI
 /// runs never spawn an extra `rsync --version`.
-pub(super) fn choose_rsync_progress(
+pub(crate) fn choose_rsync_progress(
     show_progress: bool,
     interactive: bool,
     supports_progress2: impl FnOnce() -> bool,
@@ -54,7 +53,7 @@ pub(super) fn choose_rsync_progress(
 /// Whether `rsync --version` reports 3.1 or newer (the first release with
 /// `--info=progress2`). openrsync and Apple's rsync 2.6.9 report older
 /// versions and fall back to `--stats`.
-pub(super) fn rsync_supports_info_progress2(rsync_bin: &str) -> bool {
+pub(crate) fn rsync_supports_info_progress2(rsync_bin: &str) -> bool {
     Command::new(rsync_bin)
         .arg("--version")
         .stdin(Stdio::null())
@@ -69,7 +68,7 @@ pub(super) fn rsync_supports_info_progress2(rsync_bin: &str) -> bool {
 /// Condenses `rsync --stats` output into `N files updated (X transferred)`.
 /// Handles both the rsync 3 (`regular files`) and 2.6 spellings and the
 /// thousands separators rsync 3.1+ prints.
-pub(super) fn summarize_rsync_stats(stdout: &str) -> Option<String> {
+pub(crate) fn summarize_rsync_stats(stdout: &str) -> Option<String> {
     let field = |prefixes: &[&str]| {
         stdout.lines().find_map(|line| {
             let line = line.trim();
@@ -96,7 +95,7 @@ pub(super) fn summarize_rsync_stats(stdout: &str) -> Option<String> {
 /// trailing slash on the source copies its contents into `stage/`. Heavy and
 /// machine-local trees are always excluded; an optional `.hpcignore` adds more.
 /// `progress` adds `--info=progress2` or `--stats` before the operands.
-pub(super) fn build_rsync_args(
+pub(crate) fn build_rsync_args(
     project_dir: &Path,
     host: &str,
     stage: &str,
@@ -152,7 +151,7 @@ pub(super) fn build_rsync_args(
 
 /// Drops `--delete` from the option part (before the `--` operand separator)
 /// of a live rsync invocation.
-pub(super) fn without_rsync_delete(args: Vec<String>) -> Vec<String> {
+pub(crate) fn without_rsync_delete(args: Vec<String>) -> Vec<String> {
     let separator = args
         .iter()
         .rposition(|arg| arg == "--")
@@ -167,7 +166,7 @@ pub(super) fn without_rsync_delete(args: Vec<String>) -> Vec<String> {
 /// The same rsync invocation as a no-op preview: `--dry-run --itemize-changes`
 /// is inserted before the `--` operand separator so the output lists every
 /// `*deleting` path the live `--delete` sync would remove on the login node.
-pub(super) fn rsync_preview_args(live_args: &[String]) -> Vec<String> {
+pub(crate) fn rsync_preview_args(live_args: &[String]) -> Vec<String> {
     let separator = live_args
         .iter()
         .rposition(|arg| arg == "--")
@@ -180,7 +179,7 @@ pub(super) fn rsync_preview_args(live_args: &[String]) -> Vec<String> {
 }
 
 /// Parses `rsync --itemize-changes` output into the paths it would delete.
-pub(super) fn parse_rsync_deletions(stdout: &str) -> Vec<String> {
+pub(crate) fn parse_rsync_deletions(stdout: &str) -> Vec<String> {
     stdout
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix("*deleting"))
@@ -193,7 +192,7 @@ pub(super) fn parse_rsync_deletions(stdout: &str) -> Vec<String> {
 /// Maximum number of remote paths listed in the deletion confirmation preview.
 const REMOTE_DELETE_PREVIEW_LIMIT: usize = 20;
 
-pub(super) fn remote_deletion_details(
+pub(crate) fn remote_deletion_details(
     host: &str,
     stage: &str,
     deletions: &[String],
@@ -232,26 +231,14 @@ pub(super) fn remote_deletion_details(
 ///   parent that exists only on the login node;
 /// - the default rendered batch script, which the remote `up` rewrites on every
 ///   submission next to the compose file.
-///
-/// The export dir is read with the resolved context's interpolation variables.
-/// A spec that cannot be loaded is an error: the caller must not run a deleting
-/// sync without knowing which remote results to protect.
-pub(super) fn remote_protect_filters(
-    context: &ResolvedContext,
+pub(crate) fn remote_protect_filters_for_spec(
+    spec: &ComposeSpec,
+    compose_file: &Path,
     project_dir: &Path,
-) -> Result<Vec<String>> {
-    let compose_file = &context.compose_file.value;
-    let input = crate::commands::load::LoadRequest::from_context(context);
-    let spec = input.resolve_spec().with_context(|| {
-        format!(
-            "failed to load '{}' to find slurm.artifacts.export_dir",
-            compose_file.display()
-        )
-    })?;
-    let spec = spec.spec;
+) -> Vec<String> {
     let mut filters = Vec::new();
     let compose_dir = compose_file.parent().unwrap_or(project_dir);
-    warn_volumes_outside_stage(&spec, compose_dir, project_dir);
+    warn_volumes_outside_stage(spec, compose_dir, project_dir);
     if let Some(export_dir) = spec
         .slurm
         .artifacts
@@ -266,12 +253,12 @@ pub(super) fn remote_protect_filters(
         filters.push(rsync_protect_rule(&segments, "/**"));
     }
     filters.extend(rendered_script_protect_filter(compose_file, project_dir));
-    Ok(filters)
+    filters
 }
 
 /// The protect rule for the default rendered batch script alone, used when the
 /// export dir cannot be resolved.
-pub(super) fn rendered_script_protect_filter(
+pub(crate) fn rendered_script_protect_filter(
     compose_file: &Path,
     project_dir: &Path,
 ) -> Option<String> {
@@ -287,7 +274,7 @@ pub(super) fn rendered_script_protect_filter(
 /// `*`, `?`, or `[`; in that case every literal `\ * ? [ ]` in the path is
 /// backslash-escaped so a directory named `run[1]` or `a*b` matches only
 /// itself.
-pub(super) fn rsync_protect_rule(segments: &[&str], suffix: &str) -> String {
+pub(crate) fn rsync_protect_rule(segments: &[&str], suffix: &str) -> String {
     let path = segments.join("/");
     let is_wildcard = |text: &str| text.contains(['*', '?', '[']);
     let path = if is_wildcard(&path) || is_wildcard(suffix) {
@@ -327,40 +314,90 @@ pub(super) fn export_dir_protect_prefix(
     (!rel.is_empty()).then_some(rel)
 }
 
+/// Outcome of a live `rsync` execution.
+#[derive(Debug)]
+pub(crate) struct RsyncRunOutcome {
+    pub(crate) status: ExitStatus,
+    pub(crate) stats_summary: Option<String>,
+}
+
 /// Runs the live project sync. rsync's own output (progress or stats) never
 /// reaches stdout, which belongs to the delegated command's results.
-pub(super) fn run_live_rsync(
+pub(crate) fn run_live_rsync(
     rsync_bin: &str,
     args: &[String],
     progress: RsyncProgress,
-    style: &StyleContext,
-) -> Result<std::process::ExitStatus> {
+) -> Result<RsyncRunOutcome> {
     const RSYNC_FAILED: &str = "failed to run rsync (is rsync installed on this host?)";
     match progress {
-        RsyncProgress::None | RsyncProgress::Live => Command::new(rsync_bin)
-            .args(args)
-            .stdout(Stdio::from(io::stderr()))
-            .status()
-            .context(RSYNC_FAILED),
+        RsyncProgress::None | RsyncProgress::Live => {
+            let status = Command::new(rsync_bin)
+                .args(args)
+                .stdout(Stdio::from(io::stderr()))
+                .status()
+                .context(RSYNC_FAILED)?;
+            Ok(RsyncRunOutcome {
+                status,
+                stats_summary: None,
+            })
+        }
         RsyncProgress::Stats => {
-            let spinner = ProgressReporter::interactive(true)
-                .then(|| ProgressReporter::new(true).start("transferring files"));
             let output = Command::new(rsync_bin)
                 .args(args)
                 .stdin(Stdio::null())
                 .stderr(Stdio::inherit())
-                .output();
-            if let Some(spinner) = spinner {
-                spinner.clear();
-            }
-            let output = output.context(RSYNC_FAILED)?;
-            if output.status.success()
-                && let Some(summary) =
-                    summarize_rsync_stats(&String::from_utf8_lossy(&output.stdout))
-            {
-                eprintln!("      {}", style.muted(&summary));
-            }
-            Ok(output.status)
+                .output()
+                .context(RSYNC_FAILED)?;
+            let stats_summary = output
+                .status
+                .success()
+                .then(|| summarize_rsync_stats(&String::from_utf8_lossy(&output.stdout)))
+                .flatten();
+            Ok(RsyncRunOutcome {
+                status: output.status,
+                stats_summary,
+            })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn rsync_supports_info_progress2_and_run_live_rsync_work_with_fake_binary() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let fake_v3 = tmp.path().join("rsync-v3");
+        crate::platform::write_test_script(
+            &fake_v3,
+            "#!/bin/sh\nif [ \"$1\" = '--version' ]; then echo 'rsync  version 3.2.7  protocol version 31'; exit 0; fi\n\
+             printf 'Number of regular files transferred: 2\\nTotal transferred file size: 4,096 bytes\\n'\nexit 0\n",
+        );
+        let fake_v2 = tmp.path().join("rsync-v2");
+        crate::platform::write_test_script(
+            &fake_v2,
+            "#!/bin/sh\necho 'rsync  version 2.6.9  protocol version 29'\nexit 0\n",
+        );
+        assert!(rsync_supports_info_progress2(
+            &fake_v3.display().to_string()
+        ));
+        assert!(!rsync_supports_info_progress2(
+            &fake_v2.display().to_string()
+        ));
+
+        let live = run_live_rsync(&fake_v3.display().to_string(), &[], RsyncProgress::None)
+            .expect("live none");
+        assert!(live.status.success());
+        assert_eq!(live.stats_summary, None);
+
+        let stats = run_live_rsync(&fake_v3.display().to_string(), &[], RsyncProgress::Stats)
+            .expect("live stats");
+        assert!(stats.status.success());
+        assert_eq!(
+            stats.stats_summary.as_deref(),
+            Some("2 files updated (4.0 KiB transferred)")
+        );
     }
 }

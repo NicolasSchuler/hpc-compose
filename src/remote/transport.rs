@@ -1,12 +1,14 @@
-//! SSH options, timeouts, pipe draining and local ControlMaster state.
+//! SSH options, timeouts, pipe draining, typed reachability failure reasons,
+//! and local ControlMaster state.
 
-use super::super::ssh_hint::{CONTROL_MASTER_SSH_OPTS, NONINTERACTIVE_SSH_OPTS};
+use super::ssh_opts::{CONTROL_MASTER_SSH_OPTS, NONINTERACTIVE_SSH_OPTS};
+use crate::context::ResolvedContext;
 use crate::exit::ExitCodeError;
 use crate::process_probe::PipeReader;
 use crate::shell_quote;
 use anyhow::{Context, Result, bail};
-use hpc_compose::context::ResolvedContext;
 use std::env;
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,11 +18,11 @@ use std::time::{Duration, Instant};
 /// Optional env var of extra ssh options (POSIX shell-quoted word list)
 /// appended to every ssh/rsync connection for this run — e.g.
 /// `-p 2222 -i "/path with spaces/id_ed25519" -o 'ProxyCommand=ssh -W %h:%p jump'`.
-pub(super) const REMOTE_SSH_OPTS_ENV: &str = "HPC_COMPOSE_REMOTE_SSH_OPTS";
+pub(crate) const REMOTE_SSH_OPTS_ENV: &str = "HPC_COMPOSE_REMOTE_SSH_OPTS";
 
 /// Env flag forcing fail-closed mux-only SSH polling (0 network packets if no
 /// live ControlMaster socket exists).
-pub(super) const REMOTE_MUX_ONLY_ENV: &str = "HPC_COMPOSE_REMOTE_MUX_ONLY";
+pub(crate) const REMOTE_MUX_ONLY_ENV: &str = "HPC_COMPOSE_REMOTE_MUX_ONLY";
 
 /// Maximum safe expanded `ControlPath` length in bytes (accounting for
 /// `sockaddr_un.sun_path` — 104 bytes on macOS, 108 on Linux — minus OpenSSH's
@@ -33,13 +35,51 @@ pub(super) const MAX_CONTROL_SOCKET_PATH_BYTES: usize = 90;
 
 /// Bounded deadlines for non-interactive SSH subprocesses so a wedged control
 /// socket or unresponsive remote host never hangs the CLI indefinitely.
-pub(super) const SSH_LOCAL_CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const SSH_LOCAL_CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 
 const SSH_PIPE_DRAIN_NORMAL_TIMEOUT: Duration = Duration::from_secs(2);
 
 const SSH_PIPE_DRAIN_TIMED_OUT_TIMEOUT: Duration = Duration::from_millis(200);
 
-pub(super) enum TimedCommandOutput {
+/// Structured reason why a remote SSH/ControlMaster host could not be reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RemoteUnreachableReason {
+    /// Expanded `ControlPath` exceeds the platform's Unix domain socket limit.
+    ControlPathTooLong,
+    /// No active SSH ControlMaster session exists (OTP/2FA login required).
+    AuthRequired,
+    /// DNS resolution or host routing failed.
+    Network,
+    /// Local ControlMaster check or remote SSH command exceeded its timeout.
+    Timeout,
+    /// Remote host was reachable, but `hpc-compose` was not installed there.
+    MissingBinary,
+    /// Any other SSH invocation or transport error.
+    SshError,
+}
+
+impl RemoteUnreachableReason {
+    /// Wire-stable snake_case identifier emitted in JSON outputs and logs.
+    #[must_use]
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::ControlPathTooLong => "controlpath_too_long",
+            Self::AuthRequired => "auth_required",
+            Self::Network => "network",
+            Self::Timeout => "timeout",
+            Self::MissingBinary => "missing_binary",
+            Self::SshError => "ssh_error",
+        }
+    }
+}
+
+impl fmt::Display for RemoteUnreachableReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+pub(crate) enum TimedCommandOutput {
     Exited {
         status: std::process::ExitStatus,
         stdout: Vec<u8>,
@@ -50,7 +90,7 @@ pub(super) enum TimedCommandOutput {
 
 /// Runs a non-interactive child command with piped stdout/stderr and a hard
 /// wall-clock deadline, killing and reaping the child if it exceeds `timeout`.
-pub(super) fn run_command_output_with_timeout(
+pub(crate) fn run_command_output_with_timeout(
     cmd: &mut Command,
     timeout: Duration,
 ) -> io::Result<TimedCommandOutput> {
@@ -108,9 +148,8 @@ pub(super) fn env_mux_only_enabled() -> bool {
 }
 
 /// Classifies an SSH/ControlMaster failure message into a structured
-/// `reason_kind` (`controlpath_too_long`, `auth_required`, `network`,
-/// `timeout`, or `ssh_error`).
-pub(super) fn classify_remote_unreachable_reason(stderr: &str) -> &'static str {
+/// [`RemoteUnreachableReason`].
+pub(super) fn classify_remote_unreachable_reason(stderr: &str) -> RemoteUnreachableReason {
     let lower = stderr.to_ascii_lowercase();
     let has_control_socket_context = lower.contains("control socket")
         || lower.contains("controlpath")
@@ -119,7 +158,7 @@ pub(super) fn classify_remote_unreachable_reason(stderr: &str) -> &'static str {
     if (lower.contains("controlpath") || lower.contains("unix domain socket"))
         && lower.contains("too long")
     {
-        "controlpath_too_long"
+        RemoteUnreachableReason::ControlPathTooLong
     } else if lower.contains("control socket connect")
         || lower.contains("no active controlmaster")
         || (has_control_socket_context
@@ -127,18 +166,18 @@ pub(super) fn classify_remote_unreachable_reason(stderr: &str) -> &'static str {
                 || lower.contains("connection refused")
                 || lower.contains("not running")))
     {
-        "auth_required"
+        RemoteUnreachableReason::AuthRequired
     } else if lower.contains("could not resolve hostname")
         || lower.contains("name or service not known")
         || lower.contains("nodename nor servname")
         || lower.contains("network is unreachable")
         || lower.contains("no route to host")
     {
-        "network"
+        RemoteUnreachableReason::Network
     } else if lower.contains("timed out") || lower.contains("operation timed out") {
-        "timeout"
+        RemoteUnreachableReason::Timeout
     } else {
-        "ssh_error"
+        RemoteUnreachableReason::SshError
     }
 }
 
@@ -383,7 +422,7 @@ pub(super) fn resolve_control_socket_info_with_timeout(
 #[derive(Debug)]
 pub(super) struct ControlMasterCheckError {
     pub(super) detail: String,
-    pub(super) reason: &'static str,
+    pub(super) reason: RemoteUnreachableReason,
     /// True only when `ssh -O check` actually executed and reported that no
     /// live ControlMaster is listening on the socket (so an existing Unix
     /// domain socket at `ControlPath` is genuinely stale).
@@ -422,14 +461,14 @@ pub(super) fn check_control_master_local_with_timeout(
                         "ssh -O check ({ssh_bin}) for {host} timed out after {}s",
                         timeout.as_secs()
                     ),
-                    reason: "timeout",
+                    reason: RemoteUnreachableReason::Timeout,
                     stale_socket: false,
                 });
             }
             Err(err) => {
                 return Err(ControlMasterCheckError {
                     detail: format!("failed to run ssh -O check ({ssh_bin}) for {host}: {err}"),
-                    reason: "ssh_error",
+                    reason: RemoteUnreachableReason::SshError,
                     stale_socket: false,
                 });
             }
@@ -447,7 +486,7 @@ pub(super) fn check_control_master_local_with_timeout(
     Err(ControlMasterCheckError {
         detail,
         reason,
-        stale_socket: reason == "auth_required",
+        stale_socket: reason == RemoteUnreachableReason::AuthRequired,
     })
 }
 
@@ -487,7 +526,7 @@ pub(super) fn parse_extra_ssh_opts(raw: Option<&str>) -> Result<Vec<String>> {
 /// precedence (e.g. a longer `ControlPersist` for an agent loop); the defaults
 /// then add connection multiplexing (one OTP per session) and neutralize an
 /// interactive Host alias so delegation is not hijacked by it.
-pub(super) fn build_base_ssh_args(extra_opts: &[String]) -> Vec<String> {
+pub(crate) fn build_base_ssh_args(extra_opts: &[String]) -> Vec<String> {
     extra_opts
         .iter()
         .cloned()
@@ -500,7 +539,7 @@ pub(super) fn build_base_ssh_args(extra_opts: &[String]) -> Vec<String> {
 /// options first, neutralizes any ~/.ssh/config `RemoteCommand`, allocates a
 /// remote PTY (`-t` or forced `-tt`), and reuses the shared ControlMaster socket
 /// for zero second OTP.
-pub(super) fn build_interactive_ssh_args(extra_opts: &[String], force_tty: bool) -> Vec<String> {
+pub(crate) fn build_interactive_ssh_args(extra_opts: &[String], force_tty: bool) -> Vec<String> {
     let mut args = extra_opts.to_vec();
     args.push("-o".to_string());
     args.push("RemoteCommand=none".to_string());
@@ -509,7 +548,7 @@ pub(super) fn build_interactive_ssh_args(extra_opts: &[String], force_tty: bool)
     args
 }
 
-pub(super) fn child_status_result(
+pub(crate) fn child_status_result(
     status: std::process::ExitStatus,
     signal_message: &str,
 ) -> Result<()> {
@@ -520,7 +559,7 @@ pub(super) fn child_status_result(
     }
 }
 
-pub(super) fn ensure_control_master_dir() -> Result<()> {
+pub(crate) fn ensure_control_master_dir() -> Result<()> {
     let Some(home) = env::var_os("HOME") else {
         return Ok(());
     };

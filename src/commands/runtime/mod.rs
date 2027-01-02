@@ -63,12 +63,18 @@ pub(crate) mod prompt;
 pub(crate) mod pull;
 pub(crate) mod reach;
 mod remote;
+#[cfg(test)]
+mod remote_tests;
 mod run_receipt;
 mod secrets;
 mod smoke_test;
-mod ssh_hint;
 mod tmux;
 
+pub(crate) use crate::remote::{
+    RemoteFollowupTarget, RemoteHostCaptureOutcome, apply_login_user,
+    effective_remote_ssh_opts_for_context, resolve_remote_host, run_remote_host_command_capture,
+    ssh_opts_string_with_extra,
+};
 pub(crate) use common::{DiffOutputFormat, JobsExportCliOptions, MetricsOverrides, PrepareFlags};
 pub(crate) use debug::debug;
 pub(crate) use dev::dev;
@@ -90,16 +96,13 @@ pub(crate) use notebook::NotebookKind;
 pub(crate) use pull::pull;
 pub(crate) use reach::{ReachPorts, reach_with_options, remote_reach_with_options};
 pub(crate) use remote::{
-    FollowupAdjustments, RemoteFollowupTarget, RemoteHostCaptureOutcome, RemoteUpOptions,
-    WatchRemoteForwarding, apply_login_user, effective_remote_ssh_opts_for_context,
-    maybe_remote_followup, print_comparison_input, remote_diff_against_spec, remote_followup,
-    remote_followup_to, remote_jobs_export, remote_login, remote_logout, remote_status, remote_up,
-    resolve_remote_host, run_remote_host_command_capture,
+    FollowupAdjustments, RemoteUpOptions, WatchRemoteForwarding, maybe_remote_followup,
+    print_comparison_input, remote_diff_against_spec, remote_followup, remote_followup_to,
+    remote_jobs_export, remote_login, remote_logout, remote_status, remote_up,
 };
 pub(crate) use resources::ResourceCliOptions;
 pub(crate) use run_receipt::EndOfRunReceipt;
 pub(crate) use smoke_test::smoke_test;
-pub(crate) use ssh_hint::ssh_opts_string_with_extra;
 
 #[cfg(test)]
 use common::{

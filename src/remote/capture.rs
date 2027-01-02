@@ -1,27 +1,27 @@
-//! Non-interactive SSH calls with deadlines, multiplexing policy and typed failure outcomes.
+//! Non-interactive SSH calls with deadlines, multiplexing policy, and typed
+//! reachability failure outcomes.
 
-use super::super::ssh_hint::FAIL_CLOSED_MUX_ONLY_SSH_OPTS;
 use super::command::RemoteCommandBuilder;
 use super::install::{
     SSH_PROBE_TIMEOUT, parse_version, probe_remote_binary_with_preference_timeout,
 };
 use super::probe_cache::ProbePreference;
+use super::ssh_opts::FAIL_CLOSED_MUX_ONLY_SSH_OPTS;
 use super::staging::validate_remote_destination;
 use super::transport::{
-    REMOTE_MUX_ONLY_ENV, SSH_LOCAL_CONTROL_TIMEOUT, TimedCommandOutput, build_base_ssh_args,
-    check_control_master_local, check_control_master_local_with_timeout,
+    REMOTE_MUX_ONLY_ENV, RemoteUnreachableReason, SSH_LOCAL_CONTROL_TIMEOUT, TimedCommandOutput,
+    build_base_ssh_args, check_control_master_local, check_control_master_local_with_timeout,
     classify_remote_unreachable_reason, effective_remote_ssh_opts,
     effective_remote_ssh_opts_for_context, ensure_control_master_dir, env_mux_only_enabled,
     run_command_output_with_timeout,
 };
+use crate::context::ResolvedContext;
 use crate::shell_quote;
 use anyhow::Result;
-use hpc_compose::context::ResolvedContext;
-use std::env;
 use std::process::Command;
 use std::time::Duration;
 
-pub(super) const SSH_REMOTE_CAPTURE_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const SSH_REMOTE_CAPTURE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Outcome of probing a remote cluster profile over ControlMaster SSH.
 #[derive(Debug)]
@@ -30,7 +30,7 @@ pub(crate) enum RemoteHostCaptureOutcome {
     VersionSkew(String),
     Unreachable {
         detail: String,
-        reason_kind: Option<String>,
+        reason: RemoteUnreachableReason,
     },
 }
 
@@ -119,7 +119,7 @@ fn build_mux_only_ssh_opts(extra_opts: &[String]) -> Vec<String> {
 /// precheck first and prepends `FAIL_CLOSED_MUX_ONLY_SSH_OPTS` ahead of user
 /// SSH options so neither binary probing nor command delegation can open a new
 /// TCP connection or trigger a 2FA/OTP prompt.
-pub(super) fn prepare_followup_ssh_opts(
+pub(crate) fn prepare_followup_ssh_opts(
     context: &ResolvedContext,
     host: &str,
     mux_only: bool,
@@ -184,13 +184,13 @@ pub(super) fn run_remote_host_command_capture_with_timeout(
     if let Err(err) = validate_remote_destination(host) {
         return RemoteHostCaptureOutcome::Unreachable {
             detail: err.to_string(),
-            reason_kind: Some("ssh_error".to_string()),
+            reason: RemoteUnreachableReason::SshError,
         };
     }
     if let Err(err) = ensure_control_master_dir() {
         return RemoteHostCaptureOutcome::Unreachable {
             detail: err.to_string(),
-            reason_kind: Some("ssh_error".to_string()),
+            reason: RemoteUnreachableReason::SshError,
         };
     }
     let mut extra_opts = match effective_remote_ssh_opts() {
@@ -198,7 +198,7 @@ pub(super) fn run_remote_host_command_capture_with_timeout(
         Err(err) => {
             return RemoteHostCaptureOutcome::Unreachable {
                 detail: err.to_string(),
-                reason_kind: Some("ssh_error".to_string()),
+                reason: RemoteUnreachableReason::SshError,
             };
         }
     };
@@ -215,7 +215,7 @@ pub(super) fn run_remote_host_command_capture_with_timeout(
     {
         return RemoteHostCaptureOutcome::Unreachable {
             detail: err.detail,
-            reason_kind: Some(err.reason.to_string()),
+            reason: err.reason,
         };
     }
 
@@ -259,7 +259,7 @@ pub(super) fn run_remote_host_command_capture_with_timeout(
         Ok(None) => {
             return RemoteHostCaptureOutcome::Unreachable {
                 detail: format!("remote hpc-compose was not found on {host}"),
-                reason_kind: Some("missing_binary".to_string()),
+                reason: RemoteUnreachableReason::MissingBinary,
             };
         }
         Err(err) => {
@@ -267,7 +267,7 @@ pub(super) fn run_remote_host_command_capture_with_timeout(
             let reason = classify_remote_unreachable_reason(&msg);
             return RemoteHostCaptureOutcome::Unreachable {
                 detail: msg,
-                reason_kind: Some(reason.to_string()),
+                reason,
             };
         }
     };
@@ -295,13 +295,13 @@ pub(super) fn run_remote_host_command_capture_with_timeout(
                         "remote command on {host} timed out after {}s",
                         timeout.as_secs()
                     ),
-                    reason_kind: Some("timeout".to_string()),
+                    reason: RemoteUnreachableReason::Timeout,
                 };
             }
             Err(err) => {
                 return RemoteHostCaptureOutcome::Unreachable {
                     detail: format!("failed to execute ssh ({ssh_bin}) for {host}: {err}"),
-                    reason_kind: Some("ssh_error".to_string()),
+                    reason: RemoteUnreachableReason::SshError,
                 };
             }
         };
@@ -313,10 +313,7 @@ pub(super) fn run_remote_host_command_capture_with_timeout(
             stderr
         };
         let reason = classify_remote_unreachable_reason(&detail);
-        return RemoteHostCaptureOutcome::Unreachable {
-            detail,
-            reason_kind: Some(reason.to_string()),
-        };
+        return RemoteHostCaptureOutcome::Unreachable { detail, reason };
     }
     RemoteHostCaptureOutcome::Ok(String::from_utf8_lossy(&stdout).to_string())
 }

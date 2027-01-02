@@ -77,6 +77,7 @@ pub(crate) mod progress;
 pub(crate) mod readiness_analysis;
 pub(crate) mod readiness_util;
 pub(crate) mod redaction;
+pub(crate) mod remote;
 pub mod render;
 pub(crate) mod report;
 pub(crate) mod runtime_control;

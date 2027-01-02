@@ -1,4 +1,5 @@
-//! Probe the login node binary, resolve a compatible version and apply installation policy.
+//! Probe the login node binary, resolve a compatible version, and apply
+//! installation policy without depending on CLI or presentation layers.
 
 use super::command::RemoteCommandBuilder;
 use super::probe_cache::{
@@ -10,15 +11,13 @@ use super::transport::{
     resolve_control_socket_info_with_timeout, run_command_output_with_timeout,
 };
 use crate::shell_quote;
-use crate::term::StyleContext;
 use anyhow::{Context, Result, anyhow, bail};
-use hpc_compose::cli::RemoteInstallMode;
 use std::env;
 use std::process::Command;
 use std::time::Duration;
 
 /// Env override for the `--remote-install` mode (`auto`/`never`/`force`).
-pub(super) const REMOTE_INSTALL_ENV: &str = "HPC_COMPOSE_REMOTE_INSTALL";
+pub(crate) const REMOTE_INSTALL_ENV: &str = "HPC_COMPOSE_REMOTE_INSTALL";
 
 /// Env override for the install-script URL used to bootstrap the login node.
 const REMOTE_INSTALL_URL_ENV: &str = "HPC_COMPOSE_REMOTE_INSTALL_URL";
@@ -30,6 +29,24 @@ pub(super) const SSH_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// documented install one-liner), so no root and a checksum-verified tarball.
 const DEFAULT_INSTALL_URL: &str =
     "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/main/install.sh";
+
+/// Policy controlling whether a missing or outdated remote `hpc-compose`
+/// binary may be installed automatically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InstallPolicy {
+    Auto,
+    Never,
+    Force,
+}
+
+/// Progress events emitted by [`ensure_remote_binary`] so Layer-4 callers can
+/// format terminal notices while keeping transport pure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RemoteInstallEvent<'a> {
+    UsingExisting(&'a RemoteBinary),
+    Installing { reason: String },
+    Installed(&'a RemoteBinary),
+}
 
 /// Whether this binary is an *unreleased* local build (tracked working tree had
 /// uncommitted changes at build time, per `build.rs`). Used to warn before
@@ -50,16 +67,17 @@ fn parse_semver(token: &str) -> Option<(u64, u64, u64)> {
 }
 
 /// Extracts a version from a `--version` line such as `hpc-compose 0.1.49`.
-pub(super) fn parse_version(line: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn parse_version(line: &str) -> Option<(u64, u64, u64)> {
     line.split_whitespace().find_map(parse_semver)
 }
 
-fn fmt_ver(version: (u64, u64, u64)) -> String {
+/// Formats a semver tuple as `MAJOR.MINOR.PATCH`.
+pub(crate) fn format_version(version: (u64, u64, u64)) -> String {
     format!("{}.{}.{}", version.0, version.1, version.2)
 }
 
 /// One-line manual install hint shown when auto-install is disabled or fails.
-pub(super) fn manual_install_hint() -> String {
+pub(crate) fn manual_install_hint() -> String {
     let install_cmd = build_install_command(DEFAULT_INSTALL_URL);
     format!(
         "on the login node run: {install_cmd} (or if v{} has no published release yet, copy a matching Linux binary to ~/.local/bin/hpc-compose)",
@@ -67,20 +85,20 @@ pub(super) fn manual_install_hint() -> String {
     )
 }
 
-/// Resolves the effective remote-install mode: the `HPC_COMPOSE_REMOTE_INSTALL`
-/// env value (when a recognized mode) wins over the `--remote-install` flag.
-pub(super) fn resolve_install_mode(
-    flag: RemoteInstallMode,
+/// Resolves the effective remote-install policy: the `HPC_COMPOSE_REMOTE_INSTALL`
+/// env value (when a recognized mode) wins over `default_policy`.
+pub(crate) fn resolve_install_policy(
+    default_policy: InstallPolicy,
     env_value: Option<&str>,
-) -> RemoteInstallMode {
+) -> InstallPolicy {
     match env_value
         .map(|value| value.trim().to_ascii_lowercase())
         .as_deref()
     {
-        Some("auto") => RemoteInstallMode::Auto,
-        Some("never") => RemoteInstallMode::Never,
-        Some("force") => RemoteInstallMode::Force,
-        _ => flag,
+        Some("auto") => InstallPolicy::Auto,
+        Some("never") => InstallPolicy::Never,
+        Some("force") => InstallPolicy::Force,
+        _ => default_policy,
     }
 }
 
@@ -161,42 +179,43 @@ pub(super) fn build_install_command_for_version(url: &str, pinned_version: Optio
     }
 }
 
-/// What to do with the login node's `hpc-compose`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What to do with the login node's `hpc-compose`. Carrying the resolved
+/// [`RemoteBinary`] inside `Use` makes a missing-binary panic impossible.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum RemoteAction {
-    Use,
+    Use(RemoteBinary),
     Install,
 }
 
-/// Decides what to do given the probe result and requested mode. Pure (no I/O).
+/// Decides what to do given the probe result and requested policy. Pure (no I/O).
 pub(super) fn remote_binary_action(
-    mode: RemoteInstallMode,
-    probe: Option<&RemoteBinary>,
+    policy: InstallPolicy,
+    probe: Option<RemoteBinary>,
     required: (u64, u64, u64),
 ) -> Result<RemoteAction> {
     let meets = |binary: &RemoteBinary| binary.version.is_some_and(|version| version >= required);
-    match mode {
-        RemoteInstallMode::Force => Ok(RemoteAction::Install),
-        RemoteInstallMode::Auto => match probe {
-            Some(binary) if meets(binary) => Ok(RemoteAction::Use),
+    match policy {
+        InstallPolicy::Force => Ok(RemoteAction::Install),
+        InstallPolicy::Auto => match probe {
+            Some(binary) if meets(&binary) => Ok(RemoteAction::Use(binary)),
             _ => Ok(RemoteAction::Install),
         },
-        RemoteInstallMode::Never => match probe {
-            Some(binary) if meets(binary) => Ok(RemoteAction::Use),
+        InstallPolicy::Never => match probe {
+            Some(binary) if meets(&binary) => Ok(RemoteAction::Use(binary)),
             Some(binary) => bail!(
                 "remote hpc-compose on the login node is too old: found {}, need >= {}. \
                  Re-run without `--remote-install never` (auto upgrades it), or {}",
                 binary
                     .version
-                    .map(fmt_ver)
+                    .map(format_version)
                     .unwrap_or_else(|| "unknown".to_string()),
-                fmt_ver(required),
+                format_version(required),
                 manual_install_hint()
             ),
             None => bail!(
                 "remote hpc-compose was not found on the login node (need >= {}). \
                  Re-run without `--remote-install never` (auto installs it), or {}",
-                fmt_ver(required),
+                format_version(required),
                 manual_install_hint()
             ),
         },
@@ -303,7 +322,7 @@ pub(super) fn probe_remote_binary_with_preference_timeout(
     Ok(selected)
 }
 
-pub(super) fn probe_remote_binary(
+pub(crate) fn probe_remote_binary(
     ssh_bin: &str,
     base_ssh_args: &[String],
     host: &str,
@@ -346,63 +365,48 @@ fn install_remote_binary(ssh_bin: &str, base_ssh_args: &[String], host: &str) ->
 }
 
 /// Ensures the login node has a usable `hpc-compose` before the expensive rsync:
-/// probes its version and, per `mode`, auto-installs the newest release when it
-/// is missing or too old. Returns the absolute invocation path to delegate to
+/// probes its version and, per `policy`, auto-installs the newest release when
+/// it is missing or too old. Returns the absolute invocation path to delegate to
 /// (so a `~/.local/bin` install that is not on the non-interactive PATH works).
-pub(super) fn ensure_remote_binary(
+pub(crate) fn ensure_remote_binary(
     ssh_bin: &str,
     base_ssh_args: &[String],
     host: &str,
-    mode: RemoteInstallMode,
-    quiet: bool,
+    policy: InstallPolicy,
+    mut on_event: impl FnMut(RemoteInstallEvent<'_>),
 ) -> Result<String> {
     let required = parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0));
     let probe = probe_remote_binary(ssh_bin, base_ssh_args, host, required)?;
-    match remote_binary_action(mode, probe.as_ref(), required)? {
-        RemoteAction::Use => {
-            let binary = probe.expect("RemoteAction::Use implies a probed binary");
-            if !quiet {
-                eprintln!(
-                    "      remote hpc-compose: {}{}",
-                    binary.path,
-                    binary
-                        .version
-                        .map(|version| format!(" ({})", fmt_ver(version)))
-                        .unwrap_or_default()
-                );
-            }
+    let install_reason = match &probe {
+        None => "not found".to_string(),
+        Some(binary) => format!(
+            "version {}",
+            binary
+                .version
+                .map(format_version)
+                .unwrap_or_else(|| "unknown".to_string())
+        ),
+    };
+    match remote_binary_action(policy, probe, required)? {
+        RemoteAction::Use(binary) => {
+            on_event(RemoteInstallEvent::UsingExisting(&binary));
             // Version-collision guard: an unreleased local build and the published
             // release share the same X.Y.Z, so the probe "Use"s a remote that may
             // lack the local tree's new spec fields/flags. The SemVer check cannot
             // see that, so warn (auto-install cannot fix it — the installer would
             // fetch the same published release).
             if local_build_is_unreleased() && binary.version == Some(required) {
-                hpc_compose::diagnostics::warn(format!(
+                crate::diagnostics::warn(format!(
                     "your local hpc-compose is an unreleased build (uncommitted changes) but the login node runs the published {ver}; commands that use unreleased spec fields or flags may fail on the remote with an \"unknown field\" / \"unexpected argument\" error. To use them, build hpc-compose for the login node's OS/arch and copy it over the remote ~/.local/bin/hpc-compose.",
-                    ver = fmt_ver(required)
+                    ver = format_version(required)
                 ));
             }
             Ok(binary.path)
         }
         RemoteAction::Install => {
-            let reason = match &probe {
-                None => "not found".to_string(),
-                Some(binary) => format!(
-                    "version {}",
-                    binary
-                        .version
-                        .map(fmt_ver)
-                        .unwrap_or_else(|| "unknown".to_string())
-                ),
-            };
-            if !quiet {
-                eprintln!(
-                    "{}",
-                    StyleContext::stderr().muted(&format!(
-                        "      remote hpc-compose: {reason}; installing newest release into ~/.local/bin"
-                    ))
-                );
-            }
+            on_event(RemoteInstallEvent::Installing {
+                reason: install_reason,
+            });
             install_remote_binary(ssh_bin, base_ssh_args, host)?;
             let post_install_socket = resolve_control_socket_info(ssh_bin, base_ssh_args, host);
             if post_install_socket.is_unix_socket
@@ -432,22 +436,13 @@ pub(super) fn ensure_remote_binary(
                      >= {} (the login node may pin an older release channel). {}",
                     installed
                         .version
-                        .map(fmt_ver)
+                        .map(format_version)
                         .unwrap_or_else(|| "unknown".to_string()),
-                    fmt_ver(required),
+                    format_version(required),
                     manual_install_hint()
                 );
             }
-            if !quiet {
-                eprintln!(
-                    "      installed remote hpc-compose: {}{}",
-                    installed.path,
-                    installed
-                        .version
-                        .map(|version| format!(" ({})", fmt_ver(version)))
-                        .unwrap_or_default()
-                );
-            }
+            on_event(RemoteInstallEvent::Installed(&installed));
             Ok(installed.path)
         }
     }
@@ -466,16 +461,16 @@ mod tests {
         );
         assert_eq!(parse_version("garbage"), None);
         assert_eq!(
-            resolve_install_mode(RemoteInstallMode::Auto, Some("never")),
-            RemoteInstallMode::Never
+            resolve_install_policy(InstallPolicy::Auto, Some("never")),
+            InstallPolicy::Never
         );
         assert_eq!(
-            resolve_install_mode(RemoteInstallMode::Never, Some("force")),
-            RemoteInstallMode::Force
+            resolve_install_policy(InstallPolicy::Never, Some("force")),
+            InstallPolicy::Force
         );
         assert_eq!(
-            resolve_install_mode(RemoteInstallMode::Never, Some("invalid")),
-            RemoteInstallMode::Never
+            resolve_install_policy(InstallPolicy::Never, Some("invalid")),
+            InstallPolicy::Never
         );
         assert!(
             build_install_command_for_version("https://example.org/install.sh", Some("0.5.4"))
@@ -502,15 +497,19 @@ mod tests {
         assert_eq!(selected.version, Some((0, 5, 4)));
 
         // Never mode errors when missing or too old.
-        assert!(remote_binary_action(RemoteInstallMode::Never, None, (0, 5, 0)).is_err());
+        assert!(remote_binary_action(InstallPolicy::Never, None, (0, 5, 0)).is_err());
         let old = RemoteBinary {
             path: "/usr/bin/hpc-compose".to_string(),
             version: Some((0, 1, 0)),
         };
-        assert!(remote_binary_action(RemoteInstallMode::Never, Some(&old), (0, 5, 0)).is_err());
+        assert!(remote_binary_action(InstallPolicy::Never, Some(old), (0, 5, 0)).is_err());
         assert_eq!(
-            remote_binary_action(RemoteInstallMode::Force, Some(&selected), (0, 5, 0))
-                .expect("force"),
+            remote_binary_action(InstallPolicy::Auto, Some(selected.clone()), (0, 5, 0))
+                .expect("auto"),
+            RemoteAction::Use(selected.clone())
+        );
+        assert_eq!(
+            remote_binary_action(InstallPolicy::Force, Some(selected), (0, 5, 0)).expect("force"),
             RemoteAction::Install
         );
     }
@@ -547,15 +546,21 @@ exit 0
                 m = marker.display()
             ),
         );
+        let mut events = Vec::new();
         let path = ensure_remote_binary(
             &ssh_ok.display().to_string(),
             &[],
             "alice@cluster",
-            RemoteInstallMode::Auto,
-            true,
+            InstallPolicy::Auto,
+            |ev| match ev {
+                RemoteInstallEvent::UsingExisting(_) => events.push("use"),
+                RemoteInstallEvent::Installing { .. } => events.push("installing"),
+                RemoteInstallEvent::Installed(_) => events.push("installed"),
+            },
         )
         .expect("MISSING -> install -> ok");
         assert_eq!(path, "/home/u/.local/bin/hpc-compose");
+        assert_eq!(events, vec!["installing", "installed"]);
         assert!(marker.is_file());
         let logged = fs::read_to_string(&ssh_log).expect("install ssh log");
         let remote_lines: Vec<&str> = logged.lines().filter(|line| !line.contains("-G")).collect();
@@ -570,6 +575,23 @@ exit 0
             }),
             "probe and install ssh calls must run via /bin/sh -c:\n{logged}"
         );
+
+        // Existing binary -> UsingExisting event.
+        let mut reuse_events = Vec::new();
+        let reused = ensure_remote_binary(
+            &ssh_ok.display().to_string(),
+            &[],
+            "alice@cluster",
+            InstallPolicy::Auto,
+            |ev| match ev {
+                RemoteInstallEvent::UsingExisting(_) => reuse_events.push("use"),
+                RemoteInstallEvent::Installing { .. } => reuse_events.push("installing"),
+                RemoteInstallEvent::Installed(_) => reuse_events.push("installed"),
+            },
+        )
+        .expect("reuse existing binary");
+        assert_eq!(reused, "/home/u/.local/bin/hpc-compose");
+        assert_eq!(reuse_events, vec!["use"]);
 
         // 2. Install step fails -> EnvironmentError.
         let ssh_install_fail = root.join("ssh-install-fail");
@@ -588,8 +610,8 @@ exit 0
             &ssh_install_fail.display().to_string(),
             &[],
             "alice@cluster",
-            RemoteInstallMode::Auto,
-            true,
+            InstallPolicy::Auto,
+            |_| {},
         )
         .expect_err("install failure must error");
         assert!(
@@ -629,8 +651,8 @@ exit 0
             &ssh_too_old.display().to_string(),
             &[],
             "alice@cluster",
-            RemoteInstallMode::Auto,
-            true,
+            InstallPolicy::Auto,
+            |_| {},
         )
         .expect_err("post-install 0.0.1 must fail");
         assert!(
@@ -657,8 +679,8 @@ exit 0
             &ssh_still_missing.display().to_string(),
             &[],
             "alice@cluster",
-            RemoteInstallMode::Auto,
-            true,
+            InstallPolicy::Auto,
+            |_| {},
         )
         .expect_err("post-install MISSING must fail");
         assert!(
@@ -675,7 +697,6 @@ exit 0
         let tmp = tempfile::tempdir().expect("tmpdir");
         let root = tmp.path();
 
-        // 50ms timeout against a sleeping fake ssh -> EnvironmentError.
         let ssh_hang = root.join("ssh-hang");
         crate::platform::write_test_script(
             &ssh_hang,
@@ -708,7 +729,6 @@ exit 0
             "{timeout_err:#}"
         );
 
-        // Non-zero exit from fake ssh -> EnvironmentError including stderr.
         let ssh_fail = root.join("ssh-fail");
         crate::platform::write_test_script(
             &ssh_fail,

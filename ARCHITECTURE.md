@@ -4,7 +4,7 @@ Concise architectural contract for `hpc-compose` (for the full contributor modul
 
 ## System Shape & Allowed Dependency Directions
 
-[`tests/architecture_contracts.rs`](tests/architecture_contracts.rs) mechanically enforces a strict acyclic DAG and layer table (`LAYERS`, zero `ALLOWED_EXCEPTIONS`) across all 50 top-level modules and inside 18 subsystems (`spec`, `planner`, `cluster`, `preflight`, `render`, `prepare`, `cache`, `job`, `job/bundle`, `signing`, `insight`, `cli`, `output`, `report`, `commands/doctor`, `commands/runtime`, `commands/runtime/remote`, `watch_ui`), plus sibling-direct submodule imports (no back-edges through parent facades).
+[`tests/architecture_contracts.rs`](tests/architecture_contracts.rs) mechanically enforces a strict acyclic DAG and layer table (`LAYERS`, zero `ALLOWED_EXCEPTIONS`) across all 51 top-level modules and inside 18 subsystems (`spec`, `planner`, `cluster`, `preflight`, `render`, `prepare`, `cache`, `job`, `job/bundle`, `remote`, `signing`, `insight`, `cli`, `output`, `report`, `commands/doctor`, `commands/runtime`, `watch_ui`), plus sibling-direct submodule imports (no back-edges through parent facades).
 
 ```text
 Layer 0  (pure leaves, zero crate deps): domain, findings
@@ -16,8 +16,8 @@ Layer 1  (authoring core & carriers):    spec -> planner; readiness_analysis,
                                          submission_environment, diagnostics
 Layer 2  (runtime, cluster & checks):    context, cluster, runtime_plan, mpi_util,
                                          launch_environment, lint, lint_fix, preflight,
-                                         prepare, render, cache, job, signing, workspace,
-                                         readiness_util, runtime_control
+                                         prepare, render, cache, job, remote, signing,
+                                         workspace, readiness_util, runtime_control
 Layer 3  (run derivations & reads):      insight (bounded reads over job records; NEVER
                                          imports watch_ui/report/commands/output)
 Layer 4  (presentation, UI & CLI):       term, output, progress, report, watch_ui, schema,

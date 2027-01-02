@@ -13,12 +13,13 @@ use hpc_compose::job::observations::{SchedulerOptions, build_status_snapshot};
 
 use super::common::{resolve_tracked_record, tracked_job_hint};
 use super::exec::current_hostname;
-use super::ssh_hint::{
-    CONTROL_MASTER_SSH_OPTS, OTP_MULTIPLEX_NOTE, ssh_forward_command, ssh_forward_command_with_opts,
-};
 use crate::commands::load;
 use crate::output::runtime::ReachOutput;
 use crate::readiness_analysis::readiness_endpoint;
+use crate::remote::{
+    CONTROL_MASTER_SSH_OPTS, OTP_MULTIPLEX_NOTE, RemoteFollowupTarget,
+    effective_remote_ssh_opts_for_context, ssh_forward_command, ssh_forward_command_with_opts,
+};
 use crate::{output, term};
 use hpc_compose::spec::ReadinessSpec;
 
@@ -433,7 +434,7 @@ pub(crate) fn remote_reach_with_options(
     let json = matches!(output::resolve_output_format(format), OutputFormat::Json);
     validate_reach_mode_flags(open, ssh_config, json)?;
 
-    let target = super::remote::RemoteFollowupTarget::resolve(context, remote_flag)?;
+    let target = RemoteFollowupTarget::resolve(context, remote_flag)?;
     let mut remote_args = vec![
         "reach".to_string(),
         "-f".to_string(),
@@ -463,7 +464,7 @@ pub(crate) fn remote_reach_with_options(
         )
     })?;
 
-    let extra_ssh_opts = super::remote::effective_remote_ssh_opts_for_context(context)?;
+    let extra_ssh_opts = effective_remote_ssh_opts_for_context(context)?;
     let login = target.host();
     resolved.login_host = Some(login.to_string());
     resolved.ssh_command = ssh_forward_command_with_opts(

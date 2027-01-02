@@ -767,6 +767,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("preflight", 3),
     ("prepare", 3),
     ("readiness_util", 3),
+    ("remote", 3),
     ("render", 3),
     ("runtime_control", 3),
     ("runtime_plan", 3),
@@ -1402,26 +1403,50 @@ fn cache_submodules_form_strict_acyclic_dag() {
 }
 
 #[test]
-fn remote_transport_and_command_construction_are_independent_of_orchestration() {
+fn remote_submodules_form_strict_acyclic_dag() {
     let SubmoduleGraph {
         graph,
         facade_super_refs,
-    } = build_submodule_graph("commands/runtime/remote");
+    } = build_submodule_graph("remote");
     assert!(
         facade_super_refs.is_empty(),
         "remote submodules must import directly from sibling submodules rather than through the remote.rs facade: {facade_super_refs:?}"
     );
     let cycles = tarjan_sccs(&graph);
     assert!(cycles.is_empty(), "remote module cycles {cycles:?}");
-    for leaf in ["transport", "command", "relay", "probe_cache"] {
+    for leaf in ["ssh_opts", "probe_cache", "relay", "command"] {
         assert!(
             graph[leaf].is_empty(),
-            "remote {leaf} must work without the other remote modules, found {:?}",
+            "layer-0 remote leaf `{leaf}` must have zero sibling dependencies, found {:?}",
             graph[leaf]
         );
     }
-    for source in ["install", "staging", "sync", "capture"] {
-        assert_no_edges(&graph, source, &["session", "followup"]);
+    let transport_deps = &graph["transport"];
+    assert!(
+        transport_deps.iter().all(|dep| dep == "ssh_opts"),
+        "layer-1 `remote::transport` may depend only on `ssh_opts`, found {transport_deps:?}"
+    );
+    let staging_deps = &graph["staging"];
+    assert!(
+        staging_deps
+            .iter()
+            .all(|dep| matches!(dep.as_str(), "command" | "transport")),
+        "layer-2 `remote::staging` may depend only on `command` and `transport`, found {staging_deps:?}"
+    );
+    let install_deps = &graph["install"];
+    assert!(
+        install_deps
+            .iter()
+            .all(|dep| matches!(dep.as_str(), "command" | "probe_cache" | "transport")),
+        "layer-2 `remote::install` may depend only on `command`, `probe_cache`, and `transport`, found {install_deps:?}"
+    );
+    for (source, deps) in &graph {
+        for top in ["sync", "capture", "session"] {
+            assert!(
+                !deps.contains(top),
+                "remote submodule `{source}` must not depend on top-level submodule `{top}`"
+            );
+        }
     }
 }
 
@@ -1794,7 +1819,6 @@ fn runtime_submodules_form_strict_acyclic_dag() {
         "prompt",
         "resources",
         "secrets",
-        "ssh_hint",
         "tmux",
     ] {
         let deps = &graph[leaf];
