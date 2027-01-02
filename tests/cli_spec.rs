@@ -6983,8 +6983,11 @@ fn cli_renders_unified_miette_spec_errors_with_suggestions_plain_types_and_json_
         &["validate", "-f", bad_type.to_str().unwrap()],
     );
     assert_eq!(type_out.status.code(), Some(2));
-    // Where the message wraps depends on the length of the temporary path.
-    let stderr = stderr_text(&type_out).replace("\n  | ", " ");
+    // Where the message wraps depends on the length of the temporary path,
+    // and miette uses either ASCII `|` or Unicode `│` depending on terminal capability.
+    let stderr = stderr_text(&type_out)
+        .replace("\n  | ", " ")
+        .replace("\n  │ ", " ");
     assert!(
         stderr.contains("expected a whole number, e.g. gpus: 2")
             && !stderr.contains("expected u32"),
