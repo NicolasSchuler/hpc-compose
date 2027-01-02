@@ -13,8 +13,8 @@ use clap::ValueEnum;
 
 use crate::launcher::HandOffAction;
 use crate::render_text::{
-    action_label, count_noun, format_age, freshness_label, jobs_by_priority, monitoring_summary,
-    primary_action,
+    LISTED_JOBS, action_label, count_noun, format_age, freshness_label, job_freshness_suffix,
+    jobs_by_priority, monitoring_summary, primary_action, session_label,
 };
 use crate::sanitize::{middle_ellipsis, sanitize_remote_text};
 use crate::snapshot::{
@@ -23,7 +23,7 @@ use crate::snapshot::{
 };
 
 /// Jobs listed before `+N more`.
-pub const TRAY_LISTED_JOBS: usize = 6;
+pub const TRAY_LISTED_JOBS: usize = LISTED_JOBS;
 
 /// A hand-off an entry launches in a terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,19 +70,6 @@ fn menu_text(text: &str) -> String {
     sanitize_remote_text(text).replace('_', "__")
 }
 
-fn freshness_note(job: &JobCardSnapshot, now_unix: u64) -> String {
-    let age = job
-        .observed_at_unix
-        .map(|at| format!(" {}", format_age(now_unix.saturating_sub(at))))
-        .unwrap_or_default();
-    match job.freshness {
-        Freshness::Live => String::new(),
-        Freshness::Stale => format!(" · stale{age}"),
-        Freshness::Offline => format!(" · offline{age}"),
-        Freshness::AuthRequired => format!(" · sign-in needed{age}"),
-    }
-}
-
 fn job_entry(job: &JobCardSnapshot, demo: bool, now_unix: u64) -> TrayMenuEntry {
     let primary = primary_action(job);
     let action = HandOffAction::from_str(primary, false).ok();
@@ -91,7 +78,7 @@ fn job_entry(job: &JobCardSnapshot, demo: bool, now_unix: u64) -> TrayMenuEntry 
         job.job_id,
         middle_ellipsis(&sanitize_remote_text(&job.display_name), 24, false),
         job.cluster_label(),
-        freshness_note(job, now_unix)
+        job_freshness_suffix(job, now_unix)
     );
     match action.filter(|_| !demo) {
         Some(action) => TrayMenuEntry {
@@ -110,13 +97,7 @@ fn job_entry(job: &JobCardSnapshot, demo: bool, now_unix: u64) -> TrayMenuEntry 
 }
 
 fn sign_in_entry(session: &ClusterSessionSnapshot, demo: bool) -> TrayMenuEntry {
-    let profile = sanitize_remote_text(&session.profile);
-    let host = sanitize_remote_text(&session.login_host);
-    let who = if profile == host {
-        host
-    } else {
-        format!("{profile} ({host})")
-    };
+    let who = session_label(session);
     if demo {
         return TrayMenuEntry::info(&format!("{who} · sign-in needed"));
     }
@@ -219,8 +200,9 @@ fn attention_note(snap: &BarSnapshot) -> Option<String> {
 
 /// Tooltip title and description (neutral text; the adapter escapes it as
 /// markup).
+#[cfg(test)]
 #[must_use]
-pub fn tray_tool_tip(snap: &BarSnapshot, now_unix: u64) -> (String, String) {
+fn tray_tool_tip(snap: &BarSnapshot, now_unix: u64) -> (String, String) {
     tray_tool_tip_with_pet(snap, now_unix, false)
 }
 
