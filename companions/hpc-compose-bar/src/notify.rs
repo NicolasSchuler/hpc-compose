@@ -35,20 +35,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_int;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::config::{BarConfig, NotificationSinksConfig, QuietHoursConfig, validate_ntfy_url};
 use crate::fetch_guard::{PollOutcome, TimedOutput, run_command_with_timeout};
-use crate::sanitize::{escape_pango_markup, escape_tmux_text, sanitize_remote_text};
+use crate::sanitize::{
+    escape_pango_markup, escape_tmux_text, sanitize_remote_text, validate_job_id,
+};
 use crate::snapshot::{
     AlertTransition, BannerAlert, BarSnapshot, JobCardSnapshot, MAX_TRANSITIONS, SessionTransition,
     SessionTransitionKind, StateLock, TRANSITION_RETENTION_SECONDS, TransitionKind,
@@ -642,6 +644,31 @@ unsafe extern "C" {
 /// `LOCK_EX` of `flock(2)`; the same value on Linux, macOS, and the BSDs.
 const LOCK_EX: c_int = 2;
 
+/// Acquires an exclusive advisory `flock` on an already-open file descriptor,
+/// retrying `EINTR` and falling back with a warning on filesystems that do not
+/// support `flock(2)`.
+fn lock_file_exclusive(file: &fs::File, path: &Path, label: &str) -> Result<()> {
+    loop {
+        // SAFETY: `flock` only reads the descriptor of `file`, which is
+        // open for the whole call.
+        if unsafe { flock(file.as_raw_fd(), LOCK_EX) } == 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        if crate::snapshot::is_flock_unsupported(&err) {
+            eprintln!(
+                "hpc-compose-bar: warning: advisory flock unsupported on {} ({err}); continuing without {label}",
+                path.display()
+            );
+            return Ok(());
+        }
+        return Err(err).with_context(|| format!("failed to lock {}", path.display()));
+    }
+}
+
 /// Exclusive advisory lock that serialises the read-modify-replace of the
 /// ledger. Nothing stops two pollers from running at once (the macOS app's
 /// timer, a `poll` typed in a terminal, a status-bar plugin), and without
@@ -662,25 +689,7 @@ impl LedgerLock {
         let path = state_dir.join(LEDGER_LOCK_FILE);
         let file = open_private_append(&path)
             .with_context(|| format!("failed to open {}", path.display()))?;
-        loop {
-            // SAFETY: `flock` only reads the descriptor of `file`, which is
-            // open for the whole call.
-            if unsafe { flock(file.as_raw_fd(), LOCK_EX) } == 0 {
-                break;
-            }
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            if crate::snapshot::is_flock_unsupported(&err) {
-                eprintln!(
-                    "hpc-compose-bar: warning: advisory flock unsupported on {} ({err}); continuing without ledger lock",
-                    path.display()
-                );
-                break;
-            }
-            return Err(err).with_context(|| format!("failed to lock {}", path.display()));
-        }
+        lock_file_exclusive(&file, &path, "ledger lock")?;
         Ok(Self { _file: file })
     }
 }
@@ -1732,18 +1741,84 @@ pub fn dispatch_and_record_poll_alerts_with_lock(
     Ok(report)
 }
 
+/// Validates that `job_root` is a safe directory path for writing
+/// `annotations.jsonl`: non-empty, free of control characters and `..`
+/// traversal components, and (if already present) a real directory rather than
+/// a symlink or non-directory entry. Returns `true` if `job_root` already
+/// exists on disk.
+fn validate_snooze_job_root(job_root: &Path) -> Result<bool> {
+    if job_root.as_os_str().is_empty() {
+        bail!("job_root must not be empty");
+    }
+    if job_root.to_string_lossy().chars().any(char::is_control) {
+        bail!("job_root contains control characters");
+    }
+    if job_root
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        bail!(
+            "job_root {} must not contain '..' path traversal components",
+            job_root.display()
+        );
+    }
+    match fs::symlink_metadata(job_root) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                bail!("refusing to follow symlink job_root {}", job_root.display());
+            }
+            if !meta.file_type().is_dir() {
+                bail!("job_root {} is not a directory", job_root.display());
+            }
+            Ok(true)
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => {
+            Err(err).with_context(|| format!("failed to inspect job_root {}", job_root.display()))
+        }
+    }
+}
+
 /// Appends a non-authoritative `snooze` record to `<job_root>/annotations.jsonl`
 /// matching `schema/annotations.schema.json` (version 1).
+///
+/// Validates `job_id` and `job_root`, refuses symlinks and non-regular files,
+/// creates/tightens `annotations.jsonl` to owner-only `0o600` permissions, and
+/// serializes appends under an exclusive advisory `flock`.
 pub fn record_snooze_annotation(
     job_root: &Path,
     job_id: &str,
     now_unix: u64,
     snooze_until_unix: u64,
 ) -> Result<()> {
-    let ann_path = job_root.join("annotations.jsonl");
-    if let Some(parent) = ann_path.parent() {
-        fs::create_dir_all(parent)?;
+    validate_job_id(job_id)?;
+    let job_root_exists = validate_snooze_job_root(job_root)?;
+    if !job_root_exists {
+        ensure_private_dir(job_root)?;
     }
+
+    let ann_path = job_root.join("annotations.jsonl");
+    match fs::symlink_metadata(&ann_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                bail!(
+                    "refusing to append snooze annotation through symlink {}",
+                    ann_path.display()
+                );
+            }
+            if !meta.file_type().is_file() {
+                bail!(
+                    "refusing to append snooze annotation to non-regular path {}",
+                    ann_path.display()
+                );
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to inspect {}", ann_path.display()));
+        }
+    }
+
     let rec = serde_json::json!({
         "schema_version": 1,
         "id": format!("snooze-{job_id}-{now_unix}"),
@@ -1754,12 +1829,35 @@ pub fn record_snooze_annotation(
         "provenance": "declared",
         "snooze_until_unix": snooze_until_unix,
     });
-    let mut f = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&ann_path)?;
-    writeln!(f, "{}", serde_json::to_string(&rec)?)?;
-    f.sync_data()?;
+    let mut line = serde_json::to_string(&rec)?;
+    line.push('\n');
+
+    let mut f = open_private_append(&ann_path)
+        .with_context(|| format!("failed to open {}", ann_path.display()))?;
+    lock_file_exclusive(&f, &ann_path, "annotations lock")?;
+    let meta = f
+        .metadata()
+        .with_context(|| format!("failed to inspect open {}", ann_path.display()))?;
+    if !meta.file_type().is_file() {
+        bail!(
+            "refusing to append snooze annotation to non-regular file {}",
+            ann_path.display()
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("failed to set 0600 permissions on {}", ann_path.display()))?;
+    }
+    f.write_all(line.as_bytes()).with_context(|| {
+        format!(
+            "failed to append snooze annotation to {}",
+            ann_path.display()
+        )
+    })?;
+    f.sync_data()
+        .with_context(|| format!("failed to sync {}", ann_path.display()))?;
     Ok(())
 }
 
@@ -5040,6 +5138,118 @@ mod tests {
         assert_eq!(
             final_snap.banner_alerts[0].failed_sinks,
             vec!["shell_hook".to_string()]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn record_snooze_annotation_enforces_private_mode_locking_and_path_safety() {
+        use std::os::unix::fs::symlink;
+        use std::time::Duration;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let job_root = tmp.path().join("job-4242");
+
+        // Creating a fresh annotation creates job_root at 0o700 and annotations.jsonl at 0o600.
+        record_snooze_annotation(&job_root, "4242", 1_700_000_000, 1_700_001_800).unwrap();
+        let ann_path = job_root.join("annotations.jsonl");
+        let dir_mode = fs::metadata(&job_root).unwrap().permissions().mode() & 0o777;
+        let file_mode = fs::metadata(&ann_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "newly created job_root must be owner-only");
+        assert_eq!(file_mode, 0o600, "annotations.jsonl must be 0o600");
+
+        // Loosening permissions on an existing annotations.jsonl is tightened back to 0o600 on append.
+        fs::set_permissions(&ann_path, fs::Permissions::from_mode(0o644)).unwrap();
+        record_snooze_annotation(&job_root, "4242", 1_700_000_060, 1_700_003_600).unwrap();
+        let tightened_mode = fs::metadata(&ann_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            tightened_mode, 0o600,
+            "existing annotations.jsonl must be tightened to 0o600"
+        );
+        let lines: Vec<serde_json::Value> = fs::read_to_string(&ann_path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["id"], "snooze-4242-1700000000");
+        assert_eq!(lines[0]["kind"], "snooze");
+        assert_eq!(lines[0]["snooze_until_unix"], 1_700_001_800);
+        assert_eq!(lines[1]["id"], "snooze-4242-1700000060");
+
+        // Advisory flock serializes writers: holding LOCK_EX blocks a concurrent append until released.
+        let holder = open_private_append(&ann_path).unwrap();
+        lock_file_exclusive(&holder, &ann_path, "test lock").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let locked_root = job_root.clone();
+        let writer = std::thread::spawn(move || {
+            record_snooze_annotation(&locked_root, "4242", 1_700_000_120, 1_700_005_400).unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(80)).is_err(),
+            "record_snooze_annotation must block while advisory lock is held"
+        );
+        drop(holder);
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("writer completes once advisory lock is released");
+        writer.join().unwrap();
+        assert_eq!(fs::read_to_string(&ann_path).unwrap().lines().count(), 3);
+
+        // Reject unsafe paths and invalid job IDs.
+        assert!(record_snooze_annotation(Path::new(""), "4242", 1, 2).is_err());
+        assert!(
+            record_snooze_annotation(&tmp.path().join("a/../escape"), "4242", 1, 2).is_err(),
+            "must reject '..' traversal"
+        );
+        assert!(
+            record_snooze_annotation(&tmp.path().join("bad\npath"), "4242", 1, 2).is_err(),
+            "must reject control characters"
+        );
+        assert!(
+            record_snooze_annotation(&job_root, "../evil", 1, 2).is_err(),
+            "must reject invalid job_id"
+        );
+
+        let file_as_dir = tmp.path().join("not-a-dir");
+        fs::write(&file_as_dir, "plain").unwrap();
+        assert!(record_snooze_annotation(&file_as_dir, "4242", 1, 2).is_err());
+
+        let symlink_root = tmp.path().join("symlink-root");
+        symlink(&job_root, &symlink_root).unwrap();
+        assert!(
+            record_snooze_annotation(&symlink_root, "4242", 1, 2).is_err(),
+            "must refuse symlink job_root"
+        );
+
+        let victim_dir = tmp.path().join("victim-job");
+        fs::create_dir_all(&victim_dir).unwrap();
+        let outside_target = tmp.path().join("outside.txt");
+        fs::write(&outside_target, "untouched").unwrap();
+        symlink(&outside_target, victim_dir.join("annotations.jsonl")).unwrap();
+        assert!(
+            record_snooze_annotation(&victim_dir, "4242", 1, 2).is_err(),
+            "must refuse symlink annotations.jsonl"
+        );
+        assert_eq!(fs::read_to_string(&outside_target).unwrap(), "untouched");
+
+        let broken_link_dir = tmp.path().join("broken-link-job");
+        fs::create_dir_all(&broken_link_dir).unwrap();
+        symlink(
+            tmp.path().join("does-not-exist"),
+            broken_link_dir.join("annotations.jsonl"),
+        )
+        .unwrap();
+        assert!(
+            record_snooze_annotation(&broken_link_dir, "4242", 1, 2).is_err(),
+            "must refuse broken symlink annotations.jsonl"
+        );
+
+        let dir_as_ann = tmp.path().join("dir-as-ann");
+        fs::create_dir_all(dir_as_ann.join("annotations.jsonl")).unwrap();
+        assert!(
+            record_snooze_annotation(&dir_as_ann, "4242", 1, 2).is_err(),
+            "must refuse directory at annotations.jsonl"
         );
     }
 }
