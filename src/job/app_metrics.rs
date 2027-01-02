@@ -268,6 +268,24 @@ impl RawSeriesBuilder {
     }
 }
 
+/// Parses `app_metrics.jsonl` sidecar content directly in memory and finalizes
+/// each metric series against `t0_unix`/`span_s` and an optional time window.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(super) fn parse_app_metrics_sidecar_str(
+    content: &str,
+    t0_unix: u64,
+    span_s: f64,
+    window: Option<(u64, u64)>,
+) -> Vec<AppMetricSeries> {
+    let mut builders: BTreeMap<String, RawSeriesBuilder> = BTreeMap::new();
+    parse_sidecar_jsonl(content, &mut builders);
+    builders
+        .into_values()
+        .take(MAX_METRICS_PER_RUN)
+        .filter_map(|builder| builder.finalize(t0_unix, span_s, window))
+        .collect()
+}
+
 /// Loads all application-reported metrics for a tracked or archived job:
 /// 1. Structured rows from `app_metrics.jsonl` (sidecar or materialized export).
 /// 2. Any unredacted `slurm.extract` rules applied read-side to the service log.
@@ -930,5 +948,20 @@ mod tests {
             series.is_empty(),
             "path traversal outside log_dir must be rejected: {series:?}"
         );
+    }
+
+    #[test]
+    fn parse_app_metrics_sidecar_str_finalizes_valid_rows_and_ignores_corrupt_lines() {
+        let content = concat!(
+            "{\"metric\":\"loss\",\"step\":1,\"value\":2.5,\"unit\":\"nats\"}\n",
+            "not-json\n",
+            "{\"metric\":\"loss\",\"step\":2,\"value\":1.25}\n"
+        );
+        let series = parse_app_metrics_sidecar_str(content, 1_700_000_000, 60.0, None);
+        assert_eq!(series.len(), 1);
+        assert_eq!(series[0].name, "loss");
+        assert_eq!(series[0].count, 2);
+        assert_eq!(series[0].min, 1.25);
+        assert_eq!(series[0].max, 2.5);
     }
 }

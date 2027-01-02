@@ -40,6 +40,8 @@ use super::scheduler_command::{
     SchedulerCommandError, SchedulerCommandUnavailable, command_unavailable_detail,
     command_unavailable_error, run_scheduler_command,
 };
+#[cfg(any(test, feature = "fuzzing"))]
+use super::telemetry::parse_telemetry_jsonl_bytes;
 use super::telemetry::{
     CollectorStatus, HostFacts, StepStats, collector_coverage_summaries,
     expected_nodes_for_record_with_mode, load_coverage_events_bounded, load_host_facts_bounded,
@@ -2153,6 +2155,73 @@ fn load_gpu_processes_for_timestamp(
     }))
 }
 
+/// Decodes `steps.jsonl` and `gpu_processes.jsonl` directly from in-memory
+/// bytes and exercises service attribution and node summarization with zero
+/// filesystem access.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(super) fn summarize_in_memory_gpu_and_steps(
+    job_id: &str,
+    steps_bytes: &[u8],
+    gpu_procs_bytes: &[u8],
+    gpu_rows: &[GpuDeviceSampleRow],
+    state: Option<&ServiceRuntimeStateFile>,
+) -> Vec<GpuNodeSummary> {
+    let steps_text = String::from_utf8_lossy(steps_bytes);
+    let step_map = captured_step_map_from_lines(steps_text.lines());
+    let (proc_rows, _skipped) = parse_telemetry_jsonl_bytes::<GpuProcessSampleRow>(gpu_procs_bytes);
+    let attribution = state.map(|st| GpuAttributionContext::from_runtime_state(job_id, st));
+    let processes: Vec<GpuProcessSample> = proc_rows
+        .into_iter()
+        .map(|row| {
+            let resolved = attribution.as_ref().and_then(|context| {
+                context.resolve_service_with_sluids(
+                    &step_map.step_names,
+                    &step_map.sluid_to_job_id,
+                    row.cgroup.as_deref(),
+                )
+            });
+            let (service, distributed) = match &resolved {
+                Some((service, distributed)) => (Some(service.clone()), *distributed),
+                None => (row.service, false),
+            };
+            let rank = if distributed {
+                row.slurm_procid.filter(|value| !value.trim().is_empty())
+            } else {
+                row.rank
+            };
+            let local_rank = if distributed {
+                row.slurm_localid.filter(|value| !value.trim().is_empty())
+            } else {
+                row.local_rank
+            };
+            GpuProcessSample {
+                node: row.node,
+                rank,
+                local_rank,
+                service,
+                collector: row.collector,
+                gpu_uuid: row.gpu_uuid,
+                pid: row.pid,
+                process_name: row.process_name,
+                used_memory_mib: row.used_memory_mib,
+            }
+        })
+        .collect();
+    let deduped_processes = keep_last_row_per_key(processes, |process| {
+        let pid = process.pid.clone()?;
+        Some((process.node.clone(), process.gpu_uuid.clone(), pid))
+    });
+    let mut devices = deduplicate_gpu_devices(
+        gpu_rows
+            .iter()
+            .cloned()
+            .map(gpu_device_from_row)
+            .collect::<Vec<_>>(),
+    );
+    inherit_device_attribution(&mut devices, &deduped_processes);
+    summarize_gpu_nodes(&devices)
+}
+
 fn slurm_snapshot_from_rows(rows: &[SlurmSampleRow]) -> Result<Option<SlurmSamplerSnapshot>> {
     let Some(latest) = rows.last() else {
         return Ok(None);
@@ -3861,6 +3930,9 @@ mod tests {
     fn probe_job_sluid_live_uses_configured_binaries_enforces_timeout_and_skips_offline() {
         use std::os::unix::fs::PermissionsExt;
 
+        let _env_lock = crate::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let bin_dir = tmpdir.path().join("bin");
         fs::create_dir_all(&bin_dir).expect("bin dir");
@@ -4178,5 +4250,21 @@ mod tests {
         );
         assert!(parse_sstat_output("777", "777.0|1|00:01\n").is_err());
         assert!(parse_sstat_output("777", "777.0|1|00:01|10K|10K|not_a_kv\n").is_err());
+
+        // In-memory GPU/process/step summary decodes and attributes without disk access.
+        let steps =
+            b"{\"step_id\":\"777.0\",\"step_name\":\"hpc-compose:train\",\"sluid\":\"sluid777\"}\n";
+        let procs = b"{\"sampled_at\":\"2026-08-12T12:00:00Z\",\"node\":\"gpu0\",\"gpu_uuid\":\"GPU-1\",\"pid\":\"42\",\"process_name\":\"python\",\"used_memory_mib\":\"1000\",\"cgroup\":\"/sys/fs/cgroup/system.slice/slurmstepd.scope/job_777/step_0\",\"slurm_procid\":\"0\",\"slurm_localid\":\"0\"}\n";
+        let gpu_row: GpuDeviceSampleRow = serde_json::from_str(
+            r#"{"sampled_at":"2026-08-12T12:00:00Z","node":"gpu0","index":"0","uuid":"GPU-1","utilization_gpu":"80","memory_used_mib":"1000","memory_total_mib":"40000"}"#,
+        )
+        .unwrap();
+        let state: ServiceRuntimeStateFile = serde_json::from_str(
+            r#"{"services":[{"service_name":"train","step_name":"hpc-compose:train","placement_mode":"distributed"}]}"#,
+        )
+        .unwrap();
+        let nodes =
+            summarize_in_memory_gpu_and_steps("777", steps, procs, &[gpu_row], Some(&state));
+        assert_eq!(nodes.len(), 1);
     }
 }

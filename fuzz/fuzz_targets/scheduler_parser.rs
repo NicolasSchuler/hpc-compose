@@ -1,25 +1,10 @@
 #![no_main]
 
-use std::fs;
-use std::path::PathBuf;
-use std::sync::OnceLock;
-
 use hpc_compose::job::{
-    JobState, format_walltime_duration, load_submission_record_from_archive_root,
-    parse_compact_duration_for_flag, parse_log_since_duration, parse_queue_warn_after_duration,
-    parse_scheduler_timestamp, translate_pending_reason,
+    JobState, format_walltime_duration, parse_compact_duration_for_flag, parse_log_since_duration,
+    parse_queue_warn_after_duration, parse_scheduler_timestamp, translate_pending_reason,
 };
 use libfuzzer_sys::fuzz_target;
-
-fn record_scratch_root() -> &'static PathBuf {
-    static ROOT: OnceLock<PathBuf> = OnceLock::new();
-    ROOT.get_or_init(|| {
-        let dir =
-            std::env::temp_dir().join(format!("hpc-compose-fuzz-scheduler-{}", std::process::id()));
-        let _ = fs::create_dir_all(dir.join(".hpc-compose/jobs"));
-        dir
-    })
-}
 
 fn check_state_token(raw: &str) {
     let state = JobState::parse(raw);
@@ -62,9 +47,5 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 
-    let root = record_scratch_root();
-    let job_json = root.join(".hpc-compose/jobs/fuzz1.json");
-    if fs::write(&job_json, data).is_ok() {
-        let _ = load_submission_record_from_archive_root(root, Some("fuzz1"));
-    }
+    hpc_compose::job::fuzzing::fuzz_scheduler_tables(data);
 });

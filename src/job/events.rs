@@ -289,6 +289,33 @@ fn load_events(
         reader.skip_until(b'\n')?;
     }
 
+    let report = parse_job_events_reader(
+        &record.job_id,
+        events_path.clone(),
+        &mut reader,
+        query,
+        filter_attempt,
+        start > 0,
+    )?;
+
+    #[cfg(test)]
+    if let Some(budget) = tail_bytes {
+        super::polling::track_read(&events_path, budget - reader.get_ref().limit(), true);
+    }
+
+    Ok(report)
+}
+
+/// Parses and filters newline-delimited supervisor events from any buffered
+/// reader, shared by file-backed loading and in-memory fuzzing.
+pub(super) fn parse_job_events_reader<R: BufRead>(
+    job_id: &str,
+    events_path: PathBuf,
+    reader: &mut R,
+    query: &JobEventsQuery,
+    filter_attempt: Option<u32>,
+    initially_truncated: bool,
+) -> Result<JobEventsReport> {
     let mut latest_seq: u64 = 0;
     let mut latest_attempt: Option<u32> = filter_attempt;
     let mut parsed_jsonl_lines: usize = 0;
@@ -347,11 +374,7 @@ fn load_events(
         }
     }
 
-    #[cfg(test)]
-    if let Some(budget) = tail_bytes {
-        super::polling::track_read(&events_path, budget - reader.get_ref().limit(), true);
-    }
-    let mut truncated = start > 0;
+    let mut truncated = initially_truncated;
     if let Some(limit) = query.limit
         && matched.len() > limit
     {
@@ -365,7 +388,7 @@ fn load_events(
     }
 
     Ok(JobEventsReport {
-        job_id: record.job_id.clone(),
+        job_id: job_id.to_string(),
         events_path,
         present: true,
         attempt: latest_attempt,

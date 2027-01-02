@@ -12,6 +12,8 @@ use super::analytics::{find_tres_value, parse_tres_map};
 use super::metadata_io::read_json;
 use super::model::SubmissionRecord;
 use super::record::is_regular_file_within_boundary;
+#[cfg(any(test, feature = "fuzzing"))]
+use super::telemetry::parse_telemetry_jsonl_bytes;
 use super::telemetry::{
     CollectorCoverage, CollectorCoverageScope, CollectorCoverageSummary, CollectorStatus,
     CoverageEvent, MAX_BOUNDED_TELEMETRY_BYTES, MAX_BOUNDED_TELEMETRY_LINES, StepStats,
@@ -1397,6 +1399,38 @@ impl RecordedTelemetry {
             boundary,
         );
         rows.shrink_to_fit();
+        data.slurm = Some(RecordedSlurm { rows, skipped });
+        data.with_coverage()
+    }
+
+    /// Decodes `meta.json`, `gpu.jsonl`, `cpu.jsonl`, `coverage.jsonl`, and
+    /// `slurm.jsonl` directly from in-memory byte slices using the exact same
+    /// line-skipping, historical compaction, and coverage reconciliation rules
+    /// as [`Self::load`].
+    #[cfg(any(test, feature = "fuzzing"))]
+    pub(super) fn from_in_memory_bytes(
+        meta: &[u8],
+        gpu: &[u8],
+        cpu: &[u8],
+        coverage: &[u8],
+        slurm: &[u8],
+    ) -> Self {
+        let mut data = Self::default();
+        if !meta.iter().all(u8::is_ascii_whitespace) {
+            match serde_json::from_slice::<SamplerMetaFile>(meta) {
+                Ok(parsed) => data.meta = Some(parsed),
+                Err(error) => {
+                    data.meta_error = Some(format!(
+                        "failed to parse metrics sampler metadata in memory: {error}"
+                    ));
+                }
+            }
+        }
+        (data.gpu_rows, data.skipped_gpu) = parse_telemetry_jsonl_bytes(gpu);
+        compact_historical_gpu_rows(&mut data.gpu_rows);
+        (data.cpu_rows, data.skipped_cpu) = parse_telemetry_jsonl_bytes(cpu);
+        (data.coverage_events, data.skipped_coverage) = parse_telemetry_jsonl_bytes(coverage);
+        let (rows, skipped) = parse_telemetry_jsonl_bytes(slurm);
         data.slurm = Some(RecordedSlurm { rows, skipped });
         data.with_coverage()
     }
@@ -3012,5 +3046,37 @@ services:
                 None
             );
         }
+    }
+
+    #[test]
+    fn recorded_telemetry_from_in_memory_bytes_decodes_and_reconciles_coverage() {
+        let meta = br#"{"interval_seconds":5,"collectors":[{"name":"gpu","enabled":true,"available":true}]}"#;
+        let gpu = concat!(
+            "{\"sampled_at\":\"2026-08-12T12:00:00Z\",\"node\":\"n0\",\"index\":\"0\",\"utilization_gpu\":\"45\",\"memory_used_mib\":\"1000\",\"memory_total_mib\":\"40000\"}\n",
+            "corrupt-row\n"
+        )
+        .as_bytes();
+        let cpu =
+            b"{\"sampled_at\":\"2026-08-12T12:00:00Z\",\"node\":\"n0\",\"cpu_util_pct\":50.0}\n";
+        let coverage = b"{\"ts\":1700000000,\"collector\":\"gpu\",\"scope\":\"allocation\",\"expected_nodes\":2,\"observed_nodes\":1,\"degraded\":true,\"reason\":\"timeout\"}\n";
+        let slurm = b"{\"sampled_at\":\"2026-08-12T12:00:00Z\",\"step_id\":\"101.0\",\"max_rss\":\"1024K\"}\n";
+
+        let loaded = RecordedTelemetry::from_in_memory_bytes(meta, gpu, cpu, coverage, slurm);
+        assert!(loaded.meta_error.is_none());
+        assert_eq!(loaded.gpu_rows.len(), 1);
+        assert_eq!(loaded.skipped_gpu, 1);
+        assert_eq!(loaded.cpu_rows.len(), 1);
+        assert_eq!(loaded.coverage_events.len(), 1);
+        let cov = loaded
+            .meta
+            .as_ref()
+            .and_then(|m| m.collectors.first())
+            .and_then(|c| c.coverage.as_ref())
+            .expect("reconciled coverage");
+        assert!(cov.degraded);
+
+        let bad_meta = RecordedTelemetry::from_in_memory_bytes(b"{bad", b"", b"", b"", b"");
+        assert!(bad_meta.meta.is_none());
+        assert!(bad_meta.meta_error.is_some());
     }
 }

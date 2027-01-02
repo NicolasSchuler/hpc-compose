@@ -333,5 +333,174 @@ pub use {
     archives::*, diagnosis::*, lifecycle::*, measurements::*, observations::*, repository::*,
 };
 
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing {
+    use std::collections::BTreeMap;
+    use std::io::Cursor;
+    use std::path::{Path, PathBuf};
+
+    use super::accounting::parse_sacct_accounting_output;
+    use super::app_metrics::parse_app_metrics_sidecar_str;
+    use super::events::{JobEventsQuery, parse_job_events_reader};
+    use super::model::{SubmissionBackend, SubmissionKind, SubmissionRecord};
+    use super::runtime_state::ServiceRuntimeStateFile;
+    use super::sampler_protocol::{RecordedTelemetry, step_from_slurm_sample_row};
+    use super::scheduler::{
+        assemble_status_components, parse_sacct_array_tasks_output, parse_sacct_batch_output,
+        parse_sacct_queue_diagnostics_output, parse_squeue_array_tasks_output,
+        parse_squeue_batch_output, parse_squeue_queue_diagnostics_output,
+    };
+    use super::stats::{parse_sstat_output, summarize_in_memory_gpu_and_steps};
+    use super::telemetry::{HostFacts, collector_coverage_summaries, telemetry_coverage_warnings};
+    use super::telemetry_summary::{
+        TelemetryView, allocation_totals_evidence, summarize_observations,
+    };
+
+    const RECORD_SEP: u8 = 0x1e;
+
+    fn in_memory_synthetic_record() -> SubmissionRecord {
+        let virtual_root = PathBuf::from("/nonexistent-in-memory-fuzz");
+        SubmissionRecord {
+            schema_version: 3,
+            backend: SubmissionBackend::Slurm,
+            kind: SubmissionKind::Main,
+            job_id: "fuzz1".to_string(),
+            submitted_at: 1_700_000_000,
+            compose_file: virtual_root.join("compose.yaml"),
+            overlay_files: Vec::new(),
+            submit_dir: virtual_root.clone(),
+            script_path: virtual_root.join("hpc-compose.sbatch"),
+            cache_dir: virtual_root.join("cache"),
+            runtime_root: Some(PathBuf::from(".hpc-compose")),
+            batch_log: virtual_root.join(".hpc-compose/fuzz1/logs/hpc-compose-fuzz1.out"),
+            batch_log_managed: true,
+            service_logs: BTreeMap::new(),
+            artifact_export_dir: None,
+            resume_dir: None,
+            service_name: None,
+            command_override: None,
+            requested_walltime: None,
+            slurm_array: None,
+            config_snapshot_yaml: None,
+            cached_artifacts: Vec::new(),
+            provenance: None,
+            script_sha256: None,
+            archived_script_path: None,
+            lineage: None,
+            cluster_profile: None,
+        }
+    }
+
+    /// Exercises all 11 sampler/runtime JSON & JSONL parsers and downstream
+    /// telemetry rollups, GPU process attribution, app-metrics summarization,
+    /// and event filtering completely in memory without writing to disk.
+    pub fn fuzz_sampler_jsonl(data: &[u8]) {
+        let mut sections = data.split(|&b| b == RECORD_SEP);
+        let gpu = sections.next().unwrap_or(data);
+        let cpu = sections.next().unwrap_or(b"");
+        let slurm = sections.next().unwrap_or(b"");
+        let coverage = sections.next().unwrap_or(b"");
+        let meta = sections.next().unwrap_or(b"");
+        let gpu_procs = sections.next().unwrap_or(b"");
+        let steps = sections.next().unwrap_or(b"");
+        let host = sections.next().unwrap_or(b"");
+        let app_metrics = sections.next().unwrap_or(b"");
+        let events = sections.next().unwrap_or(b"");
+        let state = sections.next().unwrap_or(b"");
+
+        let telemetry = RecordedTelemetry::from_in_memory_bytes(meta, gpu, cpu, coverage, slurm);
+        let host_facts = serde_json::from_slice::<HostFacts>(host).ok();
+        let runtime_state = serde_json::from_slice::<ServiceRuntimeStateFile>(state).ok();
+
+        let mut events_cursor = Cursor::new(events);
+        let _ = parse_job_events_reader(
+            "fuzz1",
+            PathBuf::from("events.jsonl"),
+            &mut events_cursor,
+            &JobEventsQuery::default(),
+            None,
+            false,
+        );
+
+        let app_metrics_text = String::from_utf8_lossy(app_metrics);
+        let _ = parse_app_metrics_sidecar_str(&app_metrics_text, 1_700_000_000, 60.0, None);
+
+        if let Some(meta) = telemetry.meta.as_ref() {
+            let summaries = collector_coverage_summaries(&meta.collectors, 1);
+            let _ = telemetry_coverage_warnings(&summaries);
+        }
+
+        if let Some(slurm_data) = telemetry.slurm.as_ref() {
+            for row in &slurm_data.rows {
+                let _ = step_from_slurm_sample_row(row.clone());
+            }
+        }
+
+        let _ = summarize_in_memory_gpu_and_steps(
+            "fuzz1",
+            steps,
+            gpu_procs,
+            &telemetry.gpu_rows,
+            runtime_state.as_ref(),
+        );
+
+        let record = in_memory_synthetic_record();
+        let view = TelemetryView::new(&telemetry, None);
+        let rollup = summarize_observations(
+            &record,
+            runtime_state.as_ref(),
+            host_facts.as_ref(),
+            (None, None),
+            Some(Path::new("/nonexistent-in-memory-fuzz")),
+            &view,
+            None,
+        );
+        let _ = allocation_totals_evidence(rollup.summary.as_ref(), true);
+    }
+
+    /// Exercises all multi-column `squeue`, `sacct`, and `sstat` table parsers
+    /// as well as `SubmissionRecord` JSON deserialization completely in memory.
+    pub fn fuzz_scheduler_tables(data: &[u8]) {
+        let raw = String::from_utf8_lossy(data);
+        let squeue_single = parse_squeue_queue_diagnostics_output(&raw);
+        let sacct_single = parse_sacct_queue_diagnostics_output(&raw);
+        let _ = assemble_status_components(squeue_single.as_ref(), sacct_single.as_ref(), &[]);
+
+        let _ = parse_squeue_array_tasks_output(&raw, "12345", None);
+        let _ = parse_squeue_array_tasks_output(&raw, "12345", Some(0));
+        let _ = parse_sacct_array_tasks_output(&raw, "12345", None, Some("0-3"));
+        let _ = parse_sacct_array_tasks_output(&raw, "12345", Some(1), None);
+
+        let squeue_batch = parse_squeue_batch_output(&raw);
+        let sacct_batch = parse_sacct_batch_output(&raw);
+        for (job_id, probe) in &squeue_batch {
+            let _ = assemble_status_components(Some(probe), sacct_batch.get(job_id), &[]);
+        }
+
+        let _ = parse_sacct_accounting_output(&raw);
+        let _ = parse_sstat_output("12345", &raw);
+        let _ = serde_json::from_slice::<SubmissionRecord>(data);
+
+        let mut sections = data.split(|&b| b == RECORD_SEP);
+        if let Some(s1) = sections.next()
+            && let Some(s2) = sections.next()
+        {
+            let sq = parse_squeue_queue_diagnostics_output(&String::from_utf8_lossy(s1));
+            let sa = parse_sacct_queue_diagnostics_output(&String::from_utf8_lossy(s2));
+            let _ = assemble_status_components(sq.as_ref(), sa.as_ref(), &[]);
+            if let Some(s3) = sections.next() {
+                let _ = parse_sacct_accounting_output(&String::from_utf8_lossy(s3));
+            }
+            if let Some(s4) = sections.next() {
+                let _ = parse_sstat_output("12345", &String::from_utf8_lossy(s4));
+            }
+            if let Some(s5) = sections.next() {
+                let _ = serde_json::from_slice::<SubmissionRecord>(s5);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

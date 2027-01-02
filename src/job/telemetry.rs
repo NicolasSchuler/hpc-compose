@@ -393,6 +393,23 @@ pub(crate) const MAX_BOUNDED_TELEMETRY_LINES: usize = 500_000;
 /// Maximum bytes buffered for a single JSONL line before that line is skipped.
 const MAX_BOUNDED_TELEMETRY_LINE_BYTES: usize = 1024 * 1024;
 
+/// Parses newline-delimited telemetry records directly from an in-memory byte
+/// slice using the same per-line skip rules as [`read_telemetry_jsonl`].
+#[cfg(any(test, feature = "fuzzing"))]
+pub(super) fn parse_telemetry_jsonl_bytes<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+) -> (Vec<T>, usize) {
+    let mut rows = Vec::new();
+    let mut skipped = 0usize;
+    for raw_line in bytes.split(|&b| b == b'\n') {
+        match std::str::from_utf8(raw_line) {
+            Ok(line) => append_telemetry_row(line, &mut rows, &mut skipped),
+            Err(_) => skipped += 1,
+        }
+    }
+    (rows, skipped)
+}
+
 /// Read recorded telemetry one row at a time. A malformed JSON or UTF-8 line
 /// contributes one skip and does not invalidate observations on either side.
 pub(crate) fn read_telemetry_jsonl<T: serde::de::DeserializeOwned>(
@@ -1358,5 +1375,19 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn parse_telemetry_jsonl_bytes_skips_malformed_and_invalid_utf8_lines() {
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        struct Row {
+            n: u32,
+        }
+        let mut payload = b"{\"n\":1}\nnot-json\n\n".to_vec();
+        payload.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        payload.extend_from_slice(b"{\"n\":2}");
+        let (rows, skipped) = parse_telemetry_jsonl_bytes::<Row>(&payload);
+        assert_eq!(rows, vec![Row { n: 1 }, Row { n: 2 }]);
+        assert_eq!(skipped, 2);
     }
 }

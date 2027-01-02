@@ -623,6 +623,27 @@ pub(super) fn build_log_status(path: &Path, now: u64) -> BatchLogStatus {
     }
 }
 
+/// Parses the first non-empty pipe-delimited `squeue -h -o "%T|%r|%S"` row.
+pub(super) fn parse_squeue_queue_diagnostics_output(stdout: &str) -> Option<QueueDiagnosticsProbe> {
+    let row = stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let mut fields = row.split('|').map(str::trim);
+    let raw_state = fields.next();
+    let state = raw_state.and_then(normalize_scheduler_state_field);
+    let attributed_state = raw_state.and_then(attributed_state_field);
+    let pending_reason = fields.next().and_then(normalize_scheduler_metadata);
+    let start_time = fields.next().and_then(normalize_scheduler_metadata);
+    Some(QueueDiagnosticsProbe {
+        state,
+        attributed_state,
+        pending_reason,
+        start_time,
+        ..QueueDiagnosticsProbe::default()
+    })
+}
+
 fn probe_squeue_queue_diagnostics_result(job_id: &str, binary: &str) -> QueueProbeResult {
     let mut command = Command::new(binary);
     command.args(["-h", "-j", job_id, "-o", "%T|%r|%S"]);
@@ -637,27 +658,35 @@ fn probe_squeue_queue_diagnostics_result(job_id: &str, binary: &str) -> QueuePro
         return QueueProbeResult::Probe(None);
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let Some(row) = stdout.lines().map(str::trim).find(|line| !line.is_empty()) else {
-        return QueueProbeResult::Probe(None);
-    };
-    let mut fields = row.split('|').map(str::trim);
-    let raw_state = fields.next();
-    let state = raw_state.and_then(normalize_scheduler_state_field);
-    let attributed_state = raw_state.and_then(attributed_state_field);
-    let pending_reason = fields.next().and_then(normalize_scheduler_metadata);
-    let start_time = fields.next().and_then(normalize_scheduler_metadata);
-    QueueProbeResult::Probe(Some(QueueDiagnosticsProbe {
-        state,
-        attributed_state,
-        pending_reason,
-        start_time,
-        ..QueueDiagnosticsProbe::default()
-    }))
+    QueueProbeResult::Probe(parse_squeue_queue_diagnostics_output(&stdout))
 }
 
 enum QueueProbeResult {
     Probe(Option<QueueDiagnosticsProbe>),
     Unavailable(String),
+}
+
+/// Parses the first non-empty pipe-delimited
+/// `sacct -n -X --format=State,Eligible,Start,Reason --parsable2` row.
+pub(super) fn parse_sacct_queue_diagnostics_output(stdout: &str) -> Option<QueueDiagnosticsProbe> {
+    let row = stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let mut fields = row.split('|').map(str::trim);
+    let raw_state = fields.next();
+    let state = raw_state.and_then(normalize_scheduler_state_field);
+    let attributed_state = raw_state.and_then(attributed_state_field);
+    let eligible_time = fields.next().and_then(normalize_scheduler_metadata);
+    let start_time = fields.next().and_then(normalize_scheduler_metadata);
+    let pending_reason = fields.next().and_then(normalize_scheduler_metadata);
+    Some(QueueDiagnosticsProbe {
+        state,
+        attributed_state,
+        pending_reason,
+        eligible_time,
+        start_time,
+    })
 }
 
 fn probe_sacct_queue_diagnostics_result(job_id: &str, binary: &str) -> QueueProbeResult {
@@ -681,23 +710,7 @@ fn probe_sacct_queue_diagnostics_result(job_id: &str, binary: &str) -> QueueProb
         return QueueProbeResult::Probe(None);
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let Some(row) = stdout.lines().map(str::trim).find(|line| !line.is_empty()) else {
-        return QueueProbeResult::Probe(None);
-    };
-    let mut fields = row.split('|').map(str::trim);
-    let raw_state = fields.next();
-    let state = raw_state.and_then(normalize_scheduler_state_field);
-    let attributed_state = raw_state.and_then(attributed_state_field);
-    let eligible_time = fields.next().and_then(normalize_scheduler_metadata);
-    let start_time = fields.next().and_then(normalize_scheduler_metadata);
-    let pending_reason = fields.next().and_then(normalize_scheduler_metadata);
-    QueueProbeResult::Probe(Some(QueueDiagnosticsProbe {
-        state,
-        attributed_state,
-        pending_reason,
-        eligible_time,
-        start_time,
-    }))
+    QueueProbeResult::Probe(parse_sacct_queue_diagnostics_output(&stdout))
 }
 
 /// Builds a merged Slurm array task snapshot from live queue and accounting probes.
@@ -824,6 +837,40 @@ enum ArrayProbeResult {
     Unavailable(String),
 }
 
+/// Parses multi-column `squeue --array -h -o "%i|%T|%M|%R"` table output.
+pub(super) fn parse_squeue_array_tasks_output(
+    stdout: &str,
+    parent_job_id: &str,
+    filtered_task_id: Option<u32>,
+) -> Result<Vec<ArrayTaskStatus>> {
+    let mut rows = Vec::new();
+    for line in stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        let fields = line.split('|').map(str::trim).collect::<Vec<_>>();
+        if fields.len() != 4 {
+            bail!("failed to parse squeue --array row '{line}': expected 4 pipe-separated fields");
+        }
+        let task_id = parse_array_task_id(fields[0], parent_job_id);
+        if filtered_task_id.is_some() && task_id != filtered_task_id {
+            continue;
+        }
+        rows.push(ArrayTaskStatus {
+            task_id,
+            job_id_raw: fields[0].to_string(),
+            state: normalize_scheduler_state(fields[1]),
+            exit_code: None,
+            elapsed_seconds: None,
+            elapsed: normalize_scheduler_metadata(fields[2]),
+            reason: normalize_scheduler_metadata(fields[3]),
+            source: SchedulerSource::Squeue,
+        });
+    }
+    Ok(rows)
+}
+
 fn probe_squeue_array_tasks(
     parent_job_id: &str,
     filtered_task_id: Option<u32>,
@@ -848,15 +895,32 @@ fn probe_squeue_array_tasks(
             command_failure_detail(&output.stdout, &output.stderr)
         );
     }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(ArrayProbeResult::Rows(parse_squeue_array_tasks_output(
+        &stdout,
+        parent_job_id,
+        filtered_task_id,
+    )?))
+}
+
+/// Parses multi-column
+/// `sacct --array -n -X --parsable2 --format=JobID,State,ExitCode,ElapsedRaw`
+/// table output.
+pub(super) fn parse_sacct_array_tasks_output(
+    stdout: &str,
+    parent_job_id: &str,
+    filtered_task_id: Option<u32>,
+    slurm_array: Option<&str>,
+) -> Result<Vec<ArrayTaskStatus>> {
     let mut rows = Vec::new();
-    for line in String::from_utf8_lossy(&output.stdout)
+    for line in stdout
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
     {
         let fields = line.split('|').map(str::trim).collect::<Vec<_>>();
         if fields.len() != 4 {
-            bail!("failed to parse squeue --array row '{line}': expected 4 pipe-separated fields");
+            bail!("failed to parse sacct --array row '{line}': expected 4 pipe-separated fields");
         }
         let task_id = parse_array_task_id(fields[0], parent_job_id);
         if filtered_task_id.is_some() && task_id != filtered_task_id {
@@ -865,15 +929,16 @@ fn probe_squeue_array_tasks(
         rows.push(ArrayTaskStatus {
             task_id,
             job_id_raw: fields[0].to_string(),
-            state: normalize_scheduler_state(fields[1]),
-            exit_code: None,
-            elapsed_seconds: None,
-            elapsed: normalize_scheduler_metadata(fields[2]),
-            reason: normalize_scheduler_metadata(fields[3]),
-            source: SchedulerSource::Squeue,
+            state: normalize_scheduler_state_field(fields[1])
+                .unwrap_or_else(|| normalize_scheduler_state(fields[1])),
+            exit_code: normalize_scheduler_metadata(fields[2]),
+            elapsed_seconds: fields[3].parse::<u64>().ok(),
+            elapsed: fields[3].parse::<u64>().ok().map(format_walltime_duration),
+            reason: slurm_array.map(|array| format!("array={array}")),
+            source: SchedulerSource::Sacct,
         });
     }
-    Ok(ArrayProbeResult::Rows(rows))
+    Ok(rows)
 }
 
 fn probe_sacct_array_tasks(
@@ -909,33 +974,13 @@ fn probe_sacct_array_tasks(
             command_failure_detail(&output.stdout, &output.stderr)
         );
     }
-    let mut rows = Vec::new();
-    for line in String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        let fields = line.split('|').map(str::trim).collect::<Vec<_>>();
-        if fields.len() != 4 {
-            bail!("failed to parse sacct --array row '{line}': expected 4 pipe-separated fields");
-        }
-        let task_id = parse_array_task_id(fields[0], parent_job_id);
-        if filtered_task_id.is_some() && task_id != filtered_task_id {
-            continue;
-        }
-        rows.push(ArrayTaskStatus {
-            task_id,
-            job_id_raw: fields[0].to_string(),
-            state: normalize_scheduler_state_field(fields[1])
-                .unwrap_or_else(|| normalize_scheduler_state(fields[1])),
-            exit_code: normalize_scheduler_metadata(fields[2]),
-            elapsed_seconds: fields[3].parse::<u64>().ok(),
-            elapsed: fields[3].parse::<u64>().ok().map(format_walltime_duration),
-            reason: slurm_array.map(|array| format!("array={array}")),
-            source: SchedulerSource::Sacct,
-        });
-    }
-    Ok(ArrayProbeResult::Rows(rows))
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(ArrayProbeResult::Rows(parse_sacct_array_tasks_output(
+        &stdout,
+        parent_job_id,
+        filtered_task_id,
+        slurm_array,
+    )?))
 }
 
 fn normalize_array_job_id(job_id: &str) -> (String, Option<u32>) {
@@ -1124,7 +1169,7 @@ fn probe_status_components_inner(
 /// squeue probe (authoritative for live jobs) and sacct probe (authoritative for
 /// terminal accounting). A job resolved by neither yields the shared
 /// "scheduler state is unavailable" status.
-fn assemble_status_components(
+pub(super) fn assemble_status_components(
     squeue: Option<&QueueDiagnosticsProbe>,
     sacct: Option<&QueueDiagnosticsProbe>,
     unavailable: &[String],
@@ -1306,24 +1351,8 @@ fn lookup_batch_probe(
     aggregated
 }
 
-fn probe_squeue_batch(
-    job_ids: &[&str],
-    binary: &str,
-) -> (BTreeMap<String, QueueDiagnosticsProbe>, Option<String>) {
-    let joined = job_ids.join(",");
-    let mut command = Command::new(binary);
-    command.args(["-h", "-j", &joined, "-o", "%i|%T|%r|%S"]);
-    let output = match run_scheduler_command(&mut command, "squeue", binary) {
-        Ok(output) => output,
-        Err(err) => match err.unavailable_detail() {
-            Some(detail) => return (BTreeMap::new(), Some(detail)),
-            None => return (BTreeMap::new(), None),
-        },
-    };
-    if !output.status.success() {
-        return (BTreeMap::new(), None);
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+/// Parses multi-column batched `squeue -h -o "%i|%T|%r|%S"` table output.
+pub(super) fn parse_squeue_batch_output(stdout: &str) -> BTreeMap<String, QueueDiagnosticsProbe> {
     let mut probes_by_job_id = BTreeMap::new();
     for line in stdout
         .lines()
@@ -1349,7 +1378,60 @@ fn probe_squeue_batch(
                 ..QueueDiagnosticsProbe::default()
             });
     }
-    (probes_by_job_id, None)
+    probes_by_job_id
+}
+
+fn probe_squeue_batch(
+    job_ids: &[&str],
+    binary: &str,
+) -> (BTreeMap<String, QueueDiagnosticsProbe>, Option<String>) {
+    let joined = job_ids.join(",");
+    let mut command = Command::new(binary);
+    command.args(["-h", "-j", &joined, "-o", "%i|%T|%r|%S"]);
+    let output = match run_scheduler_command(&mut command, "squeue", binary) {
+        Ok(output) => output,
+        Err(err) => match err.unavailable_detail() {
+            Some(detail) => return (BTreeMap::new(), Some(detail)),
+            None => return (BTreeMap::new(), None),
+        },
+    };
+    if !output.status.success() {
+        return (BTreeMap::new(), None);
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    (parse_squeue_batch_output(&stdout), None)
+}
+
+/// Parses multi-column batched
+/// `sacct -n -X --format=JobID,State,Eligible,Start,Reason --parsable2` output.
+pub(super) fn parse_sacct_batch_output(stdout: &str) -> BTreeMap<String, QueueDiagnosticsProbe> {
+    let mut probes_by_job_id = BTreeMap::new();
+    for line in stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        let mut fields = line.split('|').map(str::trim);
+        let Some(job_id) = fields.next().filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        let raw_state = fields.next();
+        let state = raw_state.and_then(normalize_scheduler_state_field);
+        let attributed_state = raw_state.and_then(attributed_state_field);
+        let eligible_time = fields.next().and_then(normalize_scheduler_metadata);
+        let start_time = fields.next().and_then(normalize_scheduler_metadata);
+        let pending_reason = fields.next().and_then(normalize_scheduler_metadata);
+        probes_by_job_id
+            .entry(job_id.to_string())
+            .or_insert(QueueDiagnosticsProbe {
+                state,
+                attributed_state,
+                pending_reason,
+                eligible_time,
+                start_time,
+            });
+    }
+    probes_by_job_id
 }
 
 fn probe_sacct_batch(
@@ -1377,33 +1459,7 @@ fn probe_sacct_batch(
         return (BTreeMap::new(), None);
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut probes_by_job_id = BTreeMap::new();
-    for line in stdout
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        let mut fields = line.split('|').map(str::trim);
-        let Some(job_id) = fields.next().filter(|id| !id.is_empty()) else {
-            continue;
-        };
-        let raw_state = fields.next();
-        let state = raw_state.and_then(normalize_scheduler_state_field);
-        let attributed_state = raw_state.and_then(attributed_state_field);
-        let eligible_time = fields.next().and_then(normalize_scheduler_metadata);
-        let start_time = fields.next().and_then(normalize_scheduler_metadata);
-        let pending_reason = fields.next().and_then(normalize_scheduler_metadata);
-        probes_by_job_id
-            .entry(job_id.to_string())
-            .or_insert(QueueDiagnosticsProbe {
-                state,
-                attributed_state,
-                pending_reason,
-                eligible_time,
-                start_time,
-            });
-    }
-    (probes_by_job_id, None)
+    (parse_sacct_batch_output(&stdout), None)
 }
 
 fn build_status_queue_diagnostics(
@@ -3629,5 +3685,56 @@ printf '126_1|COMPLETED|2026-04-10T10:00:00|2026-04-10T10:01:00|None\n'
         assert!(!arch_non_term.terminal);
         let arch_none = build_archive_scheduler_status(None);
         assert_eq!(arch_none.state, "unknown");
+    }
+
+    #[test]
+    fn pure_squeue_and_sacct_table_parsers_decode_single_array_and_batch_outputs() {
+        let sq = parse_squeue_queue_diagnostics_output("\nPENDING|Resources|2026-01-02T03:04:05\n")
+            .expect("squeue row");
+        assert_eq!(sq.state.as_deref(), Some("PENDING"));
+        assert_eq!(sq.pending_reason.as_deref(), Some("Resources"));
+        assert_eq!(sq.start_time.as_deref(), Some("2026-01-02T03:04:05"));
+        assert!(parse_squeue_queue_diagnostics_output("   \n").is_none());
+
+        let sa = parse_sacct_queue_diagnostics_output(
+            "CANCELLED by 42|2026-01-02T03:00:00|2026-01-02T03:05:00|None\n",
+        )
+        .expect("sacct row");
+        assert_eq!(sa.state.as_deref(), Some("CANCELLED"));
+        assert_eq!(sa.attributed_state.as_deref(), Some("CANCELLED by 42"));
+        assert_eq!(sa.eligible_time.as_deref(), Some("2026-01-02T03:00:00"));
+        assert!(parse_sacct_queue_diagnostics_output("").is_none());
+
+        let sq_arr = parse_squeue_array_tasks_output(
+            "500_0|RUNNING|00:10|None\n500_1|PENDING|0:00|Priority\n",
+            "500",
+            Some(1),
+        )
+        .expect("squeue array");
+        assert_eq!(sq_arr.len(), 1);
+        assert_eq!(sq_arr[0].task_id, Some(1));
+        assert!(parse_squeue_array_tasks_output("bad-row\n", "500", None).is_err());
+
+        let sa_arr = parse_sacct_array_tasks_output(
+            "500_0|COMPLETED|0:0|65\n500_1|FAILED|1:0|12\n",
+            "500",
+            None,
+            Some("0-1"),
+        )
+        .expect("sacct array");
+        assert_eq!(sa_arr.len(), 2);
+        assert_eq!(sa_arr[0].elapsed_seconds, Some(65));
+        assert!(parse_sacct_array_tasks_output("bad|row\n", "500", None, None).is_err());
+
+        let sq_batch =
+            parse_squeue_batch_output("101|RUNNING|None|2026-01-02T00:00:00\n|IGNORED\n");
+        assert_eq!(sq_batch.len(), 1);
+        assert_eq!(sq_batch["101"].state.as_deref(), Some("RUNNING"));
+
+        let sa_batch = parse_sacct_batch_output(
+            "102|COMPLETED|2026-01-02T00:00:00|2026-01-02T00:01:00|None\n",
+        );
+        assert_eq!(sa_batch.len(), 1);
+        assert_eq!(sa_batch["102"].state.as_deref(), Some("COMPLETED"));
     }
 }
