@@ -69,6 +69,15 @@ fn rust_sources_under(root: &Path) -> Vec<PathBuf> {
     sources
 }
 
+fn is_unit_test_source(path: &Path) -> bool {
+    let file_name = path.file_name().and_then(|name| name.to_str());
+    matches!(file_name, Some("tests.rs"))
+        || file_name.is_some_and(|name| name.ends_with("_tests.rs"))
+        || path
+            .components()
+            .any(|component| component.as_os_str() == "tests")
+}
+
 fn production_prefix(source: &str) -> &str {
     source
         .split_once("\n#[cfg(test)]\nmod tests")
@@ -80,7 +89,7 @@ fn command_json_uses_the_output_serialization_boundary() {
     let commands = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands");
     let offenders: Vec<_> = rust_sources_under(&commands)
         .into_iter()
-        .filter(|path| path.file_name().and_then(|name| name.to_str()) != Some("tests.rs"))
+        .filter(|path| !is_unit_test_source(path))
         .filter(|path| {
             let source = fs::read_to_string(path).expect("read command source");
             production_prefix(&source).contains("serde_json::to_string_pretty")
@@ -98,10 +107,8 @@ fn runtime_children_use_explicit_dependencies() {
     let offenders: Vec<_> = rust_sources_under(&runtime)
         .into_iter()
         .filter(|path| {
-            !matches!(
-                path.file_name().and_then(|name| name.to_str()),
-                Some("mod.rs" | "tests.rs")
-            )
+            !is_unit_test_source(path)
+                && path.file_name().and_then(|name| name.to_str()) != Some("mod.rs")
         })
         .filter(|path| {
             let source = fs::read_to_string(path).expect("read runtime source");
