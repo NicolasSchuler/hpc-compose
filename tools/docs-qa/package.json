@@ -3,7 +3,7 @@
   "private": true,
   "description": "Lockfile-pinned Node.js QA tools for documentation markdown and accessibility checks",
   "devDependencies": {
-    "markdownlint-cli2": "0.14.0",
-    "pa11y-ci": "4.0.1"
+    "markdownlint-cli2": "0.25.0",
+    "pa11y-ci": "5.0.0"
   }
 }
