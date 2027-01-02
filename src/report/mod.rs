@@ -483,7 +483,7 @@ pub(crate) mod test_fixtures {
     }
 
     fn iso(offset: u64) -> String {
-        let (date, clock) = super::series::utc_date_and_clock(FIXTURE_T0 + offset);
+        let (date, clock) = crate::time_util::utc_date_and_clock(FIXTURE_T0 + offset);
         format!("{date}T{clock}Z")
     }
 

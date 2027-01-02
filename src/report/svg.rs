@@ -5,6 +5,7 @@
 use std::fmt::Write as _;
 
 use crate::design_tokens::{DesignTokens, ThemePalette, design_tokens};
+use crate::domain::middle_ellipsis;
 use crate::insight::run_telemetry::{
     AlignedTick, CoverageWindow, RunHealthTone, SamplingAdequacyTier,
 };
@@ -16,7 +17,8 @@ use super::comparison::{
 };
 use super::series::{
     LANE_NOT_STARTED, ReportPhaseBand, ReportServiceLane, SingleRunReportModel, TotalsEvidence,
-    format_duration_short, format_energy_wh, run_health_for_model, sampling_adequacy_for_model,
+    format_duration_short, format_energy_wh, merge_outage_windows, run_health_for_model,
+    sampling_adequacy_for_model,
 };
 use super::xml::{XmlWriter, escape_xml_text as xml_escape};
 
@@ -166,22 +168,6 @@ fn level_panel_axis_layout(
     let compact_n = column_w < 44.0;
     let footer_h = if angled { 98.0 } else { 56.0 };
     (short_labels, stripped_prefix, angled, compact_n, footer_h)
-}
-
-/// Shortens `s` to `max_chars` by replacing its middle with an ellipsis, so
-/// the start and the end that tell two names apart both stay readable.
-fn middle_ellipsis(s: &str, max_chars: usize) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    if max_chars < 3 || chars.len() <= max_chars {
-        return s.to_string();
-    }
-    let keep = max_chars - 1;
-    let head = keep.div_ceil(2);
-    let tail = keep - head;
-    let mut out: String = chars[..head].iter().collect();
-    out.push('…');
-    out.extend(&chars[chars.len() - tail..]);
-    out
 }
 
 /// The longest of a phase's labels that fits `max_chars`: name with duration
@@ -642,7 +628,7 @@ pub(crate) fn render_single_run_svg(model: &SingleRunReportModel, cli_command: &
         draw_service_lanes(&mut svg, pal, model, scale, lanes_y);
     }
 
-    let outage_spans = merge_outage_spans(&model.coverage_windows);
+    let outage_spans = outage_span_tuples(&model.coverage_windows);
     let partial_spans: Vec<(f64, f64)> = model
         .partial_telemetry
         .iter()
@@ -3244,26 +3230,20 @@ fn format_tick_num_with_step(val: f64, unit: &str, step: Option<f64>) -> String 
     format!("{val:.decimals$}{unit}")
 }
 
-/// Merged stretches in which no node was observed. Stretches some nodes
-/// reported are not outages: the model lists those as partial telemetry.
-fn merge_outage_spans(windows: &[CoverageWindow]) -> Vec<(f64, f64)> {
-    merge_window_spans(windows, |window| window.observed_fraction <= 0.0)
+/// Merged stretches in which no node was observed, reusing
+/// [`merge_outage_windows`].
+fn outage_span_tuples(windows: &[CoverageWindow]) -> Vec<(f64, f64)> {
+    merge_outage_windows(windows)
+        .into_iter()
+        .map(|span| (span.start_rel_s, span.end_rel_s))
+        .collect()
 }
 
 /// Merged stretches in which at least one node was observed.
 fn merge_observed_spans(windows: &[CoverageWindow]) -> Vec<(f64, f64)> {
-    merge_window_spans(windows, |window| window.observed_fraction > 0.0)
-}
-
-/// Adjacent coverage windows that satisfy `keep`, merged into spans: one
-/// shape per stretch instead of one per sampler tick.
-fn merge_window_spans(
-    windows: &[CoverageWindow],
-    keep: impl Fn(&CoverageWindow) -> bool,
-) -> Vec<(f64, f64)> {
     let mut spans: Vec<(f64, f64)> = Vec::new();
     for w in windows {
-        if keep(w) && w.end_rel_s > w.start_rel_s {
+        if w.observed_fraction > 0.0 && w.end_rel_s > w.start_rel_s {
             if let Some(last) = spans.last_mut()
                 && (last.1 - w.start_rel_s).abs() <= 1e-6
             {
@@ -3745,18 +3725,10 @@ fn map_x(rel_s: f64, span_s: f64) -> f64 {
 }
 
 fn format_energy_opt(wh: Option<f64>) -> String {
-    let Some(wh) = wh else {
-        return design_tokens().typography.null_placeholder.clone();
-    };
-    if wh >= 1000.0 {
-        format!("{:.3} kWh", wh / 1000.0)
-    } else if wh >= 100.0 {
-        format!("{wh:.0} Wh")
-    } else if wh >= 10.0 {
-        format!("{wh:.1} Wh")
-    } else {
-        format!("{wh:.2} Wh")
-    }
+    wh.map_or_else(
+        || design_tokens().typography.null_placeholder.clone(),
+        format_energy_wh,
+    )
 }
 
 fn truncate_label(s: &str, max_chars: usize) -> String {
@@ -3882,7 +3854,7 @@ mod tests {
             build_gapped_area_path(&ticks, |t| t.gpu_util_mean_pct, scale, 88.0, 108.0, 100.0);
         assert_eq!(area.matches('Z').count(), 2);
         assert_eq!(xml_escape("a<b>&\"'"), "a&lt;b&gt;&amp;&quot;&#39;");
-        assert_eq!(format_energy_opt(Some(1234.0)), "1.234 kWh");
+        assert_eq!(format_energy_opt(Some(1234.0)), "1.23 kWh");
         assert_eq!(format_energy_opt(Some(42.5)), "42.5 Wh");
         assert_eq!(format_energy_opt(None), "\u{2014}");
 
@@ -3924,7 +3896,7 @@ mod tests {
             assert!(ceil >= val && ticks.len() >= 2);
         }
         assert_eq!(format_tick_num(2.5, " Wh"), "2.5 Wh");
-        assert_eq!(format_energy_opt(Some(150.0)), "150 Wh");
+        assert_eq!(format_energy_opt(Some(150.0)), "150.0 Wh");
         assert_eq!(format_energy_opt(Some(4.25)), "4.25 Wh");
         assert_eq!(truncate_label("abcdefghij", 5), "abcd\u{2026}");
         assert_eq!(series_dash_attr(false, &[]), r#" stroke-dasharray="2,3""#);
@@ -3953,7 +3925,7 @@ mod tests {
             draw_outage_hatches(
                 &mut svg,
                 pal,
-                &merge_outage_spans(windows),
+                &outage_span_tuples(windows),
                 scale,
                 10.0,
                 80.0,
@@ -3968,7 +3940,7 @@ mod tests {
         // A stretch some nodes reported is no outage.
         let mut half_observed = mk(0.0, 40.0);
         half_observed.observed_fraction = 0.5;
-        assert!(merge_outage_spans(&[half_observed]).is_empty());
+        assert!(outage_span_tuples(&[half_observed]).is_empty());
 
         // What a level panel draws for an aggregate: a CI from three runs,
         // a range for two, the value alone for one, nothing when the runs
@@ -4545,15 +4517,15 @@ mod tests {
         assert_eq!(phase_display_name("train", true), "train");
         assert_eq!(
             label("Startup", EnergyScope::Total),
-            "Startup · 5m · 102 Wh"
+            "Startup · 5m · 102.0 Wh"
         );
         assert_eq!(
             label("Startup", EnergyScope::LowerBound),
-            "Startup · 5m · ≥102 Wh"
+            "Startup · 5m · ≥102.0 Wh"
         );
         assert_eq!(
             label("Startup", EnergyScope::ObservedGpus),
-            "Startup · 5m · 102 Wh observed GPUs"
+            "Startup · 5m · 102.0 Wh observed GPUs"
         );
     }
 

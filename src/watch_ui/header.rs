@@ -290,15 +290,7 @@ fn gauge_tone(percent: u64) -> Tint {
 }
 
 pub(super) fn format_energy_compact(wh: f64) -> String {
-    if wh >= 1000.0 {
-        format!("{:.2} kWh", wh / 1000.0)
-    } else if wh >= 100.0 {
-        format!("{wh:.0} Wh")
-    } else if wh >= 10.0 {
-        format!("{wh:.1} Wh")
-    } else {
-        format!("{wh:.2} Wh")
-    }
+    crate::domain::format_energy_wh(wh)
 }
 
 /// An allocation-wide total in the report's words: the plain value when the

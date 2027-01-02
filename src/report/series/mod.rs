@@ -12,6 +12,7 @@ use anyhow::Result;
 use serde::{Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
+pub(crate) use crate::domain::format_energy_wh;
 use crate::insight::files::{
     JobFilesInventory, LogSeverity, build_job_files_inventory_with_digests, log_severity,
     strip_ansi_sequences,
@@ -19,12 +20,13 @@ use crate::insight::files::{
 use crate::insight::patterns::{
     DeviceActiveMean, IMBALANCE_LAG_PP, PatternFinding, device_on_node, format_run_offset,
 };
+pub(crate) use crate::insight::run_telemetry::TotalsEvidence;
 use crate::insight::run_telemetry::{
     AlignedTick, CoverageWindow, DeviceSeries, LoadedRunTelemetry, MetricPercentiles, MigBoard,
     PhaseInterval, RequestedVsUsedOptions, RunHealth, RunHealthInput, SamplingAdequacy,
     SamplingAdequacyTier, SamplingSummary, TickBucket, assess_sampling_adequacy,
-    best_observed_fraction, derive_requested_vs_used, derive_run_health, percentile_linear, round2,
-    run_telemetry_from_measurement, window_is_partial,
+    best_observed_fraction, coverage_at, derive_requested_vs_used, derive_run_health,
+    percentile_linear, round2, run_telemetry_from_measurement, window_is_partial,
 };
 use crate::insight::service_graph::{ServiceGraph, build_service_graph_bounded};
 use crate::job::{
@@ -39,7 +41,7 @@ use crate::job::{
 };
 use crate::output::contract::{SamplingAdequacyOutput, StatsOutput};
 use crate::shell_quote::quote_if_needed_for_display;
-use crate::time_util::parse_rfc3339_utc_unix;
+use crate::time_util::{parse_rfc3339_utc_unix, utc_date_and_clock};
 use crate::tracked_paths;
 
 mod redact;
@@ -148,19 +150,6 @@ const MAX_EMBEDDED_INTEGRATOR_COVERAGE_EVENTS: usize = 10_000;
 /// Maximum live log file size hashed directly during live report dataset
 /// fingerprinting so multi-hundred-MB logs are never hashed or staged (`PERF-01`).
 const MAX_LIVE_LOG_DIGEST_BYTES: u64 = 16 * 1024 * 1024;
-
-/// How the report may state the two totals it sums over the whole
-/// allocation, each by the evidence class of the run summary
-/// ([`AllocationEvidence`]): the value itself when complete, the value as a
-/// lower bound, or no total at all when the allocation was never observed as
-/// a whole.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-pub(crate) struct TotalsEvidence {
-    /// Evidence for the integrated GPU energy.
-    pub(crate) gpu_energy: AllocationEvidence,
-    /// Evidence for the idle GPU time.
-    pub(crate) idle_gpu: AllocationEvidence,
-}
 
 /// Where the start and end a report states for a run come from.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -1218,18 +1207,7 @@ pub(crate) fn run_health_for_model(model: &SingleRunReportModel) -> RunHealth {
                     None => format!("{} failed", lane.service),
                 })
         });
-    let allocation_evidence = if model.totals_evidence.gpu_energy
-        == AllocationEvidence::PartialNodeScope
-        || model.totals_evidence.idle_gpu == AllocationEvidence::PartialNodeScope
-    {
-        Some(AllocationEvidence::PartialNodeScope)
-    } else if model.totals_evidence.gpu_energy == AllocationEvidence::LowerBound
-        || model.totals_evidence.idle_gpu == AllocationEvidence::LowerBound
-    {
-        Some(AllocationEvidence::LowerBound)
-    } else {
-        Some(AllocationEvidence::Complete)
-    };
+    let allocation_evidence = Some(model.totals_evidence.overall());
     let unobserved_seconds = summary.map(|s| s.uncovered_seconds);
     let metrics_enabled = model.metrics_enabled || snapshot.sampler.is_some();
     let telemetry_uptime_pct = if model.sampling.sample_count == 0 {
@@ -1269,17 +1247,7 @@ pub(crate) fn sampling_adequacy_for_model(model: &SingleRunReportModel) -> Sampl
         .as_ref()
         .and_then(|s| s.wall_seconds)
         .or_else(|| model.wall_seconds.map(|w| w.round() as u64));
-    let evidence = if model.totals_evidence.gpu_energy == AllocationEvidence::PartialNodeScope
-        || model.totals_evidence.idle_gpu == AllocationEvidence::PartialNodeScope
-    {
-        AllocationEvidence::PartialNodeScope
-    } else if model.totals_evidence.gpu_energy == AllocationEvidence::LowerBound
-        || model.totals_evidence.idle_gpu == AllocationEvidence::LowerBound
-    {
-        AllocationEvidence::LowerBound
-    } else {
-        AllocationEvidence::Complete
-    };
+    let evidence = model.totals_evidence.overall();
     assess_sampling_adequacy(&model.ticks, &model.sampling, wall_seconds, Some(evidence))
 }
 
@@ -1354,36 +1322,6 @@ pub(crate) fn totals_evidence(
         gpu_energy,
         idle_gpu,
     }
-}
-
-/// `YYYY-MM-DD` and `HH:MM:SS` (UTC) of a unix timestamp.
-pub(crate) fn utc_date_and_clock(unix: u64) -> (String, String) {
-    let days = (unix / 86_400) as i64;
-    let second_of_day = unix % 86_400;
-    // Howard Hinnant's days-to-civil algorithm (days since 1970-01-01).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    (
-        format!("{year:04}-{month:02}-{day:02}"),
-        format!(
-            "{:02}:{:02}:{:02}",
-            second_of_day / 3_600,
-            second_of_day % 3_600 / 60,
-            second_of_day % 60
-        ),
-    )
 }
 
 /// The stretch a report states for a run: the job's own start and end when
@@ -1680,13 +1618,9 @@ fn prebucket_report_ticks(
     }
     let stride = sample_count.div_ceil(target_buckets.max(1)).max(2);
     let best_cov = best_observed_fraction(coverage_windows);
-    let coverage_at = |ts: u64| -> Option<&CoverageWindow> {
-        let idx = coverage_windows.partition_point(|w| w.start_unix <= ts);
-        idx.checked_sub(1).map(|i| &coverage_windows[i])
-    };
     let gpu_outage = |tick: &AlignedTick| {
         tick.gpu_util_mean_pct.is_none()
-            && coverage_at(tick.ts_unix).is_some_and(|w| {
+            && coverage_at(coverage_windows, tick.ts_unix).is_some_and(|w| {
                 w.collector == "gpu" && w.observed_fraction <= 0.0 && tick.ts_unix < w.end_unix
             })
     };
@@ -2987,20 +2921,6 @@ pub(crate) fn format_duration_short(seconds: f64) -> String {
         return "—".to_string();
     }
     crate::time_util::format_duration_human(seconds.round() as u64)
-}
-
-/// Energy with precision matched to magnitude: `2.89 Wh`, `12.4 Wh`,
-/// `340 Wh`, `1.25 kWh`.
-pub(crate) fn format_energy_wh(wh: f64) -> String {
-    if wh >= 1000.0 {
-        format!("{:.2} kWh", wh / 1000.0)
-    } else if wh >= 100.0 {
-        format!("{wh:.0} Wh")
-    } else if wh >= 10.0 {
-        format!("{wh:.1} Wh")
-    } else {
-        format!("{wh:.2} Wh")
-    }
 }
 
 /// Top-level export files excluded when hashing a flat archive root so the
@@ -5491,7 +5411,7 @@ mod tests {
         assert_eq!(format_duration_short(183_600.0), "2d 03h");
         assert_eq!(format_energy_wh(2.891), "2.89 Wh");
         assert_eq!(format_energy_wh(12.44), "12.4 Wh");
-        assert_eq!(format_energy_wh(340.2), "340 Wh");
+        assert_eq!(format_energy_wh(340.2), "340.2 Wh");
         assert_eq!(format_energy_wh(1250.0), "1.25 kWh");
         assert_eq!(FIXTURE_T0, 1_765_100_000);
     }

@@ -12,13 +12,13 @@ const ND = "—";
 const ARCHIVE_ROOT_PLACEHOLDER = "<archive-root>";
 const TIME_STEPS = [1, 2, 5, 10, 15, 20, 30, 60, 120, 300, 600, 900, 1200, 1800, 3600, 7200, 10800, 21600, 43200, 86400];
 
-// Rust twin: src/report/series/mod.rs::format_energy_wh
+// Rust twin: src/domain.rs::format_energy_wh
 function fmtEnergy(wh) {
-  if (wh == null || !isFinite(wh)) return ND;
-  if (wh >= 1000) return (wh / 1000).toFixed(2) + " kWh";
-  if (wh >= 100) return wh.toFixed(0) + " Wh";
-  if (wh >= 10) return wh.toFixed(1) + " Wh";
-  return wh.toFixed(2) + " Wh";
+  if (wh == null || !isFinite(wh) || wh < 0) return ND;
+  const v = Math.abs(wh);
+  if (v >= 1000) return (v / 1000).toFixed(2) + " kWh";
+  if (v >= 10) return v.toFixed(1) + " Wh";
+  return v.toFixed(2) + " Wh";
 }
 
 // Local helper for 2-digit zero-padded time components (Rust uses {:02}).
@@ -75,14 +75,15 @@ function fmtClock(unix) {
   return pad2(Math.floor(d / 3600)) + ":" + pad2(Math.floor((d % 3600) / 60)) + ":" + pad2(d % 60);
 }
 
-// Rust twin: src/report/svg.rs::middle_ellipsis
+// Rust twin: src/domain.rs::middle_ellipsis
 function middleEllipsis(s, n) {
-  const text = String(s == null ? "" : s);
-  if (n < 3 || text.length <= n) return text;
+  const chars = Array.from(String(s == null ? "" : s));
+  if (chars.length <= n) return chars.join("");
+  if (n === 0) return "";
   const keep = n - 1;
   const head = Math.ceil(keep / 2);
   const tail = keep - head;
-  return text.slice(0, head) + "…" + text.slice(text.length - tail);
+  return chars.slice(0, head).join("") + "…" + chars.slice(chars.length - tail).join("");
 }
 
 // Rust twin: src/report/svg.rs::nice_time_step

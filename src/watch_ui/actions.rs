@@ -159,31 +159,8 @@ pub(super) fn command_hint_for_key(
     copy_command(key, record, selected_service, &ctx)
 }
 
-/// Standard base64 encoding with padding. Inlined to avoid a dependency for the
-/// single OSC 52 use site.
-pub(super) fn base64_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(n & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
+/// Standard RFC 4648 base64 encoding with padding, shared via `crate::domain`.
+pub(super) use crate::domain::base64_encode;
 
 /// Builds an OSC 52 "set clipboard" escape sequence. Modern terminals (and tmux
 /// with `set-clipboard on`) honor this even over SSH, so it needs no host-side

@@ -28,10 +28,11 @@ use crate::job::{
     load_submission_records_from_archive_root,
 };
 use crate::output::contract::DiffMatrixOutput;
+use crate::time_util::utc_date_and_clock;
 
 use super::series::{
     ARCHIVE_ROOT_PLACEHOLDER, ReportDataset, ReportSource, SingleRunDetail, SingleRunReportModel,
-    single_run_from_measurement, utc_date_and_clock,
+    single_run_from_measurement,
 };
 
 #[cfg(test)]

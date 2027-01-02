@@ -2480,7 +2480,7 @@ mod tests {
 
         let text_no_co2 = render_receipt_text(&model, &ReceiptOptions::default());
         assert!(text_no_co2.contains("HPC-COMPOSE · RUN RECEIPT"));
-        assert!(text_no_co2.contains("≥ 180 Wh"), "{text_no_co2}");
+        assert!(text_no_co2.contains("≥ 180.0 Wh"), "{text_no_co2}");
         assert!(
             !text_no_co2.contains("EST. CO2"),
             "CO2 must be omitted unless explicitly opted in"

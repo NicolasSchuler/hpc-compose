@@ -6052,15 +6052,7 @@ function initReportPage() {
     if (!exportBtn) continue;
     exportBtn.addEventListener("click", () => {
       const chosen = exportFigure();
-      const blob = new Blob([chosen.svg], { type: "image/svg+xml;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = chosen.name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      saveFile(chosen.svg, "image/svg+xml;charset=utf-8", chosen.name);
     });
   }
   // The print and export menu closes after a choice, on Escape (focus goes

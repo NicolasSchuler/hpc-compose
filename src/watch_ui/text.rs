@@ -212,7 +212,9 @@ pub(super) fn sanitize_plain_text(s: &str) -> Cow<'_, str> {
             index += parse_ansi_escape(bytes, index).map_or(1, AnsiEscape::len);
             continue;
         }
-        let ch = s[index..].chars().next().expect("valid utf-8 boundary");
+        let Some(ch) = s[index..].chars().next() else {
+            break;
+        };
         index += ch.len_utf8();
         match ch {
             '\r' | '\n' | '\t' => out.push(' '),
@@ -241,10 +243,9 @@ pub(super) fn sanitize_log_segment(segment: &str) -> String {
             }
             continue;
         }
-        let ch = segment[index..]
-            .chars()
-            .next()
-            .expect("valid utf-8 boundary");
+        let Some(ch) = segment[index..].chars().next() else {
+            break;
+        };
         index += ch.len_utf8();
         if (ch != '\t' && ch.is_control()) || is_bidi_control(ch) {
             continue;

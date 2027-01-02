@@ -107,7 +107,7 @@ fn both_formats_share_one_digest_and_each_runs_parsed_history_and_evidence() {
         let mut slurm = String::new();
         for offset in (0..=DURATION).step_by(5) {
             use std::fmt::Write;
-            let (date, clock) = super::series::utc_date_and_clock(FIXTURE_T0 + offset);
+            let (date, clock) = crate::time_util::utc_date_and_clock(FIXTURE_T0 + offset);
             writeln!(
                 slurm,
                 r#"{{"sampled_at":"{date}T{clock}Z","step_id":"{id}.0","ntasks":"1"}}"#
