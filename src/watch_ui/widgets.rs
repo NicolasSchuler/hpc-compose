@@ -1,6 +1,7 @@
 //! Shared visual elements, display strings and width-aware labels.
 
 use super::text::{fit_line, pad_line, truncate_cell, visible_width};
+use crate::design_tokens::design_tokens;
 use crate::term::StyleContext;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -21,6 +22,7 @@ pub(super) struct Glyphs {
     pub(super) warn: &'static str,
     pub(super) starting: &'static str,
     pub(super) dot: &'static str,
+    /// En-dash separating numeric or time range bounds (`lines 1–20`, `+0:00–+5:00`).
     pub(super) dash: &'static str,
     pub(super) full: &'static str,
     pub(super) empty: &'static str,
@@ -56,23 +58,55 @@ pub(super) struct Glyphs {
     pub(super) delayed: &'static str,
     pub(super) final_state: &'static str,
     pub(super) replay: &'static str,
+    /// Footer keycap labels for vertical navigation and replay stepping.
+    pub(super) nav_vertical: &'static str,
+    pub(super) replay_step: &'static str,
 }
 
 impl Glyphs {
     pub(super) fn for_style(style: &StyleContext) -> Self {
+        let tokens = design_tokens();
+        let ok = if style.unicode() {
+            style.glyph_ok()
+        } else {
+            tokens
+                .glyphs
+                .completed
+                .tui_2col
+                .as_deref()
+                .unwrap_or_else(|| style.glyph_ok())
+        };
+        let fail = style.glyph_fail();
+        let warn = style.glyph_warn();
+        let starting = style.glyph_cached();
+        let active = style.glyph_active();
+        let delayed = style.glyph_waiting();
+        let full = style.glyph_useful_compute();
+        let shade = style.glyph_declared_idle();
+        let hatch = style.glyph_not_observed();
+        let ge = style.glyph_lower_bound();
+        // Null placeholder matches `typography.null_placeholder` in Unicode and
+        // stays `"--"` in ASCII so metric triples (`-- - -- - --`) remain distinct
+        // from the `"-"` inline separator.
+        let none = if style.unicode() {
+            style.glyph_dash()
+        } else {
+            "--"
+        };
+
         if style.unicode() {
             Self {
                 vbar: "\u{2502}",
                 hbar: "\u{2500}",
                 select: "\u{25b8}",
-                ok: "\u{2713}",
+                ok,
                 busy: "\u{2026}",
-                fail: "\u{2717}",
-                warn: "\u{25b2}",
-                starting: "\u{25d0}",
+                fail,
+                warn,
+                starting,
                 dot: "\u{00b7}",
                 dash: "\u{2013}",
-                full: "\u{2588}",
+                full,
                 empty: "\u{2591}",
                 gauge_fill: "\u{2584}",
                 more: "\u{203a}",
@@ -85,11 +119,11 @@ impl Glyphs {
                 box_tr: "\u{2510}",
                 box_bl: "\u{2514}",
                 box_br: "\u{2518}",
-                active: "\u{25cf}",
-                hatch: "\u{2571}",
-                ge: "\u{2265}",
+                active,
+                hatch,
+                ge,
                 approx: "\u{2248}",
-                none: "\u{2014}",
+                none,
                 ramp: [
                     "\u{2581}", "\u{2582}", "\u{2583}", "\u{2584}", "\u{2585}", "\u{2586}",
                     "\u{2587}", "\u{2588}",
@@ -98,25 +132,27 @@ impl Glyphs {
                 round_tr: "\u{256e}",
                 round_bl: "\u{2570}",
                 round_br: "\u{256f}",
-                shade: "\u{2592}",
-                live: "\u{25cf}",
-                delayed: "\u{25cb}",
+                shade,
+                live: active,
+                delayed,
                 final_state: "\u{25a0}",
                 replay: "\u{25b6}",
+                nav_vertical: "\u{2191}\u{2193}",
+                replay_step: "\u{2190}/\u{2192}",
             }
         } else {
             Self {
                 vbar: "|",
                 hbar: "-",
                 select: ">",
-                ok: "ok",
+                ok,
                 busy: "..",
-                fail: "x",
-                warn: "!",
-                starting: "~",
+                fail,
+                warn,
+                starting,
                 dot: "-",
                 dash: "-",
-                full: "#",
+                full,
                 empty: "-",
                 gauge_fill: "=",
                 more: ">",
@@ -129,21 +165,23 @@ impl Glyphs {
                 box_tr: "+",
                 box_bl: "+",
                 box_br: "+",
-                active: "*",
-                hatch: "/",
-                ge: ">=",
+                active,
+                hatch,
+                ge,
                 approx: "~",
-                none: "--",
+                none,
                 ramp: ["_", ".", ":", "-", "=", "+", "*", "#"],
                 round_tl: "+",
                 round_tr: "+",
                 round_bl: "+",
                 round_br: "+",
-                shade: "=",
-                live: "*",
-                delayed: "o",
+                shade,
+                live: active,
+                delayed,
                 final_state: "#",
                 replay: ">",
+                nav_vertical: "j/k",
+                replay_step: "[/]",
             }
         }
     }

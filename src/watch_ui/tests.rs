@@ -10216,22 +10216,36 @@ fn telemetry_uptime_has_one_tone_at_every_size() {
 
 #[test]
 fn state_glyphs_are_the_design_tokens() {
-    let tokens = &crate::design_tokens::design_tokens().glyphs;
+    let all_tokens = crate::design_tokens::design_tokens();
+    let tokens = &all_tokens.glyphs;
+    let telemetry = &all_tokens.telemetry_glyphs;
     let unicode = Glyphs::for_style(&StyleContext::for_test(false, true));
     let ascii = Glyphs::for_style(&StyleContext::for_test(false, false));
-    for (glyphs, pick) in [
-        (
-            unicode,
-            (|pair| &pair.unicode) as fn(&crate::design_tokens::GlyphPair) -> &String,
-        ),
-        (ascii, |pair| &pair.ascii),
-    ] {
-        assert_eq!(glyphs.fail, pick(&tokens.action_required));
-        assert_eq!(glyphs.warn, pick(&tokens.degraded));
-        assert_eq!(glyphs.active, pick(&tokens.healthy));
-        assert_eq!(glyphs.starting, pick(&tokens.progressing));
+    for (glyphs, is_unicode) in [(unicode, true), (ascii, false)] {
+        assert_eq!(glyphs.fail, tokens.action_required.select(is_unicode));
+        assert_eq!(glyphs.warn, tokens.degraded.select(is_unicode));
+        assert_eq!(glyphs.active, tokens.healthy.select(is_unicode));
+        assert_eq!(glyphs.live, tokens.healthy.select(is_unicode));
+        assert_eq!(glyphs.delayed, tokens.healthy.select_hollow(is_unicode));
+        assert_eq!(glyphs.starting, tokens.progressing.select(is_unicode));
+        assert_eq!(glyphs.full, telemetry.useful_compute.select(is_unicode));
+        assert_eq!(glyphs.shade, telemetry.declared_idle.select(is_unicode));
+        assert_eq!(glyphs.hatch, telemetry.not_observed.select(is_unicode));
+        assert_eq!(glyphs.ge, telemetry.lower_bound_prefix.select(is_unicode));
     }
     assert_eq!(unicode.ok, tokens.completed.unicode);
+    assert_eq!(
+        ascii.ok,
+        tokens.completed.tui_2col.as_deref().expect("tui_2col")
+    );
+    assert_eq!(unicode.none, all_tokens.typography.null_placeholder);
+    assert_eq!(ascii.none, "--");
+    assert_eq!(unicode.nav_vertical, "\u{2191}\u{2193}");
+    assert_eq!(ascii.nav_vertical, "j/k");
+    assert_eq!(unicode.replay_step, "\u{2190}/\u{2192}");
+    assert_eq!(ascii.replay_step, "[/]");
+    assert!(ascii.nav_vertical.is_ascii());
+    assert!(ascii.replay_step.is_ascii());
 
     // The status row and the jobs strip mark a failed job alike.
     for unicode in [true, false] {

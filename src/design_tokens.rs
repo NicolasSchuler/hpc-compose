@@ -108,6 +108,25 @@ pub(crate) struct GlyphPair {
     pub(crate) tui_2col: Option<String>,
 }
 
+impl GlyphPair {
+    /// Returns the filled glyph for UTF-8 or ASCII terminals.
+    #[must_use]
+    pub(crate) fn select(&self, unicode: bool) -> &str {
+        if unicode { &self.unicode } else { &self.ascii }
+    }
+
+    /// Returns the hollow/stale glyph for UTF-8 or ASCII terminals, falling
+    /// back to the filled glyph when no distinct hollow form exists.
+    #[must_use]
+    pub(crate) fn select_hollow(&self, unicode: bool) -> &str {
+        if unicode {
+            self.hollow.as_deref().unwrap_or(&self.unicode)
+        } else {
+            self.hollow_ascii.as_deref().unwrap_or(&self.ascii)
+        }
+    }
+}
+
 /// Six canonical status and freshness glyphs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct StatusGlyphTokens {
@@ -124,6 +143,14 @@ pub(crate) struct StatusGlyphTokens {
 pub(crate) struct SimpleGlyph {
     pub(crate) unicode: String,
     pub(crate) ascii: String,
+}
+
+impl SimpleGlyph {
+    /// Returns the telemetry glyph for UTF-8 or ASCII terminals.
+    #[must_use]
+    pub(crate) fn select(&self, unicode: bool) -> &str {
+        if unicode { &self.unicode } else { &self.ascii }
+    }
 }
 
 /// Telemetry glyphs shared by TUI and text/table surfaces.
@@ -227,186 +254,110 @@ pub(crate) struct TelemetryPalette {
     pub(crate) power_energy: String,
 }
 
+/// Renders the palette, comparison-series, and sequential-ramp CSS custom
+/// properties for one theme (`light` or `dark`).
+fn render_palette_css_vars(
+    palette: &ThemePalette,
+    comparison_series: &[ComparisonSeriesToken],
+    ramp: &[String],
+    dark: bool,
+) -> String {
+    let series: String = comparison_series
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let color = if dark { &s.dark } else { &s.light };
+            format!("--series-{i}:{color};")
+        })
+        .collect();
+    let ramp_vars = ramp_css_variables(ramp);
+    format!(
+        "--surface-base:{base};\
+--surface-card:{card};\
+--surface-inset:{inset};\
+--border-hairline:{hair};\
+--border-control:{ctrl};\
+--text-primary:{tp};\
+--text-secondary:{ts};\
+--text-muted:{tm};\
+--attn-action-fill:{af};\
+--attn-action-label:{al};\
+--attn-action-tint:{at};\
+--attn-degraded-fill:{df};\
+--attn-degraded-label:{dl};\
+--attn-degraded-keyline:{dk};\
+--attn-degraded-tint:{dt};\
+--attn-healthy-fill:{hf};\
+--attn-healthy-label:{hl};\
+--attn-healthy-tint:{ht};\
+--fresh-auth-glyph:{ag};\
+--fresh-auth-label:{alb};\
+--fresh-auth-tint:{ati};\
+--tel-useful:{tu};\
+--tel-declared-idle:{tdi};\
+--tel-undeclared-idle:{tui};\
+--tel-unobserved-bg:{tub};\
+--tel-unobserved-hatch:{tuh};\
+--tel-power:{tpw};\
+{series}{ramp_vars}",
+        base = palette.neutrals.surface_base,
+        card = palette.neutrals.surface_card,
+        inset = palette.neutrals.surface_inset,
+        hair = palette.neutrals.border_hairline,
+        ctrl = palette.neutrals.border_control,
+        tp = palette.neutrals.text_primary,
+        ts = palette.neutrals.text_secondary,
+        tm = palette.neutrals.text_muted,
+        af = palette.attention.action_required.fill,
+        al = palette.attention.action_required.label,
+        at = palette.attention.action_required.banner_tint,
+        df = palette.attention.degraded.fill,
+        dl = palette.attention.degraded.label,
+        dk = palette
+            .attention
+            .degraded
+            .keyline
+            .as_deref()
+            .unwrap_or("transparent"),
+        dt = palette.attention.degraded.banner_tint,
+        hf = palette.attention.healthy.fill,
+        hl = palette.attention.healthy.label,
+        ht = palette.attention.healthy.banner_tint,
+        ag = palette.freshness.auth_required.glyph_fill,
+        alb = palette.freshness.auth_required.banner_label,
+        ati = palette.freshness.auth_required.banner_tint,
+        tu = palette.telemetry.useful_compute,
+        tdi = palette.telemetry.declared_idle,
+        tui = palette.telemetry.undeclared_idle,
+        tub = palette.telemetry.not_observed_bg,
+        tuh = palette.telemetry.not_observed_hatch,
+        tpw = palette.telemetry.power_energy,
+    )
+}
+
 /// Renders CSS custom properties for Light (default & print) and Dark themes
 /// directly from `schema/design-tokens.json`.
 #[must_use]
 pub(crate) fn render_css_variables(tokens: &DesignTokens) -> String {
-    let l = &tokens.palettes.light;
-    let d = &tokens.palettes.dark;
+    let light_vars = render_palette_css_vars(
+        &tokens.palettes.light,
+        &tokens.comparison_series,
+        &tokens.sequential_ramp.light,
+        false,
+    );
+    let dark_vars = render_palette_css_vars(
+        &tokens.palettes.dark,
+        &tokens.comparison_series,
+        &tokens.sequential_ramp.dark,
+        true,
+    );
+    let edge_dash = edge_dash_css_variables(&tokens.dependency_edges);
     format!(
-        ":root,[data-theme=\"light\"]{{\
-color-scheme:light;\
---font-sans:{sans};\
---font-mono:{mono};\
---surface-base:{l_base};\
---surface-card:{l_card};\
---surface-inset:{l_inset};\
---border-hairline:{l_hair};\
---border-control:{l_ctrl};\
---text-primary:{l_tp};\
---text-secondary:{l_ts};\
---text-muted:{l_tm};\
---attn-action-fill:{l_af};\
---attn-action-label:{l_al};\
---attn-action-tint:{l_at};\
---attn-degraded-fill:{l_df};\
---attn-degraded-label:{l_dl};\
---attn-degraded-keyline:{l_dk};\
---attn-degraded-tint:{l_dt};\
---attn-healthy-fill:{l_hf};\
---attn-healthy-label:{l_hl};\
---attn-healthy-tint:{l_ht};\
---fresh-auth-glyph:{l_ag};\
---fresh-auth-label:{l_alb};\
---fresh-auth-tint:{l_ati};\
---tel-useful:{l_tu};\
---tel-declared-idle:{l_tdi};\
---tel-undeclared-idle:{l_tui};\
---tel-unobserved-bg:{l_tub};\
---tel-unobserved-hatch:{l_tuh};\
---tel-power:{l_tpw};\
-{l_series}{l_ramp}{edge_dash}}}\n\
-@media screen and (prefers-color-scheme:dark){{:root:not([data-theme=\"light\"]){{\
-color-scheme:dark;\
---surface-base:{d_base};\
---surface-card:{d_card};\
---surface-inset:{d_inset};\
---border-hairline:{d_hair};\
---border-control:{d_ctrl};\
---text-primary:{d_tp};\
---text-secondary:{d_ts};\
---text-muted:{d_tm};\
---attn-action-fill:{d_af};\
---attn-action-label:{d_al};\
---attn-action-tint:{d_at};\
---attn-degraded-fill:{d_df};\
---attn-degraded-label:{d_dl};\
---attn-degraded-keyline:{d_dk};\
---attn-degraded-tint:{d_dt};\
---attn-healthy-fill:{d_hf};\
---attn-healthy-label:{d_hl};\
---attn-healthy-tint:{d_ht};\
---fresh-auth-glyph:{d_ag};\
---fresh-auth-label:{d_alb};\
---fresh-auth-tint:{d_ati};\
---tel-useful:{d_tu};\
---tel-declared-idle:{d_tdi};\
---tel-undeclared-idle:{d_tui};\
---tel-unobserved-bg:{d_tub};\
---tel-unobserved-hatch:{d_tuh};\
---tel-power:{d_tpw};\
-{d_series}{d_ramp}}}}}\n\
-@media screen{{[data-theme=\"dark\"]{{\
-color-scheme:dark;\
---surface-base:{d_base};\
---surface-card:{d_card};\
---surface-inset:{d_inset};\
---border-hairline:{d_hair};\
---border-control:{d_ctrl};\
---text-primary:{d_tp};\
---text-secondary:{d_ts};\
---text-muted:{d_tm};\
---attn-action-fill:{d_af};\
---attn-action-label:{d_al};\
---attn-action-tint:{d_at};\
---attn-degraded-fill:{d_df};\
---attn-degraded-label:{d_dl};\
---attn-degraded-keyline:{d_dk};\
---attn-degraded-tint:{d_dt};\
---attn-healthy-fill:{d_hf};\
---attn-healthy-label:{d_hl};\
---attn-healthy-tint:{d_ht};\
---fresh-auth-glyph:{d_ag};\
---fresh-auth-label:{d_alb};\
---fresh-auth-tint:{d_ati};\
---tel-useful:{d_tu};\
---tel-declared-idle:{d_tdi};\
---tel-undeclared-idle:{d_tui};\
---tel-unobserved-bg:{d_tub};\
---tel-unobserved-hatch:{d_tuh};\
---tel-power:{d_tpw};\
-{d_series}{d_ramp}}}}}",
+        ":root,[data-theme=\"light\"]{{color-scheme:light;--font-sans:{sans};--font-mono:{mono};{light_vars}{edge_dash}}}\n\
+@media screen and (prefers-color-scheme:dark){{:root:not([data-theme=\"light\"]){{color-scheme:dark;{dark_vars}}}}}\n\
+@media screen{{[data-theme=\"dark\"]{{color-scheme:dark;{dark_vars}}}}}",
         sans = tokens.typography.sans,
         mono = tokens.typography.mono,
-        l_base = l.neutrals.surface_base,
-        l_card = l.neutrals.surface_card,
-        l_inset = l.neutrals.surface_inset,
-        l_hair = l.neutrals.border_hairline,
-        l_ctrl = l.neutrals.border_control,
-        l_tp = l.neutrals.text_primary,
-        l_ts = l.neutrals.text_secondary,
-        l_tm = l.neutrals.text_muted,
-        l_af = l.attention.action_required.fill,
-        l_al = l.attention.action_required.label,
-        l_at = l.attention.action_required.banner_tint,
-        l_df = l.attention.degraded.fill,
-        l_dl = l.attention.degraded.label,
-        l_dk = l
-            .attention
-            .degraded
-            .keyline
-            .as_deref()
-            .unwrap_or("transparent"),
-        l_dt = l.attention.degraded.banner_tint,
-        l_hf = l.attention.healthy.fill,
-        l_hl = l.attention.healthy.label,
-        l_ht = l.attention.healthy.banner_tint,
-        l_ag = l.freshness.auth_required.glyph_fill,
-        l_alb = l.freshness.auth_required.banner_label,
-        l_ati = l.freshness.auth_required.banner_tint,
-        l_tu = l.telemetry.useful_compute,
-        l_tdi = l.telemetry.declared_idle,
-        l_tui = l.telemetry.undeclared_idle,
-        l_tub = l.telemetry.not_observed_bg,
-        l_tuh = l.telemetry.not_observed_hatch,
-        l_tpw = l.telemetry.power_energy,
-        d_base = d.neutrals.surface_base,
-        d_card = d.neutrals.surface_card,
-        d_inset = d.neutrals.surface_inset,
-        d_hair = d.neutrals.border_hairline,
-        d_ctrl = d.neutrals.border_control,
-        d_tp = d.neutrals.text_primary,
-        d_ts = d.neutrals.text_secondary,
-        d_tm = d.neutrals.text_muted,
-        d_af = d.attention.action_required.fill,
-        d_al = d.attention.action_required.label,
-        d_at = d.attention.action_required.banner_tint,
-        d_df = d.attention.degraded.fill,
-        d_dl = d.attention.degraded.label,
-        d_dk = d
-            .attention
-            .degraded
-            .keyline
-            .as_deref()
-            .unwrap_or("transparent"),
-        d_dt = d.attention.degraded.banner_tint,
-        d_hf = d.attention.healthy.fill,
-        d_hl = d.attention.healthy.label,
-        d_ht = d.attention.healthy.banner_tint,
-        d_ag = d.freshness.auth_required.glyph_fill,
-        d_alb = d.freshness.auth_required.banner_label,
-        d_ati = d.freshness.auth_required.banner_tint,
-        d_tu = d.telemetry.useful_compute,
-        d_tdi = d.telemetry.declared_idle,
-        d_tui = d.telemetry.undeclared_idle,
-        d_tub = d.telemetry.not_observed_bg,
-        d_tuh = d.telemetry.not_observed_hatch,
-        d_tpw = d.telemetry.power_energy,
-        l_series = tokens
-            .comparison_series
-            .iter()
-            .enumerate()
-            .map(|(i, s)| format!("--series-{i}:{};", s.light))
-            .collect::<String>(),
-        d_series = tokens
-            .comparison_series
-            .iter()
-            .enumerate()
-            .map(|(i, s)| format!("--series-{i}:{};", s.dark))
-            .collect::<String>(),
-        l_ramp = ramp_css_variables(&tokens.sequential_ramp.light),
-        d_ramp = ramp_css_variables(&tokens.sequential_ramp.dark),
-        edge_dash = edge_dash_css_variables(&tokens.dependency_edges),
     )
 }
 
@@ -899,5 +850,27 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn dark_media_and_data_theme_blocks_emit_identical_palette_declarations() {
+        let css = render_css_variables(design_tokens());
+        let lines: Vec<&str> = css.lines().collect();
+        assert_eq!(
+            lines.len(),
+            3,
+            "expected light, media-dark, data-theme-dark"
+        );
+        let media_dark = lines[1]
+            .strip_prefix(
+                "@media screen and (prefers-color-scheme:dark){:root:not([data-theme=\"light\"]){",
+            )
+            .and_then(|s| s.strip_suffix("}}"))
+            .expect("media dark block");
+        let attr_dark = lines[2]
+            .strip_prefix("@media screen{[data-theme=\"dark\"]{")
+            .and_then(|s| s.strip_suffix("}}"))
+            .expect("data-theme dark block");
+        assert_eq!(media_dark, attr_dark);
     }
 }

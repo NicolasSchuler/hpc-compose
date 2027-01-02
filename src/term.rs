@@ -16,6 +16,7 @@
 use std::io::{self, IsTerminal};
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use crate::design_tokens::design_tokens;
 use owo_colors::OwoColorize;
 
 static COLOR_POLICY: AtomicU8 = AtomicU8::new(ColorPolicy::Auto as u8);
@@ -619,10 +620,20 @@ pub(crate) fn classify_scheduler_state(state: &str) -> SchedulerTone {
 }
 
 fn is_leading_state_symbol(token: &str) -> bool {
-    matches!(
-        token,
-        "\u{25cf}" | "*" | "\u{2713}" | "+" | "\u{25cb}" | "o" | "!" | "\u{2717}" | "x"
-    )
+    let glyphs = &design_tokens().glyphs;
+    [
+        &glyphs.healthy,
+        &glyphs.completed,
+        &glyphs.degraded,
+        &glyphs.action_required,
+    ]
+    .into_iter()
+    .any(|pair| {
+        token == pair.unicode
+            || token == pair.ascii
+            || pair.hollow.as_deref() == Some(token)
+            || pair.hollow_ascii.as_deref() == Some(token)
+    })
 }
 
 /// Stream-bound styling and glyph selection.
@@ -829,21 +840,21 @@ impl StyleContext {
     /// Artifact already present.
     #[must_use]
     pub(crate) fn badge_ok(&self) -> String {
-        let text = self.glyph_badge("\u{2713}", "OK");
+        let text = self.glyph_badge(self.glyph_ok(), "OK");
         self.paint(&text, |t| t.green().bold().to_string())
     }
 
     /// Artifact was built.
     #[must_use]
     pub(crate) fn badge_build(&self) -> String {
-        let text = self.glyph_badge("\u{25cf}", "BUILD");
+        let text = self.glyph_badge(self.glyph_active(), "BUILD");
         self.paint(&text, |t| t.yellow().bold().to_string())
     }
 
     /// Artifact was reused from the cache.
     #[must_use]
     pub(crate) fn badge_reuse(&self) -> String {
-        let text = self.glyph_badge("\u{25d0}", "REUSE");
+        let text = self.glyph_badge(self.glyph_cached(), "REUSE");
         self.paint(&text, |t| t.cyan().bold().to_string())
     }
 
@@ -873,34 +884,34 @@ impl StyleContext {
 
     // --- glyphs (equal display width in UTF-8 and ASCII) -----------------
 
-    /// Success mark.
+    /// Success mark (sourced from `design_tokens().glyphs.completed`).
     #[must_use]
-    pub(crate) const fn glyph_ok(&self) -> &'static str {
-        if self.unicode { "\u{2713}" } else { "+" }
+    pub(crate) fn glyph_ok(&self) -> &'static str {
+        design_tokens().glyphs.completed.select(self.unicode)
     }
 
-    /// Failure mark.
+    /// Failure mark (sourced from `design_tokens().glyphs.action_required`).
     #[must_use]
-    pub(crate) const fn glyph_fail(&self) -> &'static str {
-        if self.unicode { "\u{2717}" } else { "x" }
+    pub(crate) fn glyph_fail(&self) -> &'static str {
+        design_tokens().glyphs.action_required.select(self.unicode)
     }
 
-    /// Warning mark.
+    /// Warning / degraded mark (sourced from `design_tokens().glyphs.degraded`).
     #[must_use]
-    pub(crate) const fn glyph_warn(&self) -> &'static str {
-        "!"
+    pub(crate) fn glyph_warn(&self) -> &'static str {
+        design_tokens().glyphs.degraded.select(self.unicode)
     }
 
-    /// Active or selected item.
+    /// Active or selected item (sourced from `design_tokens().glyphs.healthy`).
     #[must_use]
-    pub(crate) const fn glyph_active(&self) -> &'static str {
-        if self.unicode { "\u{25cf}" } else { "*" }
+    pub(crate) fn glyph_active(&self) -> &'static str {
+        design_tokens().glyphs.healthy.select(self.unicode)
     }
 
-    /// Waiting or idle item.
+    /// Waiting or idle item (sourced from `design_tokens().glyphs.healthy` hollow form).
     #[must_use]
-    pub(crate) const fn glyph_waiting(&self) -> &'static str {
-        if self.unicode { "\u{25cb}" } else { "o" }
+    pub(crate) fn glyph_waiting(&self) -> &'static str {
+        design_tokens().glyphs.healthy.select_hollow(self.unicode)
     }
 
     /// One cell of a horizontal rule.
@@ -941,10 +952,10 @@ impl StyleContext {
         if self.unicode { "\u{2026}" } else { "..." }
     }
 
-    /// Reused-from-cache mark (matches the `REUSE` badge glyph).
+    /// Reused-from-cache / progressing mark (sourced from `design_tokens().glyphs.progressing`).
     #[must_use]
-    pub(crate) const fn glyph_cached(&self) -> &'static str {
-        if self.unicode { "\u{25d0}" } else { "~" }
+    pub(crate) fn glyph_cached(&self) -> &'static str {
+        design_tokens().glyphs.progressing.select(self.unicode)
     }
 
     /// Inline separator between compact status fields.
@@ -953,10 +964,51 @@ impl StyleContext {
         if self.unicode { "\u{00b7}" } else { "-" }
     }
 
-    /// Dash joining a headline to its explanation.
+    /// Dash joining a headline to its explanation or marking an absent value
+    /// (sourced from `design_tokens().typography.null_placeholder` in UTF-8).
     #[must_use]
-    pub(crate) const fn glyph_dash(&self) -> &'static str {
-        if self.unicode { "\u{2014}" } else { "-" }
+    pub(crate) fn glyph_dash(&self) -> &'static str {
+        if self.unicode {
+            design_tokens().typography.null_placeholder.as_str()
+        } else {
+            "-"
+        }
+    }
+
+    /// Filled cell for useful compute in telemetry tracks.
+    #[must_use]
+    pub(crate) fn glyph_useful_compute(&self) -> &'static str {
+        design_tokens()
+            .telemetry_glyphs
+            .useful_compute
+            .select(self.unicode)
+    }
+
+    /// Shaded cell for declared-idle or partial telemetry coverage.
+    #[must_use]
+    pub(crate) fn glyph_declared_idle(&self) -> &'static str {
+        design_tokens()
+            .telemetry_glyphs
+            .declared_idle
+            .select(self.unicode)
+    }
+
+    /// Hatched cell for unobserved telemetry intervals.
+    #[must_use]
+    pub(crate) fn glyph_not_observed(&self) -> &'static str {
+        design_tokens()
+            .telemetry_glyphs
+            .not_observed
+            .select(self.unicode)
+    }
+
+    /// Lower-bound prefix (`≥` / `>=`) for partial-coverage totals.
+    #[must_use]
+    pub(crate) fn glyph_lower_bound(&self) -> &'static str {
+        design_tokens()
+            .telemetry_glyphs
+            .lower_bound_prefix
+            .select(self.unicode)
     }
 
     /// Flow arrow between pipeline steps. Unlike the other glyphs the ASCII
@@ -1559,7 +1611,7 @@ mod tests {
         );
         assert_eq!(
             unicode.scheduler_state_glyph("PREEMPTED").as_deref(),
-            Some("!")
+            Some("\u{25b2}")
         );
         assert_eq!(
             unicode.scheduler_state_glyph("OUT_OF_MEMORY").as_deref(),
@@ -1839,5 +1891,66 @@ mod tests {
             );
         }
         assert_eq!(classify_scheduler_state("a FAILED"), SchedulerTone::Other);
+    }
+
+    #[test]
+    fn status_and_telemetry_glyphs_match_design_tokens() {
+        let tokens = design_tokens();
+        let unicode = StyleContext::for_test(false, true);
+        let ascii = StyleContext::for_test(false, false);
+
+        assert_eq!(unicode.glyph_ok(), tokens.glyphs.completed.unicode);
+        assert_eq!(ascii.glyph_ok(), tokens.glyphs.completed.ascii);
+        assert_eq!(unicode.glyph_fail(), tokens.glyphs.action_required.unicode);
+        assert_eq!(ascii.glyph_fail(), tokens.glyphs.action_required.ascii);
+        assert_eq!(unicode.glyph_warn(), tokens.glyphs.degraded.unicode);
+        assert_eq!(ascii.glyph_warn(), tokens.glyphs.degraded.ascii);
+        assert_eq!(unicode.glyph_active(), tokens.glyphs.healthy.unicode);
+        assert_eq!(ascii.glyph_active(), tokens.glyphs.healthy.ascii);
+        assert_eq!(
+            unicode.glyph_waiting(),
+            tokens.glyphs.healthy.select_hollow(true)
+        );
+        assert_eq!(
+            ascii.glyph_waiting(),
+            tokens.glyphs.healthy.select_hollow(false)
+        );
+        assert_eq!(unicode.glyph_cached(), tokens.glyphs.progressing.unicode);
+        assert_eq!(ascii.glyph_cached(), tokens.glyphs.progressing.ascii);
+        assert_eq!(unicode.glyph_dash(), tokens.typography.null_placeholder);
+        assert_eq!(ascii.glyph_dash(), "-");
+
+        assert_eq!(
+            unicode.glyph_useful_compute(),
+            tokens.telemetry_glyphs.useful_compute.unicode
+        );
+        assert_eq!(
+            ascii.glyph_useful_compute(),
+            tokens.telemetry_glyphs.useful_compute.ascii
+        );
+        assert_eq!(
+            unicode.glyph_declared_idle(),
+            tokens.telemetry_glyphs.declared_idle.unicode
+        );
+        assert_eq!(
+            ascii.glyph_declared_idle(),
+            tokens.telemetry_glyphs.declared_idle.ascii
+        );
+        assert_eq!(
+            unicode.glyph_not_observed(),
+            tokens.telemetry_glyphs.not_observed.unicode
+        );
+        assert_eq!(
+            ascii.glyph_not_observed(),
+            tokens.telemetry_glyphs.not_observed.ascii
+        );
+        assert_eq!(
+            unicode.glyph_lower_bound(),
+            tokens.telemetry_glyphs.lower_bound_prefix.unicode
+        );
+        assert_eq!(
+            ascii.glyph_lower_bound(),
+            tokens.telemetry_glyphs.lower_bound_prefix.ascii
+        );
     }
 }

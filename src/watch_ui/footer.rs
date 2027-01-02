@@ -207,11 +207,7 @@ fn footer_keys(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
     }
 
     // Categorized keycaps; help and quit stay pinned to the right edge.
-    let arrows = if style.unicode() {
-        "\u{2191}\u{2193}"
-    } else {
-        "j/k"
-    };
+    let arrows = g.nav_vertical;
     let failed = m.snapshot.scheduler.failed;
     let mut nav: Vec<(&str, &str)> = Vec::new();
     if m.jobs.len() >= 2 {
@@ -237,18 +233,13 @@ fn footer_keys(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
         groups.insert(0, ("NEXT", vec![("d", "copy debug"), ("L", "log")]));
     }
     if m.replay_badge.is_some() {
-        let step_keys = if style.unicode() {
-            "\u{2190}/\u{2192}"
-        } else {
-            "[/]"
-        };
         groups.insert(
             0,
             (
                 "REPLAY",
                 vec![
                     ("Space", "play/pause"),
-                    (step_keys, "step"),
+                    (g.replay_step, "step"),
                     ("+/-", "speed"),
                 ],
             ),
