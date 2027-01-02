@@ -5,11 +5,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 use crate::insight::files::{
@@ -21,26 +21,24 @@ use crate::insight::patterns::{
 };
 use crate::insight::run_telemetry::{
     AlignedTick, CoverageWindow, DeviceSeries, LoadedRunTelemetry, MetricPercentiles, MigBoard,
-    PhaseInterval, RunHealth, RunHealthInput, SamplingAdequacy, SamplingAdequacyTier,
-    SamplingSummary, TickBucket, assess_sampling_adequacy, best_observed_fraction,
-    derive_run_health, percentile_linear, round2, run_telemetry_from_measurement,
-    window_is_partial,
+    PhaseInterval, RequestedVsUsedOptions, RunHealth, RunHealthInput, SamplingAdequacy,
+    SamplingAdequacyTier, SamplingSummary, TickBucket, assess_sampling_adequacy,
+    best_observed_fraction, derive_requested_vs_used, derive_run_health, percentile_linear, round2,
+    run_telemetry_from_measurement, window_is_partial,
 };
 use crate::insight::service_graph::{ServiceGraph, build_service_graph_bounded};
 use crate::job::{
     AllocationEvidence, AnnotationVerification, AppMetricSeries, CoverageEvent,
     DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, GpuDeviceSampleRow, JobAnnotationRecord, JobEvent,
     MeasuredRun, PhaseSourceKind, RecordedTelemetry, RunTelemetrySummary, ServiceRuntimeStateFile,
-    StatsSnapshot, StopReason, SubmissionRecord, TypedConfigSnapshot, allocation_totals_evidence,
+    StatsSnapshot, StopReason, SubmissionRecord, allocation_totals_evidence,
     format_uptime_pct_floor, is_mig_slice_row, load_annotations_jsonl, load_app_metrics_for_record,
     load_submission_record_from_archive_root, log_dir_for_record, metrics_dir_for_record,
     metrics_dir_for_record_bounded, runtime_job_root_for_record, sha256_file,
     verify_annotation_numbers_by_reference,
 };
-use crate::memory::{parse_memory_bytes, parse_slurm_memory_request_bytes};
 use crate::output::contract::{SamplingAdequacyOutput, StatsOutput};
 use crate::shell_quote::quote_if_needed_for_display;
-use crate::spec::parse_slurm_time_limit;
 use crate::time_util::parse_rfc3339_utc_unix;
 use crate::tracked_paths;
 
@@ -803,6 +801,14 @@ pub(super) fn single_run_from_measurement(
     let live = source.is_live();
     let window = measurement.window;
     let loaded: LoadedRunTelemetry = run_telemetry_from_measurement(record, measurement)?;
+    let slurm_path = tracked_paths::MetricsFile::Slurm.path_in(&metrics_dir_for_record_bounded(
+        record,
+        (!live).then_some(canonical_root),
+    ));
+    let slurm_is_symlink =
+        fs::symlink_metadata(&slurm_path).is_ok_and(|meta| meta.file_type().is_symlink());
+    let preloaded_requested_vs_used =
+        (!slurm_is_symlink).then(|| loaded.requested_vs_used(full_detail, window));
     let waste_reason = major_gpu_waste_reason(&loaded.telemetry.findings);
     let run_health = loaded.run_health(waste_reason);
     let sampling_adequacy = loaded.sampling_adequacy();
@@ -983,13 +989,32 @@ pub(super) fn single_run_from_measurement(
         Vec::new()
     };
 
-    let requested_walltime_s = resolve_requested_walltime_s(record);
-    let requested_memory_mib = resolve_requested_memory_mib(record, &snapshot, expected_nodes_u32);
-    let peak_rss_mib = if full_detail {
-        resolve_peak_rss_mib(record, &snapshot, canonical_root, live, window)
+    let requested_vs_used = if let Some(summary) = preloaded_requested_vs_used {
+        summary
     } else {
-        resolve_peak_rss_mib_from_snapshot(&snapshot, window)
+        // Reject symlinked `slurm.jsonl` in both live and archive report modes:
+        // strip symlink-sourced step rows before delegating to the canonical
+        // bounded symlink-safe Layer-3 derivation.
+        snapshot.steps.clear();
+        if let Some(sampler) = snapshot.sampler.as_mut() {
+            sampler.slurm = None;
+        }
+        derive_requested_vs_used(
+            &snapshot,
+            &RequestedVsUsedOptions {
+                gpu_covers_allocation: supports_allocation_conclusions,
+                cpu_only_job,
+                expected_nodes: Some(expected_nodes_u32),
+                archive_boundary: (!live).then_some(canonical_root),
+                window,
+                scan_slurm_jsonl: full_detail,
+                preloaded_slurm_peak: None,
+            },
+        )
     };
+    let requested_walltime_s = requested_vs_used.requested_walltime_seconds;
+    let requested_memory_mib = requested_vs_used.requested_memory_mib;
+    let peak_rss_mib = requested_vs_used.peak_rss_mib;
 
     let dataset_sha256 = dataset.dataset_sha256.clone();
     let bundle_sha256sums_digest = dataset.bundle_sha256sums_digest.clone();
@@ -1125,309 +1150,6 @@ pub(super) fn single_run_from_measurement(
         model.run_health = run_health_for_model(&model);
     }
     Ok(model)
-}
-
-fn bytes_to_mib_rounded(bytes: u64) -> Option<u64> {
-    (bytes > 0).then(|| (bytes.saturating_add(524_288) / 1_048_576).max(1))
-}
-
-/// Resolves the requested Slurm walltime limit (in seconds) from
-/// `record.requested_walltime` or the persisted config snapshot (`FEAT-02`).
-fn resolve_requested_walltime_s(record: &SubmissionRecord) -> Option<u64> {
-    if let Some(walltime) = record.requested_walltime.as_ref() {
-        if walltime.seconds > 0 {
-            return Some(walltime.seconds);
-        }
-        if let Ok(parsed) = parse_slurm_time_limit(&walltime.original)
-            && parsed > 0
-        {
-            return Some(parsed);
-        }
-    }
-    record
-        .config_snapshot_yaml
-        .as_deref()
-        .and_then(|yaml| TypedConfigSnapshot::from_yaml_str(yaml).ok())
-        .and_then(|parsed| parsed.effective_slurm()?.time.clone())
-        .and_then(|raw| parse_slurm_time_limit(&raw).ok())
-        .filter(|&seconds| seconds > 0)
-}
-
-/// Resolves the requested allocation memory (in MiB) from the persisted config
-/// snapshot (`slurm.mem` × nodes or `slurm.mem_per_gpu` × GPUs), falling back
-/// to `sacct` `ReqTRES`/`AllocTRES` or recorded step `AllocTRES` (`FEAT-02`).
-fn resolve_requested_memory_mib(
-    record: &SubmissionRecord,
-    snapshot: &StatsSnapshot,
-    expected_nodes: u32,
-) -> Option<u64> {
-    if let Some(yaml) = record.config_snapshot_yaml.as_deref()
-        && let Ok(parsed) = TypedConfigSnapshot::from_yaml_str(yaml)
-        && let Some(slurm) = parsed.effective_slurm()
-    {
-        let nodes = slurm
-            .nodes
-            .filter(|&n| n > 0)
-            .or_else(|| {
-                snapshot
-                    .host_facts
-                    .as_ref()
-                    .and_then(|h| h.node_count)
-                    .filter(|&n| n > 0)
-                    .map(u64::from)
-            })
-            .unwrap_or_else(|| u64::from(expected_nodes.max(1)));
-        if let Some(mem_raw) = slurm.mem.as_deref()
-            && let Some(per_node_bytes) = parse_slurm_memory_request_bytes(mem_raw)
-            && per_node_bytes > 0
-        {
-            return bytes_to_mib_rounded(per_node_bytes.saturating_mul(nodes));
-        }
-        if let Some(per_gpu_raw) = slurm.mem_per_gpu.as_deref()
-            && let Some(per_gpu_bytes) = parse_slurm_memory_request_bytes(per_gpu_raw)
-            && per_gpu_bytes > 0
-        {
-            let total_gpus = slurm
-                .gpus
-                .filter(|&g| g > 0)
-                .map(u64::from)
-                .or_else(|| {
-                    slurm
-                        .gpus_per_node
-                        .filter(|&g| g > 0)
-                        .map(|g| u64::from(g).saturating_mul(nodes))
-                })
-                .or_else(|| {
-                    snapshot
-                        .host_facts
-                        .as_ref()
-                        .map(|h| (h.gpus.len() as u64).saturating_mul(nodes))
-                        .filter(|&g| g > 0)
-                });
-            if let Some(gpus) = total_gpus {
-                return bytes_to_mib_rounded(per_gpu_bytes.saturating_mul(gpus));
-            }
-        }
-    }
-
-    let tres_mem = |map: &BTreeMap<String, String>| {
-        map.get("mem")
-            .or_else(|| map.get("memory"))
-            .and_then(|raw| parse_memory_bytes(raw))
-            .filter(|&bytes| bytes > 0)
-    };
-    if let Some(accounting) = snapshot.accounting.as_ref() {
-        let from_req = accounting
-            .rows
-            .iter()
-            .filter_map(|row| tres_mem(&row.req_tres_map))
-            .max();
-        let from_alloc = accounting
-            .rows
-            .iter()
-            .filter_map(|row| tres_mem(&row.alloc_tres_map))
-            .max();
-        if let Some(bytes) = from_req.or(from_alloc) {
-            return bytes_to_mib_rounded(bytes);
-        }
-    }
-    snapshot
-        .steps
-        .iter()
-        .filter_map(|step| tres_mem(&step.alloc_tres_map))
-        .max()
-        .and_then(bytes_to_mib_rounded)
-}
-
-#[derive(Deserialize)]
-struct SlurmRssRow {
-    #[serde(default)]
-    sampled_at: Option<String>,
-    #[serde(default)]
-    step_id: Option<String>,
-    #[serde(default)]
-    ntasks: Option<String>,
-    #[serde(default)]
-    ave_rss: Option<String>,
-    #[serde(default)]
-    max_rss: Option<String>,
-}
-
-fn estimated_step_rss_bytes(
-    max_rss: Option<&str>,
-    ave_rss: Option<&str>,
-    ntasks: Option<&str>,
-) -> Option<u64> {
-    let max_bytes = max_rss.and_then(parse_memory_bytes);
-    let ave_total = ave_rss.and_then(parse_memory_bytes).map(|bytes| {
-        let tasks = ntasks
-            .and_then(|raw| raw.trim().parse::<u64>().ok())
-            .unwrap_or(1)
-            .max(1);
-        bytes.saturating_mul(tasks)
-    });
-    match (max_bytes, ave_total) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (Some(v), None) | (None, Some(v)) => Some(v),
-        (None, None) => None,
-    }
-    .filter(|&bytes| bytes > 0)
-}
-
-/// Scans `slurm.jsonl` to compute the highest concurrent per-tick sum of step
-/// RSS peaks across the run (or within `window` when set).
-///
-/// Within each `sampled_at` tick, distinct steps present simultaneously are
-/// summed (taking `max(MaxRSS, AveRSS * ntasks)` per step), while strictly
-/// sequential steps that never share a tick are not added together.
-fn scan_slurm_jsonl_peak_rss_bytes(path: &Path, window: Option<(u64, u64)>) -> Option<u64> {
-    let file = fs::File::open(path).ok()?;
-    let mut reader = BufReader::new(file);
-    let mut line = String::new();
-    let mut per_tick: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
-    let mut row_index = 0usize;
-
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let Ok(row) = serde_json::from_str::<SlurmRssRow>(trimmed) else {
-                    continue;
-                };
-                if let Some((w_start, w_end)) = window {
-                    let Some(ts) = row.sampled_at.as_deref().and_then(parse_rfc3339_utc_unix)
-                    else {
-                        continue;
-                    };
-                    if ts < w_start || ts > w_end {
-                        continue;
-                    }
-                }
-                let Some(bytes) = estimated_step_rss_bytes(
-                    row.max_rss.as_deref(),
-                    row.ave_rss.as_deref(),
-                    row.ntasks.as_deref(),
-                ) else {
-                    continue;
-                };
-                let tick_key = row
-                    .sampled_at
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("row-{row_index}"));
-                let step_key = row
-                    .step_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("step-{row_index}"));
-                row_index += 1;
-                per_tick
-                    .entry(tick_key)
-                    .or_default()
-                    .entry(step_key)
-                    .and_modify(|existing| *existing = (*existing).max(bytes))
-                    .or_insert(bytes);
-            }
-            Err(_) => break,
-        }
-    }
-
-    per_tick
-        .values()
-        .map(|steps| steps.values().copied().fold(0u64, u64::saturating_add))
-        .max()
-        .filter(|&bytes| bytes > 0)
-}
-
-fn resolve_peak_rss_mib_from_snapshot(
-    snapshot: &StatsSnapshot,
-    window: Option<(u64, u64)>,
-) -> Option<u64> {
-    let from_accounting = window
-        .is_none()
-        .then(|| {
-            snapshot
-                .accounting
-                .as_ref()
-                .and_then(|acc| acc.summary.as_ref())
-                .and_then(|sum| sum.max_rss_bytes)
-                .filter(|&bytes| bytes > 0)
-        })
-        .flatten();
-    let from_steps = snapshot
-        .steps
-        .iter()
-        .filter_map(|step| {
-            estimated_step_rss_bytes(Some(&step.max_rss), Some(&step.ave_rss), Some(&step.ntasks))
-        })
-        .fold(0u64, u64::saturating_add);
-    let from_steps = (from_steps > 0).then_some(from_steps);
-    match (from_accounting, from_steps) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (Some(v), None) | (None, Some(v)) => Some(v),
-        (None, None) => None,
-    }
-    .and_then(bytes_to_mib_rounded)
-}
-
-fn resolve_peak_rss_mib(
-    record: &SubmissionRecord,
-    snapshot: &StatsSnapshot,
-    canonical_root: &Path,
-    live: bool,
-    window: Option<(u64, u64)>,
-) -> Option<u64> {
-    let slurm_path = if live {
-        let metrics_dir = metrics_dir_for_record(record);
-        let path = tracked_paths::MetricsFile::Slurm.path_in(&metrics_dir);
-        path.is_file().then_some(path)
-    } else {
-        let metrics_dir = metrics_dir_for_record_bounded(record, Some(canonical_root));
-        let path = tracked_paths::MetricsFile::Slurm.path_in(&metrics_dir);
-        confined_dir(&metrics_dir, canonical_root).and_then(|dir| confined_file(&path, &dir))
-    };
-    let from_slurm = slurm_path
-        .as_deref()
-        .and_then(|path| scan_slurm_jsonl_peak_rss_bytes(path, window));
-    let from_accounting = window
-        .is_none()
-        .then(|| {
-            snapshot
-                .accounting
-                .as_ref()
-                .and_then(|acc| acc.summary.as_ref())
-                .and_then(|sum| sum.max_rss_bytes)
-                .filter(|&bytes| bytes > 0)
-        })
-        .flatten();
-    let combined = match (from_slurm, from_accounting) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (Some(v), None) | (None, Some(v)) => Some(v),
-        (None, None) => {
-            let from_steps = snapshot
-                .steps
-                .iter()
-                .filter_map(|step| {
-                    estimated_step_rss_bytes(
-                        Some(&step.max_rss),
-                        Some(&step.ave_rss),
-                        Some(&step.ntasks),
-                    )
-                })
-                .fold(0u64, u64::saturating_add);
-            (from_steps > 0).then_some(from_steps)
-        }
-    };
-    combined.and_then(bytes_to_mib_rounded)
 }
 
 /// Finding IDs that represent major GPU waste and must downgrade the unified
@@ -6798,31 +6520,6 @@ mod tests {
         let mut record =
             load_submission_record_from_archive_root(tmp.path(), Some("99221")).expect("record");
 
-        // 1. resolve_requested_walltime_s: seconds > 0, seconds == 0 -> original, config_snapshot fallback.
-        record.requested_walltime = Some(crate::job::RequestedWalltime {
-            original: "00:20:00".to_string(),
-            seconds: 1200,
-        });
-        assert_eq!(resolve_requested_walltime_s(&record), Some(1200));
-
-        record.requested_walltime = Some(crate::job::RequestedWalltime {
-            original: "01:30:00".to_string(),
-            seconds: 0,
-        });
-        assert_eq!(resolve_requested_walltime_s(&record), Some(5400));
-
-        record.requested_walltime = Some(crate::job::RequestedWalltime {
-            original: "not-a-time".to_string(),
-            seconds: 0,
-        });
-        record.config_snapshot_yaml = Some(
-            "version: \"2\"\nslurm:\n  time: \"02:00:00\"\nservices:\n  app:\n    image: alpine:3.20\n    command: [\"true\"]\n"
-                .to_string(),
-        );
-        assert_eq!(resolve_requested_walltime_s(&record), Some(7200));
-
-        // 2. resolve_requested_memory_mib: mem_per_gpu * total_gpus (gpus, gpus_per_node, host_facts.gpus),
-        // accounting req_tres_map / alloc_tres_map, and step alloc_tres_map.
         let loaded_for_snap = load_single_run_model_from_archive_with_options(
             tmp.path(),
             Some("99221"),
@@ -6834,13 +6531,69 @@ mod tests {
         snap.steps.clear();
         snap.accounting = None;
         snap.host_facts = None;
+        snap.metrics_dir = None;
 
+        let derive_snapshot = |rec: &SubmissionRecord,
+                               snap: &StatsSnapshot,
+                               boundary: Option<&Path>,
+                               window: Option<(u64, u64)>,
+                               scan_slurm_jsonl: bool| {
+            let mut s = snap.clone();
+            s.record = Some(rec.clone());
+            derive_requested_vs_used(
+                &s,
+                &RequestedVsUsedOptions {
+                    gpu_covers_allocation: true,
+                    cpu_only_job: false,
+                    expected_nodes: Some(1),
+                    archive_boundary: boundary,
+                    window,
+                    scan_slurm_jsonl,
+                    preloaded_slurm_peak: None,
+                },
+            )
+        };
+
+        // 1. requested_walltime_seconds: seconds > 0, seconds == 0 -> original, config_snapshot fallback.
+        record.requested_walltime = Some(crate::job::RequestedWalltime {
+            original: "00:20:00".to_string(),
+            seconds: 1200,
+        });
+        assert_eq!(
+            derive_snapshot(&record, &snap, None, None, false).requested_walltime_seconds,
+            Some(1200)
+        );
+
+        record.requested_walltime = Some(crate::job::RequestedWalltime {
+            original: "01:30:00".to_string(),
+            seconds: 0,
+        });
+        assert_eq!(
+            derive_snapshot(&record, &snap, None, None, false).requested_walltime_seconds,
+            Some(5400)
+        );
+
+        record.requested_walltime = Some(crate::job::RequestedWalltime {
+            original: "not-a-time".to_string(),
+            seconds: 0,
+        });
+        record.config_snapshot_yaml = Some(
+            "version: \"2\"\nslurm:\n  time: \"02:00:00\"\nservices:\n  app:\n    image: alpine:3.20\n    command: [\"true\"]\n"
+                .to_string(),
+        );
+        assert_eq!(
+            derive_snapshot(&record, &snap, None, None, false).requested_walltime_seconds,
+            Some(7200)
+        );
+
+        // 2. requested_memory_mib: mem_per_gpu * total_gpus (gpus, gpus_per_node, host_facts.gpus),
+        // accounting req_tres_map / alloc_tres_map, and step alloc_tres_map.
         record.config_snapshot_yaml = Some(
             "version: \"2\"\nslurm:\n  mem_per_gpu: \"16G\"\n  gpus: 4\nservices:\n  app:\n    image: alpine:3.20\n    command: [\"true\"]\n"
                 .to_string(),
         );
         assert_eq!(
-            resolve_requested_memory_mib(&record, &snap, 1),
+            derive_snapshot(&record, &snap, None, None, false).requested_memory_mib,
             Some(65_536)
         );
 
@@ -6849,7 +6602,7 @@ mod tests {
                 .to_string(),
         );
         assert_eq!(
-            resolve_requested_memory_mib(&record, &snap, 1),
+            derive_snapshot(&record, &snap, None, None, false).requested_memory_mib,
             Some(32_768)
         );
 
@@ -6866,7 +6619,7 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(
-            resolve_requested_memory_mib(&record, &snap, 1),
+            derive_snapshot(&record, &snap, None, None, false).requested_memory_mib,
             Some(16_384)
         );
 
@@ -6917,7 +6670,7 @@ mod tests {
             ],
         });
         assert_eq!(
-            resolve_requested_memory_mib(&record, &snap, 1),
+            derive_snapshot(&record, &snap, None, None, false).requested_memory_mib,
             Some(12_288)
         );
 
@@ -6932,7 +6685,10 @@ mod tests {
                 BTreeMap::from([("memory".to_string(), "6G".to_string())]),
             )],
         });
-        assert_eq!(resolve_requested_memory_mib(&record, &snap, 1), Some(6_144));
+        assert_eq!(
+            derive_snapshot(&record, &snap, None, None, false).requested_memory_mib,
+            Some(6_144)
+        );
 
         snap.accounting = None;
         snap.steps = vec![crate::job::StepStats {
@@ -6949,11 +6705,18 @@ mod tests {
             gpu_util: None,
             gpu_mem: None,
         }];
-        assert_eq!(resolve_requested_memory_mib(&record, &snap, 1), Some(3_072));
-
-        // 3. scan_slurm_jsonl_peak_rss_bytes + resolve_peak_rss_mib* (max).
         assert_eq!(
-            scan_slurm_jsonl_peak_rss_bytes(&tmp.path().join("missing.jsonl"), None),
+            derive_snapshot(&record, &snap, None, None, false).requested_memory_mib,
+            Some(3_072)
+        );
+
+        // 3. Canonical bounded slurm.jsonl peak-RSS scanner + snapshot fallbacks.
+        assert_eq!(
+            crate::job::scan_slurm_jsonl_peak_rss_bounded(
+                &tmp.path().join("missing.jsonl"),
+                None,
+                None
+            ),
             None
         );
         let slurm_path = tmp.path().join("slurm_rss.jsonl");
@@ -6972,16 +6735,22 @@ mod tests {
         .unwrap();
         // t1 concurrent sum: max(100M, 80M*2=160M) + 200M = 360 MiB; t2: 500 MiB -> overall peak = 500 MiB.
         assert_eq!(
-            scan_slurm_jsonl_peak_rss_bytes(&slurm_path, None),
+            crate::job::scan_slurm_jsonl_peak_rss_bounded(&slurm_path, None, None)
+                .map(|peak| peak.bytes),
             Some(500 * 1024 * 1024)
         );
         // Window restricting to t1 excludes t2 and blank-timestamp row -> 360 MiB.
         assert_eq!(
-            scan_slurm_jsonl_peak_rss_bytes(&slurm_path, Some((FIXTURE_T0, FIXTURE_T0 + 5))),
+            crate::job::scan_slurm_jsonl_peak_rss_bounded(
+                &slurm_path,
+                None,
+                Some((FIXTURE_T0, FIXTURE_T0 + 5))
+            )
+            .map(|peak| peak.bytes),
             Some(360 * 1024 * 1024)
         );
 
-        // resolve_peak_rss_mib_from_snapshot takes max(accounting, steps), and ignores accounting under a window.
+        // Snapshot-only mode takes max(accounting, steps), and ignores accounting under a window.
         snap.accounting = Some(crate::job::AccountingSnapshot {
             available: true,
             reason: None,
@@ -6996,14 +6765,23 @@ mod tests {
             }),
             rows: Vec::new(),
         });
-        // steps has max(512M, 256M*4=1024M) = 1024 MiB; accounting has 2048 MiB.
-        assert_eq!(resolve_peak_rss_mib_from_snapshot(&snap, None), Some(2048));
         assert_eq!(
-            resolve_peak_rss_mib_from_snapshot(&snap, Some((FIXTURE_T0, FIXTURE_T0 + 10))),
+            derive_snapshot(&record, &snap, None, None, false).peak_rss_mib,
+            Some(2048)
+        );
+        assert_eq!(
+            derive_snapshot(
+                &record,
+                &snap,
+                None,
+                Some((FIXTURE_T0, FIXTURE_T0 + 10)),
+                false
+            )
+            .peak_rss_mib,
             Some(1024)
         );
 
-        // resolve_peak_rss_mib combines slurm.jsonl and accounting via max.
+        // Bounded disk scan combines slurm.jsonl and accounting via max.
         let metrics_dir = metrics_dir_for_record(&record);
         fs::create_dir_all(&metrics_dir).unwrap();
         fs::copy(
@@ -7011,21 +6789,95 @@ mod tests {
             tracked_paths::MetricsFile::Slurm.path_in(&metrics_dir),
         )
         .unwrap();
+        snap.metrics_dir = Some(metrics_dir);
         let canon = fs::canonicalize(tmp.path()).unwrap();
         assert_eq!(
-            resolve_peak_rss_mib(&record, &snap, &canon, true, None),
+            derive_snapshot(&record, &snap, None, None, true).peak_rss_mib,
             Some(2048)
         );
         assert_eq!(
-            resolve_peak_rss_mib(
+            derive_snapshot(
                 &record,
                 &snap,
-                &canon,
-                false,
-                Some((FIXTURE_T0, FIXTURE_T0 + 5))
-            ),
+                Some(&canon),
+                Some((FIXTURE_T0, FIXTURE_T0 + 5)),
+                true
+            )
+            .peak_rss_mib,
             Some(360)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_and_archive_reports_reject_symlinked_slurm_jsonl_for_peak_rss() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside tempdir");
+        let run = FixtureRun::new("99225");
+        write_tracked_job(tmp.path(), &run);
+
+        let external_slurm = outside.path().join("external-slurm.jsonl");
+        let slurm_rows = concat!(
+            r#"{"sampled_at":"2025-12-07T09:33:25Z","step_id":"99225.0","ntasks":"1","ave_rss":"10G","max_rss":"10G"}"#,
+            "\n",
+            r#"{"sampled_at":"2025-12-07T09:33:25Z","step_id":"99225.1","ntasks":"1","ave_rss":"6G","max_rss":"6G"}"#,
+            "\n"
+        );
+        fs::write(&external_slurm, slurm_rows).expect("write external slurm.jsonl");
+
+        let metrics_dir = tmp.path().join(".hpc-compose/99225/metrics");
+        let slurm_link = tracked_paths::MetricsFile::Slurm.path_in(&metrics_dir);
+        std::os::unix::fs::symlink(&external_slurm, &slurm_link).expect("symlink slurm.jsonl");
+
+        let record =
+            load_submission_record_from_archive_root(tmp.path(), Some("99225")).expect("record");
+
+        // Case 1: Live report without `slurm` listed in `meta.json` must reject symlinked `slurm.jsonl`.
+        let live_no_meta =
+            load_single_run_model_live_in_window(&record, &BTreeSet::new(), false, None)
+                .expect("live model without slurm meta");
+        assert_eq!(live_no_meta.peak_rss_mib, None);
+        assert!(live_no_meta.stats_output.inner.steps.is_empty());
+
+        // Case 2: Live report WITH `slurm` enabled in `meta.json` must still reject symlinked `slurm.jsonl`.
+        let meta_path = metrics_dir.join("meta.json");
+        let mut meta_json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&meta_path).unwrap()).unwrap();
+        meta_json["collectors"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"name": "slurm", "enabled": true, "available": true}));
+        fs::write(&meta_path, meta_json.to_string()).unwrap();
+
+        let live_with_meta =
+            load_single_run_model_live_in_window(&record, &BTreeSet::new(), false, None)
+                .expect("live model with slurm meta");
+        assert_eq!(live_with_meta.peak_rss_mib, None);
+        assert!(live_with_meta.stats_output.inner.steps.is_empty());
+
+        // Case 3: Archive report must also reject an intra-archive symlinked `slurm.jsonl`.
+        let intra_target = metrics_dir.join("slurm-real.jsonl");
+        fs::write(&intra_target, slurm_rows).unwrap();
+        fs::remove_file(&slurm_link).unwrap();
+        std::os::unix::fs::symlink(&intra_target, &slurm_link).unwrap();
+
+        let archive_symlinked = load_single_run_model_from_archive_with_options(
+            tmp.path(),
+            Some("99225"),
+            "bundle",
+            false,
+        )
+        .expect("archive model with intra-archive symlink");
+        assert_eq!(archive_symlinked.peak_rss_mib, None);
+        assert!(archive_symlinked.stats_output.inner.steps.is_empty());
+
+        // Case 4: Replacing the symlink with a regular file restores peak RSS detection.
+        fs::remove_file(&slurm_link).unwrap();
+        fs::write(&slurm_link, slurm_rows).unwrap();
+        let live_regular =
+            load_single_run_model_live_in_window(&record, &BTreeSet::new(), false, None)
+                .expect("live model with regular slurm.jsonl");
+        assert_eq!(live_regular.peak_rss_mib, Some(16 * 1_024));
     }
 
     #[test]
