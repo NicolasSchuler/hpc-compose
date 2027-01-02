@@ -22,12 +22,21 @@ const COLUMNS: [(Freshness, &str); 4] = [
     (Freshness::AuthRequired, "Sign-in"),
 ];
 
-fn sheet(title: &str, height: usize, ink: &str, background: &str) -> String {
+const SHEET_WIDTH: usize = 560;
+const POSES_PER_ROW: usize = 7;
+const POSE_COL_START: usize = 46;
+const POSE_COL_STEP: usize = 78;
+const POSE_ROW_START: usize = 18;
+const POSE_ROW_STEP: usize = 84;
+const ICON_SIZE: usize = 36;
+const ICON_HALF: usize = ICON_SIZE / 2;
+
+fn sheet(title: &str, width: usize, height: usize, ink: &str, background: &str) -> String {
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="560" height="{height}" viewBox="0 0 560 {height}" role="img" aria-labelledby="title"
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-labelledby="title"
   font-family="system-ui, Helvetica, Arial, sans-serif" font-size="18" font-weight="500" color="{ink}" fill="{ink}">
 <title id="title">{title}</title>
-<rect width="560" height="{height}" rx="14" fill="{background}"/>
+<rect width="{width}" height="{height}" rx="14" fill="{background}"/>
 "#
     )
 }
@@ -55,9 +64,21 @@ fn linux_icon(state: VisualAttention, freshness: Freshness) -> String {
 
 fn state_sheet(linux: bool) -> String {
     let mut svg = if linux {
-        sheet("Batch in the Linux tray", 374, "#f1faf9", "#102236")
+        sheet(
+            "Batch in the Linux tray",
+            SHEET_WIDTH,
+            374,
+            "#f1faf9",
+            "#102236",
+        )
     } else {
-        sheet("Batch in the menu bar", 374, "#102844", "#eff7f8")
+        sheet(
+            "Batch in the menu bar",
+            SHEET_WIDTH,
+            374,
+            "#102844",
+            "#eff7f8",
+        )
     };
     for (column, (freshness, label)) in COLUMNS.into_iter().enumerate() {
         let x = 213 + 96 * column;
@@ -94,9 +115,16 @@ fn state_sheet(linux: bool) -> String {
 
 fn poses() -> String {
     use VisualAttention::{ActionRequired, Completed, Healthy, None as Idle, Progressing};
+    let total = PetPose::ALL.len();
+    let cols = total.clamp(1, POSES_PER_ROW);
+    let rows = total.div_ceil(POSES_PER_ROW).max(1);
+    let width = (POSE_COL_START + (cols - 1) * POSE_COL_STEP + POSE_COL_START).max(SHEET_WIDTH);
+    let divider_y = 14 + rows * POSE_ROW_STEP;
+    let height = divider_y + 86;
     let mut svg = sheet(
         "Batch’s poses and three blink frames",
-        184,
+        width,
+        height,
         "#102844",
         "#eff7f8",
     );
@@ -116,26 +144,44 @@ fn poses() -> String {
             PetPose::Sweating => ("Sweat", Healthy),
             PetPose::Dozing => ("Doze", Idle),
         };
-        let x = 46 + i * 78;
+        let row = i / POSES_PER_ROW;
+        let col = i % POSES_PER_ROW;
+        let row_items = (total - row * POSES_PER_ROW).min(POSES_PER_ROW);
+        let row_offset = (cols - row_items) * POSE_COL_STEP / 2;
+        let x = POSE_COL_START + row_offset + col * POSE_COL_STEP;
+        let icon_x = x - ICON_HALF;
+        let icon_y = POSE_ROW_START + row * POSE_ROW_STEP;
+        let label_y = icon_y + 61;
+        assert!(
+            icon_x + ICON_SIZE <= width && icon_y + ICON_SIZE <= divider_y,
+            "pose {label} icon ({icon_x}, {icon_y}) overflows viewport {width}x{divider_y}"
+        );
+        assert!(
+            x < width && label_y < divider_y,
+            "pose {label} label ({x}, {label_y}) overflows viewport {width}x{divider_y}"
+        );
         let icon = render_pet_pose_svg(state, Freshness::Live, pose, None);
         writeln!(
             svg,
-            r#"<g transform="translate({} 18) scale(2)">{icon}</g>"#,
-            x - 18
+            r#"<g transform="translate({icon_x} {icon_y}) scale(2)">{icon}</g>"#,
         )
         .unwrap();
         writeln!(
             svg,
-            r#"<text x="{x}" y="79" text-anchor="middle">{label}</text>"#
+            r#"<text x="{x}" y="{label_y}" text-anchor="middle">{label}</text>"#
         )
         .unwrap();
     }
-    svg.push_str(
-        r#"<path d="M18 98h524v1H18Z" opacity=".14"/>
-<text x="24" y="132" font-weight="700">Blink</text>
-<text x="24" y="158" font-size="16">30 ms per frame</text>
-"#,
-    );
+    let divider_w = width - 36;
+    writeln!(
+        svg,
+        r#"<path d="M18 {divider_y}h{divider_w}v1H18Z" opacity=".14"/>
+<text x="24" y="{}" font-weight="700">Blink</text>
+<text x="24" y="{}" font-size="16">30 ms per frame</text>"#,
+        divider_y + 34,
+        divider_y + 60,
+    )
+    .unwrap();
     for (i, (frame, state)) in [
         (BlinkFrame::SquashOld, Progressing),
         (BlinkFrame::ClosedNew, Healthy),
@@ -146,11 +192,23 @@ fn poses() -> String {
     {
         let icon = render_pet_pose_svg(state, Freshness::Live, PetPose::Rest, Some(frame));
         let x = 220 + i * 116;
-        writeln!(svg, r#"<text x="{x}" y="146">{}</text>"#, i + 1).unwrap();
+        let blink_icon_x = x + 24;
+        let blink_icon_y = divider_y + 24;
+        assert!(
+            blink_icon_x + ICON_SIZE <= width && blink_icon_y + ICON_SIZE <= height,
+            "blink frame {} icon ({blink_icon_x}, {blink_icon_y}) overflows viewport {width}x{height}",
+            i + 1
+        );
         writeln!(
             svg,
-            r#"<g transform="translate({} 122) scale(2)">{icon}</g>"#,
-            x + 24
+            r#"<text x="{x}" y="{}">{}</text>"#,
+            divider_y + 48,
+            i + 1
+        )
+        .unwrap();
+        writeln!(
+            svg,
+            r#"<g transform="translate({blink_icon_x} {blink_icon_y}) scale(2)">{icon}</g>"#,
         )
         .unwrap();
     }
@@ -173,4 +231,86 @@ fn main() -> io::Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_view_box(svg: &str) -> (usize, usize) {
+        let marker = r#"viewBox="0 0 "#;
+        let start = svg.find(marker).expect("missing viewBox") + marker.len();
+        let end = svg[start..].find('"').expect("unterminated viewBox");
+        let mut parts = svg[start..start + end].split_whitespace();
+        let width: usize = parts.next().unwrap().parse().unwrap();
+        let height: usize = parts.next().unwrap().parse().unwrap();
+        (width, height)
+    }
+
+    #[test]
+    fn poses_svg_fits_all_pet_poses_and_blink_frames_inside_viewbox() {
+        let svg = poses();
+        let (vb_w, vb_h) = parse_view_box(&svg);
+
+        // Every PetPose::ALL variant must appear in the generated SVG.
+        for pose in PetPose::ALL {
+            let needle = format!(", {}\"", pose.as_str());
+            assert!(
+                svg.contains(&needle),
+                "poses SVG missing pose {}",
+                pose.as_str()
+            );
+        }
+
+        // Every top-level scaled icon group (`translate(x y) scale(2)`) must fit inside viewBox.
+        let marker = r#"<g transform="translate("#;
+        let mut rest = svg.as_str();
+        let mut icon_count = 0usize;
+        while let Some(idx) = rest.find(marker) {
+            rest = &rest[idx + marker.len()..];
+            let end = rest.find(')').expect("unterminated translate");
+            if !rest[end..].starts_with(") scale(2)\">") {
+                continue;
+            }
+            let mut coords = rest[..end].split_whitespace();
+            let x: usize = coords.next().unwrap().parse().unwrap();
+            let y: usize = coords.next().unwrap().parse().unwrap();
+            assert!(
+                x + ICON_SIZE <= vb_w && y + ICON_SIZE <= vb_h,
+                "icon box ({x}..{}, {y}..{}) exceeds viewBox {vb_w}x{vb_h}",
+                x + ICON_SIZE,
+                y + ICON_SIZE
+            );
+            icon_count += 1;
+        }
+        assert_eq!(
+            icon_count,
+            PetPose::ALL.len() + 3,
+            "expected all 13 poses plus 3 blink frames"
+        );
+
+        // Every <text x="..." y="..."> anchor must also lie inside viewBox.
+        let text_marker = r#"<text x=""#;
+        let mut text_rest = svg.as_str();
+        let mut text_count = 0usize;
+        while let Some(idx) = text_rest.find(text_marker) {
+            text_rest = &text_rest[idx + text_marker.len()..];
+            let x_end = text_rest.find('"').expect("unterminated x");
+            let x: usize = text_rest[..x_end].parse().unwrap();
+            let y_marker = r#"" y=""#;
+            let y_start = text_rest.find(y_marker).expect("missing y") + y_marker.len();
+            let y_end = text_rest[y_start..].find('"').expect("unterminated y");
+            let y: usize = text_rest[y_start..y_start + y_end].parse().unwrap();
+            assert!(
+                x < vb_w && y < vb_h,
+                "text anchor ({x}, {y}) exceeds viewBox {vb_w}x{vb_h}"
+            );
+            text_count += 1;
+        }
+        assert_eq!(
+            text_count,
+            PetPose::ALL.len() + 5,
+            "expected 13 pose labels plus Blink heading, subtitle, and 3 frame numbers"
+        );
+    }
 }
