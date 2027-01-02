@@ -1,3 +1,5 @@
+//! Top-level compose spec model, runtime backend configuration, and validation.
+
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
@@ -103,22 +105,28 @@ pub enum RuntimeVerifyMethod {
 }
 
 /// Opt-in container verification policy (`runtime.verify`).
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeVerifyConfig {
+    /// Enforcement mode (`off`, `warn`, `base`, or `strict`).
     #[serde(default)]
     pub policy: crate::trust::ContainerTrustPolicy,
+    /// Verification mechanism (`auto`, `digest`, `ssh_sig`, `cosign`, or `apptainer`).
     #[serde(default)]
     pub method: RuntimeVerifyMethod,
+    /// Public key path or `allowed_signers` path for offline verification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// Expected certificate identity for keyless OIDC `cosign` verification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cert_identity: Option<String>,
+    /// Expected OIDC issuer URL for keyless `cosign` verification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cert_oidc_issuer: Option<String>,
+    /// Whether remote OCI references must include an immutable `@sha256:` digest pin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub require_digest: Option<bool>,
+    /// Re-verify materialized container artifact digests at launch time.
     #[serde(default, skip_serializing_if = "is_false")]
     pub at_launch: bool,
 }
@@ -151,7 +159,6 @@ impl RuntimeVerifyConfig {
 }
 
 /// Opt-in portable container filesystem & user-namespace hardening (`runtime.isolation`).
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeIsolationConfig {
@@ -178,16 +185,19 @@ fn is_false(v: &bool) -> bool {
 }
 
 /// Top-level runtime backend configuration.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
+    /// Container or host execution backend (`pyxis`, `apptainer`, `singularity`, or `host`).
     #[serde(default)]
     pub backend: RuntimeBackend,
+    /// GPU passthrough policy applied by container backends.
     #[serde(default)]
     pub gpu: RuntimeGpuPolicy,
+    /// Optional container image verification policy (`runtime.verify`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<RuntimeVerifyConfig>,
+    /// Optional container filesystem and user-namespace hardening settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<RuntimeIsolationConfig>,
 }

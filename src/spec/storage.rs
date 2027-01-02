@@ -1,3 +1,5 @@
+//! Scratch, stage-in/stage-out, burst-buffer, cleanup, artifacts, and resume specs.
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -65,10 +67,10 @@ pub enum RuntimeCacheCleanupPolicy {
 }
 
 /// Top-level `slurm.cleanup` configuration.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CleanupConfig {
+    /// Teardown cleanup policy for per-job container runtime caches.
     #[serde(default)]
     pub runtime_cache: RuntimeCacheCleanupPolicy,
 }
@@ -78,23 +80,26 @@ pub(super) fn is_default_cleanup(cleanup: &CleanupConfig) -> bool {
 }
 
 /// Top-level scratch configuration.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScratchConfig {
+    /// Whether scratch storage is node-local or shared across allocation nodes.
     #[serde(default)]
     pub scope: ScratchScope,
+    /// Host base directory under which per-job scratch directories are created.
     pub base: String,
+    /// Absolute mount path inside service containers where scratch is exposed.
     pub mount: String,
+    /// Cleanup policy applied to scratch directories during batch teardown.
     #[serde(default)]
     pub cleanup: ScratchCleanupPolicy,
 }
 
 /// Per-service scratch mount override.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceScratchConfig {
+    /// Explicit opt-in or opt-out for mounting job-level scratch into this service.
     #[serde(default)]
     pub enabled: Option<bool>,
 }
@@ -142,12 +147,14 @@ impl HfStageKind {
 /// has network); hpc-compose never downloads on the laptop or over SSH. The
 /// `revision` must be an immutable pin (commit SHA or explicit immutable tag);
 /// floating refs are rejected at validation time.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HfStageSource {
+    /// HuggingFace repository identifier in `org/name` format.
     pub repo: String,
+    /// Immutable commit SHA or pinned revision tag to download.
     pub revision: String,
+    /// Repository kind (`model` or `dataset`).
     #[serde(default)]
     pub kind: HfStageKind,
 }
@@ -156,15 +163,18 @@ pub struct HfStageSource {
 ///
 /// Either a filesystem `from` path or a typed `hf://` source (`hf`) is staged
 /// into `to`; exactly one of the two must be set.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StageInConfig {
+    /// Source filesystem path copied into the job before launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// Destination path on the compute node or scratch tree.
     pub to: String,
+    /// File transfer tool used for filesystem stage-in (`rsync` or `copy`).
     #[serde(default)]
     pub mode: StageMode,
+    /// Optional HuggingFace model or dataset source staged on the compute node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hf: Option<HfStageSource>,
 }
@@ -185,23 +195,26 @@ pub enum StageOutWhen {
 }
 
 /// Stage-out path mapping run during batch teardown.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StageOutConfig {
+    /// Source path inside the job or scratch tree to copy out at teardown.
     pub from: String,
+    /// Destination path on persistent shared storage.
     pub to: String,
+    /// Exit condition controlling when this stage-out mapping runs.
     #[serde(default)]
     pub when: StageOutWhen,
+    /// File transfer tool used for stage-out (`rsync` or `copy`).
     #[serde(default)]
     pub mode: StageMode,
 }
 
 /// Raw site-specific burst-buffer directives emitted into the batch script.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BurstBufferConfig {
+    /// Raw `#BB ` or `#DW ` burst-buffer directive lines emitted verbatim.
     #[serde(default)]
     pub directives: Vec<String>,
 }
@@ -225,37 +238,42 @@ pub enum ArtifactCollectPolicy {
 pub(super) const DEFAULT_ARTIFACT_DIGEST_TIMEOUT_SECONDS: u64 = 60;
 
 /// Top-level `slurm.artifacts` configuration.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ArtifactsConfig {
+    /// Exit condition controlling when artifacts are exported (`always`, `on_success`, `on_failure`).
     #[serde(default)]
     pub collect: ArtifactCollectPolicy,
+    /// Shared destination directory where collected artifacts are exported.
     #[serde(default)]
     pub export_dir: Option<String>,
+    /// Default artifact source paths collected under the implicit `default` bundle.
     #[serde(default)]
     pub paths: Vec<String>,
+    /// Named artifact bundles keyed by bundle identifier.
     #[serde(default)]
     pub bundles: BTreeMap<String, ArtifactBundleSpec>,
+    /// Whether to compute SHA-256 digests for exported artifacts during teardown.
     #[serde(default)]
     pub digests: bool,
+    /// Optional walltime budget for teardown SHA-256 digest computation.
     #[serde(default)]
     pub digest_timeout: Option<SpecDuration>,
 }
 
 /// Top-level `slurm.resume` configuration.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResumeConfig {
+    /// Shared absolute directory holding durable checkpoints across resumed runs.
     pub path: String,
 }
 
 /// Named artifact bundle under `slurm.artifacts.bundles`.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ArtifactBundleSpec {
+    /// Container or `/hpc-compose/job`-relative paths included in this bundle.
     #[serde(default)]
     pub paths: Vec<String>,
 }

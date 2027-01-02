@@ -1,3 +1,5 @@
+//! First-class MPI step configuration and host MPI binding declarations.
+
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
@@ -6,18 +8,22 @@ use super::interpolate::{InterpolationVars, interpolate_vec_strings};
 use super::validation::{validate_mount_syntax, validate_positive_u32};
 
 /// First-class MPI launch configuration for one service step.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MpiConfig {
+    /// Exact Slurm `srun --mpi=<type>` plugin token (for example `pmix` or `pmi2`).
     #[serde(rename = "type")]
     pub mpi_type: MpiType,
+    /// Optional high-level MPI compatibility profile (`openmpi`, `mpich`, `intel_mpi`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<MpiProfile>,
+    /// Explicit MPI implementation family override used for diagnostics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub implementation: Option<MpiImplementation>,
+    /// Expected total MPI rank count validated against resolved step task geometry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_ranks: Option<u32>,
+    /// Optional host MPI bind mounts and environment overrides injected into containers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_mpi: Option<HostMpiConfig>,
 }
@@ -138,12 +144,13 @@ impl MpiImplementation {
 }
 
 /// Host MPI installation bindings injected into a containerized MPI service.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HostMpiConfig {
+    /// Bind-mount specifications exposing host MPI libraries into the container.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bind_paths: Vec<String>,
+    /// Extra environment variables exported to wire host MPI libraries inside the container.
     #[serde(default, skip_serializing_if = "EnvironmentSpec::is_none")]
     pub env: EnvironmentSpec,
 }

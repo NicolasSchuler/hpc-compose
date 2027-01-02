@@ -1,3 +1,5 @@
+//! Environment variable, `.env` file, module, and Spack spec declarations.
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -10,14 +12,16 @@ use crate::spec_error::SpecError;
 
 /// Structured host-side software environment setup for modules, Spack views,
 /// and exported environment variables.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SoftwareEnvConfig {
+    /// Environment modules to purge and load on the compute node.
     #[serde(default)]
     pub modules: ModuleEnvSpec,
+    /// Optional Spack environment view activated before launch.
     #[serde(default)]
     pub spack: Option<SpackEnvSpec>,
+    /// Host-side environment variables exported before launching steps.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
 }
@@ -71,10 +75,10 @@ impl<'de> Deserialize<'de> for ModuleEnvSpec {
 }
 
 /// Spack environment view configuration.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SpackEnvSpec {
+    /// Absolute filesystem path to the Spack environment view directory.
     pub view: String,
 }
 

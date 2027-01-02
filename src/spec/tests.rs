@@ -5513,7 +5513,7 @@ services:
     );
 }
 
-// --- F1: slurm.time walltime format guarding ---
+// --- slurm.time walltime format guarding ---
 
 #[test]
 fn slurm_time_accepts_full_sbatch_grammar() {
@@ -5565,7 +5565,7 @@ fn slurm_time_rejects_bare_unit_suffixes_with_actionable_help() {
     }
 }
 
-// --- F2: service volume mount-syntax guarding ---
+// --- service volume mount-syntax guarding ---
 
 #[test]
 fn service_volumes_are_mount_syntax_validated() {
@@ -5692,7 +5692,7 @@ fn prepare_mount_validation_reuses_the_service_mount_contract() {
     }
 }
 
-// --- F3: contradictory gpus + gres guard ---
+// --- contradictory gpus + gres guard ---
 
 #[test]
 fn gpus_and_gpu_gres_together_are_rejected() {
@@ -5736,7 +5736,7 @@ fn gpus_with_non_gpu_gres_is_allowed() {
     );
 }
 
-// --- F6: submit_args / extra_srun_args conflict coverage for newly-audited flags ---
+// --- submit_args / extra_srun_args conflict coverage for audited flags ---
 
 #[test]
 fn submit_args_conflict_covers_mem_time_partition_qos_and_short_forms() {
@@ -6743,7 +6743,7 @@ services:
     );
 }
 
-// --- Wave 2: typed value grammar (AP-A05) and option conflicts (AP-A15, AP-E05) ---
+// --- typed value grammar and option conflicts ---
 
 fn spec_error_code(err: &anyhow::Error) -> Option<String> {
     err.downcast_ref::<SpecError>()
@@ -6935,7 +6935,7 @@ fn raw_options_contradicting_typed_fields_are_rejected() {
 
 #[test]
 fn job_time_variables_in_load_time_fields_are_rejected() {
-    // AP-D18: exec-form arguments and environment values are interpolated on
+    // Exec-form arguments and environment values are interpolated on
     // the submission host and passed literally, so a per-task variable would be
     // frozen there (with a default) or fail the load (without one).
     let tmpdir = tempfile::tempdir().expect("tmpdir");

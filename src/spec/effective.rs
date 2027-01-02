@@ -1,3 +1,5 @@
+//! Materialized effective compose configuration snapshots for `config` and resume diffs.
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -28,171 +30,239 @@ use super::validation::SpecDuration;
 
 /// Stable, fully interpolated config surface used by `hpc-compose config`
 /// and persisted for resume-diff checks.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct EffectiveComposeConfig {
+    /// Optional application or Slurm job name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Resolved runtime backend, GPU policy, verification, and isolation settings.
     pub runtime: RuntimeConfig,
+    /// Top-level environment modules loaded before hooks and service steps.
     #[serde(default, skip_serializing_if = "ModuleEnvSpec::is_empty")]
     pub modules: ModuleEnvSpec,
+    /// Optional top-level Spack environment view path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spack: Option<String>,
+    /// Top-level default container environment variables folded beneath services.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub environment: BTreeMap<String, String>,
+    /// Materialized top-level Slurm allocation settings.
     pub slurm: EffectiveSlurmConfig,
+    /// Materialized per-service configurations keyed by service name.
     pub services: BTreeMap<String, EffectiveServiceConfig>,
 }
 
 /// Stable top-level `slurm` config with defaults materialized.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct EffectiveSlurmConfig {
+    /// Optional named resource profile from settings applied to this allocation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resources: Option<String>,
+    /// Explicit Slurm `--job-name` override.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_name: Option<String>,
+    /// Target Slurm `--partition`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub partition: Option<String>,
+    /// Slurm billing `--account`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// Slurm quality of service (`--qos`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub qos: Option<String>,
+    /// Slurm reservation name (`--reservation`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reservation: Option<String>,
+    /// Slurm software `--licenses` request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub licenses: Option<String>,
+    /// Slurm walltime limit (`--time`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time: Option<String>,
+    /// Requested allocation node count (`--nodes`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nodes: Option<u32>,
+    /// Requested total task count (`--ntasks`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ntasks: Option<u32>,
+    /// Requested tasks per node (`--ntasks-per-node`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ntasks_per_node: Option<u32>,
+    /// Requested CPUs per task (`--cpus-per-task`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpus_per_task: Option<u32>,
+    /// Requested memory per node (`--mem`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mem: Option<String>,
+    /// Generic resource request (`--gres`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gres: Option<String>,
+    /// Total GPU count (`--gpus`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpus: Option<u32>,
+    /// GPUs per node (`--gpus-per-node`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpus_per_node: Option<u32>,
+    /// GPUs per task (`--gpus-per-task`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpus_per_task: Option<u32>,
+    /// CPUs per GPU (`--cpus-per-gpu`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpus_per_gpu: Option<u32>,
+    /// Memory per GPU (`--mem-per-gpu`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mem_per_gpu: Option<String>,
+    /// GPU binding policy (`--gpu-bind`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpu_bind: Option<String>,
+    /// CPU binding policy (`--cpu-bind`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_bind: Option<String>,
+    /// Memory binding policy (`--mem-bind`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mem_bind: Option<String>,
+    /// Task distribution policy (`--distribution`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub distribution: Option<String>,
+    /// Slurm compute/memory hint (`--hint`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// Node feature constraint expression (`--constraint`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub constraint: Option<String>,
+    /// Batch stdout log pattern (`--output`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    /// Batch stderr log pattern (`--error`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Slurm working directory (`--chdir`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chdir: Option<String>,
+    /// Slurm job array expression (`--array`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub array: Option<String>,
+    /// Resolved scheduler-level job dependency (`--dependency`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dependency: Option<EffectiveJobDependency>,
+    /// Explicit `--requeue` / `--no-requeue` policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requeue: Option<bool>,
+    /// Early-warning `--signal` configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal: Option<super::slurm::SignalConfig>,
+    /// Host-side environment variables exported in the batch script.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// Resolved shared cache directory for container artifacts and staged inputs.
     pub cache_dir: String,
+    /// Optional prepare-time temporary extraction directory (`ENROOT_TEMP_PATH`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enroot_temp_dir: Option<String>,
+    /// Optional shared directory override for per-job runtime state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_root: Option<String>,
+    /// Per-job runtime-cache cleanup policy during teardown.
     #[serde(default, skip_serializing_if = "is_default_cleanup")]
     pub cleanup: CleanupConfig,
+    /// Optional job-level scratch storage configuration.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scratch: Option<ScratchConfig>,
+    /// Stage-in mappings executed before service launch.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub stage_in: Vec<StageInConfig>,
+    /// Stage-out mappings executed during batch teardown.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub stage_out: Vec<StageOutConfig>,
+    /// Optional site-specific burst-buffer directives.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub burst_buffer: Option<BurstBufferConfig>,
+    /// Materialized telemetry sampler configuration, if enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metrics: Option<EffectiveMetricsConfig>,
+    /// Materialized idle-resource watchdog configuration, if enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watchdog: Option<EffectiveWatchdogConfig>,
+    /// Materialized teardown artifact export configuration, if enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artifacts: Option<EffectiveArtifactsConfig>,
+    /// Optional shared checkpoint resume directory configuration.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume: Option<ResumeConfig>,
+    /// Materialized Slurm email notification configuration, if enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notify: Option<EffectiveNotifyConfig>,
+    /// Shell commands executed in the batch script before services start.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub setup: Vec<String>,
+    /// Additional raw `#SBATCH` directive arguments.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub submit_args: Vec<String>,
+    /// Optional descriptive tensor/pipeline parallelism geometry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallelism: Option<ParallelismConfig>,
+    /// Driver service names whose completion ends the allocation cleanly.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub complete_on: Vec<String>,
+    /// Teardown grace period in seconds between `SIGTERM` and `SIGKILL`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teardown_grace: Option<u64>,
+    /// Declared semantic lifecycle phases for telemetry attribution.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub phases: Vec<PhaseSpec>,
+    /// Declared application log-metric extraction rules.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extract: Vec<ExtractRuleSpec>,
 }
 
 /// Stable effective representation of a unified Slurm dependency.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct EffectiveJobDependency {
+    /// Upstream Slurm job or array task ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// Resolved dependency condition applied to `id` (defaults to `afterok`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<JobDependencyCondition>,
+    /// Whether Slurm `singleton` mutual exclusion is enabled.
     #[serde(default, skip_serializing_if = "is_false")]
     pub singleton: bool,
 }
 
 /// Stable effective metrics config with defaults applied.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct EffectiveMetricsConfig {
+    /// Whether runtime metrics sampling is enabled.
     pub enabled: bool,
+    /// Effective sampling interval in seconds.
     pub interval: u64,
+    /// Effective list of enabled telemetry collectors.
     pub collectors: Vec<MetricsCollector>,
 }
 
 /// Stable effective watchdog config with defaults applied.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct EffectiveWatchdogConfig {
+    /// Whether the idle-resource watchdog is enabled.
     pub enabled: bool,
+    /// Effective action on sustained idleness.
     pub action: WatchdogAction,
+    /// Effective startup grace period in seconds.
     pub grace_period: u64,
+    /// Effective GPU idleness thresholds.
     pub gpu: EffectiveWatchdogResourceConfig,
+    /// Effective CPU idleness thresholds.
     pub cpu: EffectiveWatchdogResourceConfig,
 }
 
 /// Stable effective per-resource watchdog thresholds with defaults applied.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct EffectiveWatchdogResourceConfig {
+    /// Sustained idleness window in seconds.
     pub window: u64,
+    /// Compute utilization threshold percentage (`0..=100`).
     pub compute_below_pct: u32,
+    /// Resident memory threshold percentage (`0..=100`).
     pub memory_resident_above_pct: u32,
 }
 
@@ -227,17 +297,22 @@ impl EffectiveWatchdogResourceConfig {
 }
 
 /// Stable effective artifacts config with defaults applied.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct EffectiveArtifactsConfig {
+    /// Exit condition controlling when artifacts are exported.
     pub collect: ArtifactCollectPolicy,
+    /// Shared destination directory for exported artifacts.
     pub export_dir: String,
+    /// Default artifact source paths collected under the implicit `default` bundle.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub paths: Vec<String>,
+    /// Named artifact bundles keyed by bundle identifier.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub bundles: BTreeMap<String, ArtifactBundleSpec>,
+    /// Whether teardown SHA-256 digest computation is enabled.
     #[serde(skip_serializing_if = "is_false", default)]
     pub digests: bool,
+    /// Optional teardown SHA-256 digest budget in seconds.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub digest_timeout: Option<u64>,
 }
@@ -247,123 +322,167 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// Stable effective notify config with normalized event order.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct EffectiveNotifyConfig {
+    /// Recipient email address passed to Slurm `--mail-user`.
     pub to: String,
+    /// Normalized Slurm notification events in canonical order.
     pub on: Vec<NotifyEvent>,
 }
 
 /// Stable service config surface with defaults applied where needed.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct EffectiveServiceConfig {
+    /// Container image reference or local image path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// Normalized command override.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<CommandSpec>,
+    /// Normalized entrypoint override.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entrypoint: Option<CommandSpec>,
+    /// Tokenized command wrapper prefix argv, if configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap: Option<Vec<String>>,
+    /// Merged container environment variables for this service.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub environment: BTreeMap<String, String>,
+    /// Per-service environment modules loaded before launch.
     #[serde(default, skip_serializing_if = "ModuleEnvSpec::is_empty")]
     pub modules: ModuleEnvSpec,
+    /// Optional per-service Spack environment view path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spack: Option<String>,
+    /// Bind-mount specifications (`host:container[:mode]`).
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub volumes: Vec<String>,
+    /// Optional container or host working directory.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub working_dir: Option<String>,
+    /// Whether the container root filesystem is mounted read-only.
     #[serde(default, skip_serializing_if = "is_false")]
     pub read_only: bool,
+    /// Normalized dependency conditions keyed by upstream service name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub depends_on: BTreeMap<String, EffectiveDependsOnCondition>,
+    /// Optional readiness probe specification.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readiness: Option<ReadinessSpec>,
+    /// Optional post-run service assertions.
     #[serde(rename = "assert", skip_serializing_if = "Option::is_none")]
     pub assertions: Option<ServiceAssertSpec>,
+    /// Materialized image preparation recipe, if configured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prepare: Option<EffectivePrepareSpec>,
+    /// Materialized per-service Slurm step configuration.
     pub slurm: EffectiveServiceSlurmConfig,
 }
 
 /// Stable dependency representation used by effective config output.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct EffectiveDependsOnCondition {
+    /// Required lifecycle or readiness condition on the upstream service.
     pub condition: DependencyCondition,
 }
 
 /// Stable per-service `slurm` config with advisory defaults applied.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct EffectiveServiceSlurmConfig {
+    /// Per-service host-side environment variables exported before `srun`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// Explicit node count requested for this step (`--nodes`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nodes: Option<u32>,
+    /// Optional intra-allocation node placement selector.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placement: Option<ServicePlacementSpec>,
+    /// Step task count (`--ntasks`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ntasks: Option<u32>,
+    /// Step tasks per node (`--ntasks-per-node`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ntasks_per_node: Option<u32>,
+    /// Step CPUs per task (`--cpus-per-task`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpus_per_task: Option<u32>,
+    /// Step GPU count (`--gpus`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpus: Option<u32>,
+    /// Step generic resource request (`--gres`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gres: Option<String>,
+    /// Step GPUs per node (`--gpus-per-node`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpus_per_node: Option<u32>,
+    /// Step GPUs per task (`--gpus-per-task`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpus_per_task: Option<u32>,
+    /// Step CPUs per GPU (`--cpus-per-gpu`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpus_per_gpu: Option<u32>,
+    /// Step memory per GPU (`--mem-per-gpu`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mem_per_gpu: Option<String>,
+    /// Step GPU binding policy (`--gpu-bind`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpu_bind: Option<String>,
+    /// Step CPU binding policy (`--cpu-bind`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_bind: Option<String>,
+    /// Step memory binding policy (`--mem-bind`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mem_bind: Option<String>,
+    /// Step task distribution policy (`--distribution`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub distribution: Option<String>,
+    /// Step compute/memory hint (`--hint`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// Advisory per-service walltime limit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time_limit: Option<String>,
+    /// Extra literal `srun` arguments appended to the step command.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub extra_srun_args: Vec<String>,
+    /// Optional first-class MPI configuration for this step.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mpi: Option<MpiConfig>,
+    /// Optional prologue hook run before the service starts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prologue: Option<ServiceHookSpec>,
+    /// Optional epilogue hook run after the service exits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub epilogue: Option<ServiceHookSpec>,
+    /// Optional event-driven hooks run on restart or window exhaustion.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub hooks: Vec<ServiceEventHookSpec>,
+    /// Optional per-service scratch mount override.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scratch: Option<ServiceScratchConfig>,
+    /// Normalized failure-handling policy with defaults materialized.
     pub failure_policy: EffectiveFailurePolicyConfig,
+    /// Optional descriptive tensor/pipeline parallelism geometry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallelism: Option<ParallelismConfig>,
 }
 
 /// Stable effective per-service failure policy.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct EffectiveFailurePolicyConfig {
+    /// Failure handling mode (`fail_job`, `ignore`, or `restart_on_failure`).
     pub mode: ServiceFailureMode,
+    /// Maximum restart attempts when `mode` is `restart_on_failure`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_restarts: Option<u32>,
+    /// Delay in seconds before each restart attempt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backoff: Option<u64>,
+    /// Rolling restart-window length in seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<u64>,
+    /// Maximum restart attempts permitted within `window`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_restarts_in_window: Option<u32>,
 }
@@ -382,15 +501,18 @@ impl EffectiveFailurePolicyConfig {
 }
 
 /// Stable effective prepare config with defaults applied.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct EffectivePrepareSpec {
+    /// Shell commands executed inside the build container during `prepare`.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub commands: Vec<String>,
+    /// Temporary bind mounts mounted while running prepare commands.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub mounts: Vec<String>,
+    /// Environment variables exposed during prepare commands.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub env: BTreeMap<String, String>,
+    /// Whether prepare commands run as root inside the build container.
     pub root: bool,
 }
 

@@ -1,3 +1,5 @@
+//! Per-service compose definitions, commands, dependencies, prepare, and assertions.
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -78,14 +80,16 @@ pub struct ServiceSpec {
 }
 
 /// Per-service post-run assertion contract.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceAssertSpec {
+    /// Expected service exit code (`0..=255`).
     #[serde(default)]
     pub exit_code: Option<u16>,
+    /// Artifact glob pattern that must match at least one produced file under `/hpc-compose/job`.
     #[serde(default)]
     pub artifacts_contain: Option<String>,
+    /// Upper bound on how long the service is allowed to run.
     #[serde(default)]
     pub max_duration: Option<SpecDuration>,
 }
@@ -213,10 +217,11 @@ impl DependencyCondition {
 }
 
 /// A normalized service dependency edge.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct ServiceDependency {
+    /// Name of the upstream service that must satisfy `condition`.
     pub name: String,
+    /// Readiness or lifecycle condition required from the upstream service.
     pub condition: DependencyCondition,
     /// `true` when the author omitted the condition (list-form `depends_on` or
     /// mapping form without an explicit `condition:` key). Lint uses this to

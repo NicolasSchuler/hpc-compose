@@ -1,3 +1,5 @@
+//! Metrics sampling, idle-resource watchdog, notifications, phases, and log extraction specs.
+
 use std::collections::BTreeSet;
 
 use anyhow::{Result, bail};
@@ -12,11 +14,12 @@ use crate::spec_error::SpecError;
 use crate::tracked_paths::MetricsFile;
 
 /// Top-level `slurm.notify` email notification configuration.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NotifyConfig {
+    /// Email address passed to Slurm `--mail-user`.
     pub to: String,
+    /// Lifecycle events passed to Slurm `--mail-type` (defaults to `[end, fail]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on: Vec<NotifyEvent>,
 }
@@ -139,14 +142,16 @@ impl MetricsCollector {
 }
 
 /// Top-level `slurm.metrics` configuration.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MetricsConfig {
+    /// Whether runtime telemetry sampling is enabled (defaults to `true` when block is present).
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// Sampling interval between consecutive telemetry probes (defaults to `5s`).
     #[serde(default)]
     pub interval: Option<SpecDuration>,
+    /// Explicit list of collectors to run (`gpu`, `slurm`, `cpu`); empty uses allocation-aware defaults.
     #[serde(default)]
     pub collectors: Vec<MetricsCollector>,
 }
@@ -171,31 +176,37 @@ pub enum WatchdogAction {
 }
 
 /// Top-level `slurm.watchdog` configuration.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WatchdogConfig {
+    /// Whether idle-resource watchdog advisories are enabled (defaults to `true` when block is present).
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// Action taken when sustained idleness is detected (`warn` is currently supported).
     #[serde(default)]
     pub action: Option<WatchdogAction>,
+    /// Initial startup grace period ignored before idleness detection begins.
     #[serde(default)]
     pub grace_period: Option<SpecDuration>,
+    /// Per-GPU idleness threshold overrides.
     #[serde(default)]
     pub gpu: Option<WatchdogResourceConfig>,
+    /// Per-CPU idleness threshold overrides.
     #[serde(default)]
     pub cpu: Option<WatchdogResourceConfig>,
 }
 
 /// Per-resource thresholds for the idle-resource watchdog.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WatchdogResourceConfig {
+    /// Sustained window duration below the compute threshold before triggering an advisory.
     #[serde(default)]
     pub window: Option<SpecDuration>,
+    /// Compute utilization percentage (`0..=100`) below which the resource is considered idle.
     #[serde(default)]
     pub compute_below_pct: Option<u32>,
+    /// Resident memory percentage (`0..=100`) above which an idle resource is flagged as stalled/leaked.
     #[serde(default)]
     pub memory_resident_above_pct: Option<u32>,
 }
@@ -474,12 +485,13 @@ impl PhaseTriggerSpec {
 }
 
 /// Optional per-phase idle-watchdog threshold overrides (`gpu`, `cpu`).
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PhaseWatchdogOverride {
+    /// Per-phase GPU watchdog threshold override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<WatchdogResourceConfig>,
+    /// Per-phase CPU watchdog threshold override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu: Option<WatchdogResourceConfig>,
 }
@@ -501,28 +513,38 @@ fn is_false_phase(value: &bool) -> bool {
 }
 
 /// One declared semantic lifecycle phase under `slurm.phases`.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PhaseSpec {
+    /// Unique phase identifier (`[A-Za-z0-9_][A-Za-z0-9_-]{0,63}`).
     pub name: String,
+    /// Optional concurrent phase track name (defaults to `"main"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<String>,
+    /// Trigger condition that enters this phase.
     pub enter: PhaseTriggerSpec,
+    /// Optional explicit trigger condition that exits this phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<PhaseTriggerSpec>,
+    /// Optional minimum expected phase duration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<SpecDuration>,
+    /// Optional target expected phase duration for progress estimation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect: Option<SpecDuration>,
+    /// Optional duration threshold after which a stall warning is surfaced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warn_after: Option<SpecDuration>,
+    /// Resources expected to be idle during this phase (`gpu`, `cpu`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expect_idle: Vec<PhaseIdleResource>,
+    /// Whether this phase may repeat multiple times in one run (e.g. per epoch).
     #[serde(default, skip_serializing_if = "is_false_phase")]
     pub repeat: bool,
+    /// Expected number of occurrences when `repeat` is `true`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect_count: Option<u32>,
+    /// Optional per-phase idle-watchdog threshold overrides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watchdog: Option<PhaseWatchdogOverride>,
 }

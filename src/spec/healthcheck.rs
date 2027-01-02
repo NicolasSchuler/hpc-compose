@@ -1,3 +1,5 @@
+//! Service readiness probe specifications and validation.
+
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
