@@ -138,6 +138,30 @@ const JOB_TIME_VARIABLES: &[&str] = &[
     "OMPI_COMM_WORLD_LOCAL_RANK",
 ];
 
+/// Returns `true` when `text` contains any unescaped `${...}` or `$NAME`
+/// Compose interpolation reference (`$$` is an escaped literal dollar sign).
+#[must_use]
+pub(crate) fn contains_interpolation_reference(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            if bytes.get(i + 1) == Some(&b'$') {
+                i += 2;
+                continue;
+            }
+            if bytes
+                .get(i + 1)
+                .is_some_and(|&b| b == b'{' || ascii_identifier_start(b as char))
+            {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// A job-time variable (see [`JOB_TIME_VARIABLES`]) that `input` would
 /// interpolate on the submission host. Malformed expressions are left to the
 /// interpolation itself.
@@ -1001,5 +1025,17 @@ mod tests {
                 .to_string(),
             "'MISSING' is required: -"
         );
+    }
+
+    #[test]
+    fn contains_interpolation_reference_distinguishes_live_refs_from_escapes() {
+        assert!(contains_interpolation_reference("$FOO"));
+        assert!(contains_interpolation_reference("prefix ${BAR:-1} suffix"));
+        assert!(contains_interpolation_reference("$_UNDERSCORE"));
+        assert!(contains_interpolation_reference("$$ESCAPED then $REAL"));
+        assert!(contains_interpolation_reference("$$ESCAPED then ${REAL}"));
+        assert!(!contains_interpolation_reference("echo $$FOO $${BAR}"));
+        assert!(!contains_interpolation_reference("echo $1 $$ $ plain"));
+        assert!(!contains_interpolation_reference(""));
     }
 }

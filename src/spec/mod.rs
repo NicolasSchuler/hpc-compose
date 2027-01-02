@@ -29,10 +29,14 @@ pub use effective::{
 };
 pub use env::{EnvFileSpec, EnvironmentSpec, ModuleEnvSpec, SoftwareEnvConfig, SpackEnvSpec};
 pub use healthcheck::ReadinessSpec;
+pub(crate) use interpolate::contains_interpolation_reference;
 pub(crate) use load::{ComposeInput, ResolvedSpec};
 pub use load::{
     missing_defaulted_variables, missing_defaulted_variables_many, referenced_variables,
     referenced_variables_many,
+};
+pub(crate) use migrate_v1::{
+    DurationPathSegment, DurationSiblingGuard, V1_DURATION_RENAMES, visit_duration_mappings_mut,
 };
 pub use migrate_v1::{
     parse_upgraded_snapshot_yaml, upgrade_v1_authoring_yaml_value, upgrade_v1_yaml_value,

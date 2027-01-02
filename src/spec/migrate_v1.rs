@@ -28,6 +28,213 @@ fn rename_key(map: &mut Mapping, from: &str, to: &str) -> bool {
     false
 }
 
+/// One segment along a YAML AST path from the document root to a mapping
+/// containing a duration field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DurationPathSegment {
+    /// Descend into a fixed mapping key (e.g. `"slurm"`, `"watchdog"`).
+    Key(&'static str),
+    /// Descend into every mapping value of the current mapping (e.g. `services.*`).
+    EachMapValue,
+    /// Descend into every element of the current sequence (e.g. `phases[*]`).
+    EachSeqItem,
+}
+
+/// Optional sibling key-value guard required on the target mapping before a
+/// v1 duration field is renamed (for example `readiness.seconds -> duration`
+/// applies only when `readiness.type == "sleep"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DurationSiblingGuard {
+    /// Sibling mapping key to inspect.
+    pub(crate) key: &'static str,
+    /// Required string value of the sibling key.
+    pub(crate) value: &'static str,
+}
+
+/// Declarative v1 (`v0.4.x`) -> v2 (`v0.5.0+`) duration field rename entry.
+///
+/// Single source of truth consumed by:
+/// - [`upgrade_v1_yaml_value`] (renaming legacy v1 keys in the YAML AST),
+/// - `lint_fix::format_durations_in_migrated_ast` (formatting integer seconds
+///   to `<n>h`/`<n>m`/`<n>s` in migrated v2 ASTs), and
+/// - `lint_fix::try_surgical_v1_migration` (comment-preserving line-level key
+///   renames).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct V1DurationRename {
+    /// Path from the upgraded v2 document root to the mapping owning this field.
+    pub(crate) parent_path: &'static [DurationPathSegment],
+    /// Legacy v1 key name (without trailing `:`).
+    pub(crate) v1_key: &'static str,
+    /// Canonical v2 key name (without trailing `:`).
+    pub(crate) v2_key: &'static str,
+    /// Optional sibling key-value guard.
+    pub(crate) guard: Option<DurationSiblingGuard>,
+}
+
+const SLEEP_READINESS_GUARD: DurationSiblingGuard = DurationSiblingGuard {
+    key: "type",
+    value: "sleep",
+};
+
+/// Canonical table of all v1 (`v0.4.x`) -> v2 (`v0.5.0+`) duration key renames.
+pub(crate) const V1_DURATION_RENAMES: &[V1DurationRename] = {
+    use DurationPathSegment::{EachMapValue as M, EachSeqItem as S, Key as K};
+    &[
+        V1DurationRename {
+            parent_path: &[K("slurm")],
+            v1_key: "teardown_grace_seconds",
+            v2_key: "teardown_grace",
+            guard: None,
+        },
+        V1DurationRename {
+            parent_path: &[K("slurm"), K("signal")],
+            v1_key: "at_seconds",
+            v2_key: "at",
+            guard: None,
+        },
+        V1DurationRename {
+            parent_path: &[K("slurm"), K("metrics")],
+            v1_key: "interval_seconds",
+            v2_key: "interval",
+            guard: None,
+        },
+        V1DurationRename {
+            parent_path: &[K("slurm"), K("watchdog")],
+            v1_key: "grace_period_seconds",
+            v2_key: "grace_period",
+            guard: None,
+        },
+        V1DurationRename {
+            parent_path: &[K("slurm"), K("watchdog"), K("gpu")],
+            v1_key: "window_seconds",
+            v2_key: "window",
+            guard: None,
+        },
+        V1DurationRename {
+            parent_path: &[K("slurm"), K("watchdog"), K("cpu")],
+            v1_key: "window_seconds",
+            v2_key: "window",
+            guard: None,
+        },
+        V1DurationRename {
+            parent_path: &[K("slurm"), K("artifacts")],
+            v1_key: "digest_timeout_seconds",
+            v2_key: "digest_timeout",
+            guard: None,
+        },
+        V1DurationRename {
+            parent_path: &[K("slurm"), K("phases"), S],
+            v1_key: "min_seconds",
+            v2_key: "min",
+            guard: None,
+        },
+        V1DurationRename {
+            parent_path: &[K("slurm"), K("phases"), S],
+            v1_key: "expect_seconds",
+            v2_key: "expect",
+            guard: None,
+        },
+        V1DurationRename {
+            parent_path: &[K("slurm"), K("phases"), S],
+            v1_key: "warn_after_seconds",
+            v2_key: "warn_after",
+            guard: None,
+        },
+        V1DurationRename {
+            parent_path: &[K("slurm"), K("phases"), S, K("watchdog"), K("gpu")],
+            v1_key: "window_seconds",
+            v2_key: "window",
+            guard: None,
+        },
+        V1DurationRename {
+            parent_path: &[K("slurm"), K("phases"), S, K("watchdog"), K("cpu")],
+            v1_key: "window_seconds",
+            v2_key: "window",
+            guard: None,
+        },
+        V1DurationRename {
+            parent_path: &[K("services"), M, K("readiness")],
+            v1_key: "seconds",
+            v2_key: "duration",
+            guard: Some(SLEEP_READINESS_GUARD),
+        },
+        V1DurationRename {
+            parent_path: &[K("services"), M, K("readiness")],
+            v1_key: "timeout_seconds",
+            v2_key: "timeout",
+            guard: None,
+        },
+        V1DurationRename {
+            parent_path: &[K("services"), M, K("assert")],
+            v1_key: "max_duration_seconds",
+            v2_key: "max_duration",
+            guard: None,
+        },
+        V1DurationRename {
+            parent_path: &[K("services"), M, K("slurm"), K("failure_policy")],
+            v1_key: "backoff_seconds",
+            v2_key: "backoff",
+            guard: None,
+        },
+        V1DurationRename {
+            parent_path: &[K("services"), M, K("slurm"), K("failure_policy")],
+            v1_key: "window_seconds",
+            v2_key: "window",
+            guard: None,
+        },
+    ]
+};
+
+/// Invokes `visit` on every YAML mapping reached by `path` from `value`.
+pub(crate) fn visit_duration_mappings_mut(
+    value: &mut Value,
+    path: &[DurationPathSegment],
+    visit: &mut impl FnMut(&mut Mapping),
+) {
+    let Some((first, rest)) = path.split_first() else {
+        if let Some(map) = value.as_mapping_mut() {
+            visit(map);
+        }
+        return;
+    };
+    match first {
+        DurationPathSegment::Key(name) => {
+            if let Some(child) = value.as_mapping_mut().and_then(|m| m.get_mut(key(name))) {
+                visit_duration_mappings_mut(child, rest, visit);
+            }
+        }
+        DurationPathSegment::EachMapValue => {
+            if let Some(map) = value.as_mapping_mut() {
+                for (_, child) in map.iter_mut() {
+                    visit_duration_mappings_mut(child, rest, visit);
+                }
+            }
+        }
+        DurationPathSegment::EachSeqItem => {
+            if let Some(seq) = value.as_sequence_mut() {
+                for item in seq.iter_mut() {
+                    visit_duration_mappings_mut(item, rest, visit);
+                }
+            }
+        }
+    }
+}
+
+fn apply_v1_duration_renames(doc: &mut Value) -> bool {
+    let mut changed = false;
+    for entry in V1_DURATION_RENAMES {
+        visit_duration_mappings_mut(doc, entry.parent_path, &mut |map| {
+            let guard_ok = entry.guard.is_none_or(|guard| {
+                map.get(key(guard.key)).and_then(Value::as_str) == Some(guard.value)
+            });
+            if guard_ok && rename_key(map, entry.v1_key, entry.v2_key) {
+                changed = true;
+            }
+        });
+    }
+    changed
+}
+
 /// Parses a persisted or publish-redacted `config_snapshot_yaml` string and
 /// upgrades any v1 (`v0.4.x`) keys in place so downstream v2 readers work
 /// transparently on historical tracked records and archived bundles.
@@ -120,6 +327,11 @@ fn upgrade_v1_yaml_value_inner(value: &mut Value, unescape_regex: bool) -> Resul
                 changed = true;
             }
         }
+    }
+
+    // 7. Apply declarative v1 -> v2 duration key renames across the upgraded AST.
+    if apply_v1_duration_renames(value) {
+        changed = true;
     }
 
     Ok(changed)
@@ -233,79 +445,22 @@ fn upgrade_top_slurm(slurm: &mut Mapping, unescape_regex: bool) -> bool {
         changed = true;
     }
 
-    // teardown_grace_seconds -> teardown_grace.
-    if rename_key(slurm, "teardown_grace_seconds", "teardown_grace") {
-        changed = true;
-    }
-
-    // signal.at_seconds -> signal.at.
-    if let Some(signal) = slurm.get_mut(key("signal")).and_then(Value::as_mapping_mut)
-        && rename_key(signal, "at_seconds", "at")
-    {
-        changed = true;
-    }
-
-    // metrics.interval_seconds -> metrics.interval.
-    if let Some(metrics) = slurm
-        .get_mut(key("metrics"))
-        .and_then(Value::as_mapping_mut)
-        && rename_key(metrics, "interval_seconds", "interval")
-    {
-        changed = true;
-    }
-
-    // watchdog duration renames.
-    if let Some(watchdog) = slurm
-        .get_mut(key("watchdog"))
-        .and_then(Value::as_mapping_mut)
-        && upgrade_watchdog_mapping(watchdog)
-    {
-        changed = true;
-    }
-
-    // artifacts.digest_timeout_seconds -> artifacts.digest_timeout.
-    if let Some(artifacts) = slurm
-        .get_mut(key("artifacts"))
-        .and_then(Value::as_mapping_mut)
-        && rename_key(artifacts, "digest_timeout_seconds", "digest_timeout")
-    {
-        changed = true;
-    }
-
-    // phases duration renames + optional regex $$ unescaping.
-    if let Some(phases) = slurm
-        .get_mut(key("phases"))
-        .and_then(Value::as_sequence_mut)
+    // phases optional regex $$ unescaping.
+    if unescape_regex
+        && let Some(phases) = slurm
+            .get_mut(key("phases"))
+            .and_then(Value::as_sequence_mut)
     {
         for phase_val in phases {
             if let Some(phase) = phase_val.as_mapping_mut() {
-                if rename_key(phase, "min_seconds", "min") {
-                    changed = true;
-                }
-                if rename_key(phase, "expect_seconds", "expect") {
-                    changed = true;
-                }
-                if rename_key(phase, "warn_after_seconds", "warn_after") {
-                    changed = true;
-                }
-                if let Some(wd) = phase
-                    .get_mut(key("watchdog"))
-                    .and_then(Value::as_mapping_mut)
-                    && upgrade_watchdog_mapping(wd)
-                {
-                    changed = true;
-                }
-                if unescape_regex {
-                    for slot in ["enter", "exit"] {
-                        if let Some(trigger) =
-                            phase.get_mut(key(slot)).and_then(Value::as_mapping_mut)
-                            && trigger.get(key("type")).and_then(Value::as_str) == Some("log")
-                            && let Some(Value::String(pat)) = trigger.get_mut(key("pattern"))
-                            && pat.contains("$$")
-                        {
-                            *pat = pat.replace("$$", "$");
-                            changed = true;
-                        }
+                for slot in ["enter", "exit"] {
+                    if let Some(trigger) = phase.get_mut(key(slot)).and_then(Value::as_mapping_mut)
+                        && trigger.get(key("type")).and_then(Value::as_str) == Some("log")
+                        && let Some(Value::String(pat)) = trigger.get_mut(key("pattern"))
+                        && pat.contains("$$")
+                    {
+                        *pat = pat.replace("$$", "$");
+                        changed = true;
                     }
                 }
             }
@@ -329,21 +484,6 @@ fn upgrade_top_slurm(slurm: &mut Mapping, unescape_regex: bool) -> bool {
         }
     }
 
-    changed
-}
-
-fn upgrade_watchdog_mapping(watchdog: &mut Mapping) -> bool {
-    let mut changed = false;
-    if rename_key(watchdog, "grace_period_seconds", "grace_period") {
-        changed = true;
-    }
-    for sub in ["gpu", "cpu"] {
-        if let Some(res) = watchdog.get_mut(key(sub)).and_then(Value::as_mapping_mut)
-            && rename_key(res, "window_seconds", "window")
-        {
-            changed = true;
-        }
-    }
     changed
 }
 
@@ -383,51 +523,14 @@ fn upgrade_service(service: &mut Mapping) -> Result<bool> {
         changed = true;
     }
 
-    // readiness duration renames.
-    if let Some(readiness) = service
-        .get_mut(key("readiness"))
-        .and_then(Value::as_mapping_mut)
-    {
-        if readiness.get(key("type")).and_then(Value::as_str) == Some("sleep")
-            && rename_key(readiness, "seconds", "duration")
-        {
-            changed = true;
-        }
-        if rename_key(readiness, "timeout_seconds", "timeout") {
-            changed = true;
-        }
-    }
-
-    // assert.max_duration_seconds -> assert.max_duration.
-    if let Some(assert_map) = service
-        .get_mut(key("assert"))
-        .and_then(Value::as_mapping_mut)
-        && rename_key(assert_map, "max_duration_seconds", "max_duration")
-    {
-        changed = true;
-    }
-
-    // service slurm upgrades (mpi.launcher, failure_policy durations).
+    // service slurm upgrades (mpi.launcher removal).
     if let Some(slurm) = service
         .get_mut(key("slurm"))
         .and_then(Value::as_mapping_mut)
+        && let Some(mpi) = slurm.get_mut(key("mpi")).and_then(Value::as_mapping_mut)
+        && mpi.remove(key("launcher")).is_some()
     {
-        if let Some(mpi) = slurm.get_mut(key("mpi")).and_then(Value::as_mapping_mut)
-            && mpi.remove(key("launcher")).is_some()
-        {
-            changed = true;
-        }
-        if let Some(fp) = slurm
-            .get_mut(key("failure_policy"))
-            .and_then(Value::as_mapping_mut)
-        {
-            if rename_key(fp, "backoff_seconds", "backoff") {
-                changed = true;
-            }
-            if rename_key(fp, "window_seconds", "window") {
-                changed = true;
-            }
-        }
+        changed = true;
     }
 
     Ok(changed)
@@ -482,4 +585,44 @@ fn convert_v1_healthcheck(hc: &Value) -> Result<Option<Value>> {
         out.insert(key("timeout"), Value::Number(secs.into()));
     }
     Ok(Some(Value::Mapping(out)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duration_rename_table_upgrades_sleep_readiness_only_with_matching_guard() {
+        for entry in V1_DURATION_RENAMES {
+            assert!(!entry.parent_path.is_empty());
+            assert!(!entry.v1_key.is_empty());
+            assert!(!entry.v2_key.is_empty());
+            assert_ne!(entry.v1_key, entry.v2_key);
+        }
+
+        let mut sleep_doc: Value = serde_norway::from_str(
+            "services:\n  app:\n    readiness:\n      type: sleep\n      seconds: 12\n",
+        )
+        .expect("parse sleep");
+        assert!(upgrade_v1_yaml_value(&mut sleep_doc).expect("upgrade sleep"));
+        assert_eq!(
+            sleep_doc["services"]["app"]["readiness"]["duration"].as_u64(),
+            Some(12)
+        );
+        assert!(
+            sleep_doc["services"]["app"]["readiness"]
+                .get("seconds")
+                .is_none()
+        );
+
+        let mut tcp_doc: Value = serde_norway::from_str(
+            "services:\n  app:\n    readiness:\n      type: tcp\n      port: 80\n      seconds: 12\n",
+        )
+        .expect("parse tcp");
+        assert!(!upgrade_v1_yaml_value(&mut tcp_doc).expect("upgrade tcp"));
+        assert_eq!(
+            tcp_doc["services"]["app"]["readiness"]["seconds"].as_u64(),
+            Some(12)
+        );
+    }
 }

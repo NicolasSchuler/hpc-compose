@@ -22,7 +22,8 @@ use crate::planner::{ExecutionSpec, ImageSource, Plan};
 use crate::runtime_plan::{RuntimePlan, service_allows_configured_scratch};
 use crate::spec::{
     CommandSpec, ComposeSpec, DependencyCondition, EnvironmentSpec, MetricsCollector,
-    PhaseTriggerSpec, ReadinessSpec, ScratchScope, ServiceFailureMode, parse_slurm_time_limit,
+    PhaseTriggerSpec, ReadinessSpec, ScratchScope, ServiceFailureMode,
+    contains_interpolation_reference, parse_slurm_time_limit,
 };
 
 const LOW_MEMORY_PER_CPU_BYTES: u64 = 512 * 1_024 * 1_024;
@@ -1461,7 +1462,7 @@ fn is_credential_env_key(key: &str) -> bool {
 
 fn is_literal_secret_value(raw_value: &str) -> bool {
     let trimmed = raw_value.trim();
-    if trimmed.is_empty() || contains_compose_interpolation(trimmed) {
+    if trimmed.is_empty() || contains_interpolation_reference(trimmed) {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -1483,32 +1484,6 @@ fn is_literal_secret_value(raw_value: &str) -> bool {
         return false;
     }
     true
-}
-
-/// Returns `true` when `text` contains an unescaped `${...}` or `$IDENT`
-/// interpolation reference (`$$` is an escaped literal dollar sign).
-fn contains_compose_interpolation(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'$' {
-            if bytes.get(i + 1) == Some(&b'$') {
-                i += 2;
-                continue;
-            }
-            if bytes.get(i + 1) == Some(&b'{') {
-                return true;
-            }
-            if bytes
-                .get(i + 1)
-                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
-            {
-                return true;
-            }
-        }
-        i += 1;
-    }
-    false
 }
 
 fn detect_high_confidence_secret_text(text: &str) -> Option<&'static str> {
@@ -2460,15 +2435,12 @@ services:
             analysis.findings
         );
         assert!(
-            analysis
-                .findings
-                .iter()
-                .any(|f| f.code == RULE_HPC020.code
-                    && f.message.contains("services '")
-                    && f.fix
-                        == Some(SuggestedFix::CompleteOn {
-                            service: "worker".to_string(),
-                        })),
+            analysis.findings.iter().any(|f| f.code == RULE_HPC020.code
+                && f.message.contains("services '")
+                && f.fix
+                    == Some(SuggestedFix::CompleteOn {
+                        service: "worker".to_string(),
+                    })),
             "expected multi-server HPC020 label with CompleteOn fix: {:?}",
             analysis.findings
         );

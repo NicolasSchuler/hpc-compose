@@ -20,7 +20,10 @@ use crate::findings::{RULE_HPC006, RULE_HPC020};
 use crate::lint::{LintFinding, SuggestedFix};
 use crate::planner::Plan;
 use crate::runtime_plan::RuntimePlan;
-use crate::spec::{ComposeSpec, DependsOnSpec, upgrade_v1_authoring_yaml_value};
+use crate::spec::{
+    ComposeSpec, DependsOnSpec, DurationPathSegment, DurationSiblingGuard, V1_DURATION_RENAMES,
+    contains_interpolation_reference, upgrade_v1_authoring_yaml_value, visit_duration_mappings_mut,
+};
 
 enum SourceFixability {
     Local,
@@ -1657,7 +1660,7 @@ fn upgrade_sh_lc_commands_to_script(
         if !body.contains('\n') && !body.contains("$$") {
             continue;
         }
-        if has_single_dollar_var_reference(&body) {
+        if contains_interpolation_reference(&body) {
             notes.push(format!(
                 "service '{svc_name}': kept command: [\"/bin/sh\", \"-lc\", ...] because body contains submit-host ${{VAR}} interpolation"
             ));
@@ -1674,32 +1677,8 @@ fn upgrade_sh_lc_commands_to_script(
     changed
 }
 
-/// Returns `true` when `text` contains any unescaped `$NAME` or `${...}`
-/// reference (ignoring `$$` escaped dollar pairs).
-fn has_single_dollar_var_reference(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'$' {
-            if i + 1 < bytes.len() && bytes[i + 1] == b'$' {
-                i += 2;
-                continue;
-            }
-            if i + 1 < bytes.len()
-                && (bytes[i + 1] == b'{'
-                    || bytes[i + 1].is_ascii_alphabetic()
-                    || bytes[i + 1] == b'_')
-            {
-                return true;
-            }
-        }
-        i += 1;
-    }
-    false
-}
-
 /// Formats integer duration values in a migrated v2 AST into readable
-/// `<n>h`/`<n>m`/`<n>s` strings.
+/// `<n>h`/`<n>m`/`<n>s` strings using [`V1_DURATION_RENAMES`].
 fn format_durations_in_migrated_ast(doc: &mut serde_norway::Value) {
     fn format_secs(secs: u64) -> serde_norway::Value {
         if secs == 0 {
@@ -1714,112 +1693,80 @@ fn format_durations_in_migrated_ast(doc: &mut serde_norway::Value) {
         }
     }
 
-    fn rewrite_key(map: &mut serde_norway::Mapping, k: &str) {
-        if let Some(v) = map.get_mut(k)
-            && let Some(secs) = v.as_u64()
-        {
-            *v = format_secs(secs);
-        }
+    for entry in V1_DURATION_RENAMES {
+        visit_duration_mappings_mut(doc, entry.parent_path, &mut |map| {
+            let guard_ok = entry.guard.is_none_or(|guard| {
+                map.get(guard.key).and_then(serde_norway::Value::as_str) == Some(guard.value)
+            });
+            if guard_ok
+                && let Some(v) = map.get_mut(entry.v2_key)
+                && let Some(secs) = v.as_u64()
+            {
+                *v = format_secs(secs);
+            }
+        });
     }
+}
 
-    let Some(root) = doc.as_mapping_mut() else {
-        return;
-    };
-    if let Some(slurm) = root
-        .get_mut("slurm")
-        .and_then(serde_norway::Value::as_mapping_mut)
-    {
-        rewrite_key(slurm, "teardown_grace");
-        if let Some(signal) = slurm
-            .get_mut("signal")
-            .and_then(serde_norway::Value::as_mapping_mut)
-        {
-            rewrite_key(signal, "at");
+fn scalar_matches_value(after_colon: &str, expected: &str) -> bool {
+    let (raw_val, _) = split_trailing_comment(after_colon.trim_start());
+    if raw_val == expected {
+        return true;
+    }
+    raw_val.starts_with(['\'', '"'])
+        && serde_norway::from_str::<String>(raw_val).is_ok_and(|parsed| parsed == expected)
+}
+
+fn block_has_sibling_value(
+    lines: &[&str],
+    parent_idx: usize,
+    parent_indent: usize,
+    child_indent: usize,
+    guard: DurationSiblingGuard,
+) -> bool {
+    let end = block_end_line(lines, parent_idx, parent_indent);
+    for line in &lines[(parent_idx + 1)..end] {
+        if is_blank_or_comment(line) || indent_of(line) != child_indent {
+            continue;
         }
-        if let Some(metrics) = slurm
-            .get_mut("metrics")
-            .and_then(serde_norway::Value::as_mapping_mut)
+        let without_nl = line.trim_end_matches(['\r', '\n']);
+        if let Some((spelling, after_colon)) = mapping_key_parts(without_nl)
+            && mapping_key_matches(spelling, guard.key)
+            && scalar_matches_value(after_colon, guard.value)
         {
-            rewrite_key(metrics, "interval");
-        }
-        if let Some(wd) = slurm
-            .get_mut("watchdog")
-            .and_then(serde_norway::Value::as_mapping_mut)
-        {
-            rewrite_key(wd, "grace_period");
-            for sub in ["gpu", "cpu"] {
-                if let Some(res) = wd
-                    .get_mut(sub)
-                    .and_then(serde_norway::Value::as_mapping_mut)
-                {
-                    rewrite_key(res, "window");
-                }
-            }
-        }
-        if let Some(artifacts) = slurm
-            .get_mut("artifacts")
-            .and_then(serde_norway::Value::as_mapping_mut)
-        {
-            rewrite_key(artifacts, "digest_timeout");
-        }
-        if let Some(phases) = slurm
-            .get_mut("phases")
-            .and_then(serde_norway::Value::as_sequence_mut)
-        {
-            for phase in phases {
-                if let Some(pm) = phase.as_mapping_mut() {
-                    rewrite_key(pm, "min");
-                    rewrite_key(pm, "expect");
-                    rewrite_key(pm, "warn_after");
-                    if let Some(wd) = pm
-                        .get_mut("watchdog")
-                        .and_then(serde_norway::Value::as_mapping_mut)
-                    {
-                        for sub in ["gpu", "cpu"] {
-                            if let Some(res) = wd
-                                .get_mut(sub)
-                                .and_then(serde_norway::Value::as_mapping_mut)
-                            {
-                                rewrite_key(res, "window");
-                            }
-                        }
-                    }
-                }
-            }
+            return true;
         }
     }
-    if let Some(services) = root
-        .get_mut("services")
-        .and_then(serde_norway::Value::as_mapping_mut)
-    {
-        for svc in services.values_mut() {
-            let Some(sm) = svc.as_mapping_mut() else {
+    false
+}
+
+fn match_surgical_duration_rename(
+    lines: &[&str],
+    indent: usize,
+    without_nl: &str,
+    key_stack: &[(usize, usize, String)],
+) -> Option<(&'static str, &'static str)> {
+    let (spelling, _) = mapping_key_parts(without_nl)?;
+    for entry in V1_DURATION_RENAMES {
+        if spelling != entry.v1_key {
+            continue;
+        }
+        if let Some(guard) = entry.guard {
+            let Some(DurationPathSegment::Key(expected_parent)) = entry.parent_path.last() else {
                 continue;
             };
-            if let Some(rd) = sm
-                .get_mut("readiness")
-                .and_then(serde_norway::Value::as_mapping_mut)
+            let Some(&(parent_indent, parent_idx, ref parent_key)) = key_stack.last() else {
+                continue;
+            };
+            if parent_key != expected_parent
+                || !block_has_sibling_value(lines, parent_idx, parent_indent, indent, guard)
             {
-                rewrite_key(rd, "timeout");
-                rewrite_key(rd, "duration");
-            }
-            if let Some(asrt) = sm
-                .get_mut("assert")
-                .and_then(serde_norway::Value::as_mapping_mut)
-            {
-                rewrite_key(asrt, "max_duration");
-            }
-            if let Some(fp) = sm
-                .get_mut("slurm")
-                .and_then(serde_norway::Value::as_mapping_mut)
-                .and_then(|s| s.get_mut("failure_policy"))
-                .and_then(serde_norway::Value::as_mapping_mut)
-            {
-                rewrite_key(fp, "backoff");
-                rewrite_key(fp, "window");
+                continue;
             }
         }
+        return Some((entry.v1_key, entry.v2_key));
     }
+    None
 }
 
 /// Fast comment-preserving surgical line rewriter for common block-style v1
@@ -1828,12 +1775,36 @@ fn format_durations_in_migrated_ast(doc: &mut serde_norway::Value) {
 fn try_surgical_v1_migration(original: &str) -> Option<String> {
     let lines: Vec<&str> = original.split_inclusive('\n').collect();
     let mut out = String::with_capacity(original.len());
+    let mut block_scalar_indent: Option<usize> = None;
+    let mut key_stack: Vec<(usize, usize, String)> = Vec::new();
     let mut i = 0;
 
     while i < lines.len() {
         let line = lines[i];
         let trimmed = line.trim();
-        let indent = line.len() - line.trim_start_matches(' ').len();
+        let indent = indent_of(line);
+
+        if let Some(parent_indent) = block_scalar_indent {
+            if trimmed.is_empty() || indent > parent_indent {
+                out.push_str(line);
+                i += 1;
+                continue;
+            }
+            block_scalar_indent = None;
+        }
+
+        if is_blank_or_comment(line) {
+            out.push_str(line);
+            i += 1;
+            continue;
+        }
+
+        while key_stack
+            .last()
+            .is_some_and(|(top_indent, _, _)| *top_indent >= indent)
+        {
+            key_stack.pop();
+        }
 
         // Complex structural forms fall back to AST serialization so we never
         // risk corrupting indentation or semantics.
@@ -1857,7 +1828,7 @@ fn try_surgical_v1_migration(original: &str) -> Option<String> {
                     j += 1;
                     continue;
                 }
-                let next_indent = lines[j].len() - lines[j].trim_start_matches(' ').len();
+                let next_indent = indent_of(lines[j]);
                 if next_indent <= indent {
                     break;
                 }
@@ -1910,7 +1881,7 @@ fn try_surgical_v1_migration(original: &str) -> Option<String> {
                     j += 1;
                     continue;
                 }
-                let next_indent = lines[j].len() - lines[j].trim_start_matches(' ').len();
+                let next_indent = indent_of(lines[j]);
                 if next_indent <= indent {
                     break;
                 }
@@ -1946,6 +1917,7 @@ fn try_surgical_v1_migration(original: &str) -> Option<String> {
 
         // Top-level `steps:` -> `services:`.
         if indent == 0 && trimmed.starts_with("steps:") {
+            key_stack.push((indent, i, "services".to_string()));
             out.push_str(&line.replacen("steps:", "services:", 1));
             i += 1;
             continue;
@@ -1953,36 +1925,35 @@ fn try_surgical_v1_migration(original: &str) -> Option<String> {
 
         // `x-slurm:` -> `slurm:`
         if trimmed.starts_with("x-slurm:") {
+            key_stack.push((indent, i, "slurm".to_string()));
             out.push_str(&line.replacen("x-slurm:", "slurm:", 1));
             i += 1;
             continue;
         }
 
-        // Duration key renames (preserving value and comments).
-        let mut rewritten = None;
-        for (old_key, new_key) in [
-            ("teardown_grace_seconds:", "teardown_grace:"),
-            ("at_seconds:", "at:"),
-            ("interval_seconds:", "interval:"),
-            ("grace_period_seconds:", "grace_period:"),
-            ("window_seconds:", "window:"),
-            ("digest_timeout_seconds:", "digest_timeout:"),
-            ("min_seconds:", "min:"),
-            ("expect_seconds:", "expect:"),
-            ("warn_after_seconds:", "warn_after:"),
-            ("timeout_seconds:", "timeout:"),
-            ("max_duration_seconds:", "max_duration:"),
-            ("backoff_seconds:", "backoff:"),
-        ] {
-            if trimmed.starts_with(old_key) {
-                rewritten = Some(line.replacen(old_key, new_key, 1));
-                break;
-            }
-        }
-        if let Some(updated_line) = rewritten {
-            out.push_str(&updated_line);
+        let without_nl = line.trim_end_matches(['\r', '\n']);
+
+        // Duration key renames driven by `V1_DURATION_RENAMES` (preserving value and comments).
+        if let Some((old_key, new_key)) =
+            match_surgical_duration_rename(&lines, indent, without_nl, &key_stack)
+            && let Some(rest) = line[indent..].strip_prefix(old_key)
+        {
+            out.push_str(&line[..indent]);
+            out.push_str(new_key);
+            out.push_str(rest);
             i += 1;
             continue;
+        }
+
+        if line_opens_block_scalar(split_trailing_comment(without_nl).0) {
+            block_scalar_indent = Some(indent);
+        } else if let Some((spelling, _)) = mapping_key_parts(without_nl) {
+            let key_name = if spelling.starts_with(['\'', '"']) {
+                serde_norway::from_str::<String>(spelling).unwrap_or_else(|_| spelling.to_string())
+            } else {
+                spelling.to_string()
+            };
+            key_stack.push((indent, i, key_name));
         }
 
         out.push_str(line);
@@ -2875,6 +2846,78 @@ steps:
     }
 
     #[test]
+    fn surgical_v1_migration_renames_sleep_readiness_seconds_while_preserving_comments_and_other_contexts()
+     {
+        let v1 = r#"# keep header
+version: "1"
+steps:
+  server_a:
+    image: python:3.12
+    environment:
+      seconds: "keep-env-key"
+    script: |
+      # literal inside block scalar must not be rewritten
+      timeout_seconds: 99
+      seconds: 5
+    readiness:
+      type: sleep
+      # keep sleep comment
+      seconds: 10  # inline wait note
+      timeout_seconds: 30
+  server_b:
+    image: python:3.12
+    readiness:
+      # seconds before type still matches sibling guard
+      seconds: 20
+      type: "sleep"
+"#;
+        let outcome = migrate_v1_yaml_text_detailed(v1).expect("migrate sleep readiness");
+        assert!(outcome.changed);
+        assert!(
+            !outcome.lost_comments_or_anchors,
+            "expected surgical comment-preserving migration, notes: {:?}\n{}",
+            outcome.notes, outcome.text
+        );
+        assert!(outcome.text.contains("# keep sleep comment"));
+        assert!(outcome.text.contains("duration: 10  # inline wait note"));
+        assert!(outcome.text.contains("timeout: 30"));
+        assert!(
+            outcome
+                .text
+                .contains("# seconds before type still matches sibling guard")
+        );
+        assert!(outcome.text.contains("duration: 20"));
+        // Unrelated env key and block scalar payload stay untouched.
+        assert!(outcome.text.contains("      seconds: \"keep-env-key\""));
+        assert!(outcome.text.contains("      timeout_seconds: 99"));
+        assert!(outcome.text.contains("      seconds: 5"));
+
+        // Multi-line quoted continuation lines starting with tabs or multi-byte
+        // Unicode whitespace before a duration-like token must never panic or
+        // corrupt the line.
+        let multiline_quoted = concat!(
+            "version: \"1\"\n",
+            "x-slurm:\n",
+            "  teardown_grace_seconds: 30\n",
+            "services:\n",
+            "  app:\n",
+            "    image: alpine:3.20\n",
+            "    environment:\n",
+            "      NOTE: \"line one\n",
+            "      \t\u{00a0}\u{00a0}\u{00a0}\u{00a0}\u{00a0}at_seconds: 5\"\n",
+        );
+        let quoted_outcome =
+            migrate_v1_yaml_text_detailed(multiline_quoted).expect("multiline quoted migration");
+        assert!(quoted_outcome.changed);
+        assert!(quoted_outcome.text.contains("teardown_grace: 30"));
+        assert!(
+            quoted_outcome
+                .text
+                .contains("\t\u{00a0}\u{00a0}\u{00a0}\u{00a0}\u{00a0}at_seconds: 5\"")
+        );
+    }
+
+    #[test]
     fn count_non_header_comments_and_anchors_ignores_quotes_and_block_scalars() {
         let body = r#"
 # full-line comment 1
@@ -2920,12 +2963,12 @@ services:
 
     #[test]
     fn single_dollar_detection_and_sh_lc_command_to_script_upgrade() {
-        assert!(has_single_dollar_var_reference("echo $FOO"));
-        assert!(has_single_dollar_var_reference("echo ${BAR:-1}"));
-        assert!(has_single_dollar_var_reference("echo $_UNDERSCORE"));
-        assert!(has_single_dollar_var_reference("$$ESCAPED then $REAL"));
-        assert!(!has_single_dollar_var_reference("echo $$FOO $${BAR}"));
-        assert!(!has_single_dollar_var_reference("echo $1 $$ plain"));
+        assert!(contains_interpolation_reference("echo $FOO"));
+        assert!(contains_interpolation_reference("echo ${BAR:-1}"));
+        assert!(contains_interpolation_reference("echo $_UNDERSCORE"));
+        assert!(contains_interpolation_reference("$$ESCAPED then $REAL"));
+        assert!(!contains_interpolation_reference("echo $$FOO $${BAR}"));
+        assert!(!contains_interpolation_reference("echo $1 $$ plain"));
 
         let yaml = r#"services:
   upgraded:
