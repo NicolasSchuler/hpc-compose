@@ -262,30 +262,32 @@ fn docs_link_checks_exclude_generated_edit_urls() {
     let workflow =
         fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read CI workflow");
     let justfile = fs::read_to_string(repo_root().join("justfile")).expect("read justfile");
-    let exclude = "--exclude '^https://github\\.com/NicolasSchuler/hpc-compose/edit/main/'";
-    assert!(
-        workflow.contains(exclude),
-        "CI lychee should ignore mdBook edit links because GitHub can transiently reject them"
-    );
-    assert!(
-        justfile.contains(exclude),
-        "local docs-check lychee should ignore mdBook edit links because GitHub can transiently reject them"
-    );
+    let link_script = fs::read_to_string(repo_root().join("scripts/ci/check_docs_links.sh"))
+        .expect("read check_docs_links.sh");
     for (surface, content) in [
         ("CI", workflow.as_str()),
         ("local docs-check", justfile.as_str()),
     ] {
         assert!(
-            content.contains("--include-fragments"),
-            "{surface} lychee must validate local and published heading anchors"
-        );
-        // The pinned lychee 0.23.0 takes the flag without a value and exits
-        // with a usage error on `--include-fragments=<mode>`.
-        assert!(
-            !content.contains("--include-fragments="),
-            "{surface} lychee must pass --include-fragments without a value"
+            content.contains("scripts/ci/check_docs_links.sh"),
+            "{surface} must invoke scripts/ci/check_docs_links.sh for link checks"
         );
     }
+    let exclude = "--exclude '^https://github\\.com/NicolasSchuler/hpc-compose/edit/main/'";
+    assert!(
+        link_script.contains(exclude),
+        "scripts/ci/check_docs_links.sh should ignore mdBook edit links because GitHub can transiently reject them"
+    );
+    assert!(
+        link_script.contains("--include-fragments"),
+        "scripts/ci/check_docs_links.sh must validate local and published heading anchors"
+    );
+    // The pinned lychee 0.23.0 takes the flag without a value and exits
+    // with a usage error on `--include-fragments=<mode>`.
+    assert!(
+        !link_script.contains("--include-fragments="),
+        "scripts/ci/check_docs_links.sh must pass --include-fragments without a value"
+    );
 }
 
 #[test]
@@ -491,14 +493,11 @@ fn pages_publishes_only_the_checked_docs_artifact_from_main() {
     assert_eq!(upload["if"], main_push);
     assert_eq!(upload["with"]["path"], "target/mdbook");
     for command in [
-        "mdbook build docs",
+        "scripts/ci/build_docs.sh",
         "docs_examples::",
-        "hpc-compose validate",
-        "hpc-compose render",
-        "shellcheck -e SC2034",
-        "lychee --no-progress",
-        "pa11y-ci --config",
-        "sha256sum target/mdbook/index.html",
+        "scripts/ci/check_examples.sh",
+        "scripts/ci/check_docs_links.sh",
+        "scripts/ci/check_docs_a11y.sh",
     ] {
         assert!(
             checks.iter().any(|step| step["run"]
@@ -508,6 +507,30 @@ fn pages_publishes_only_the_checked_docs_artifact_from_main() {
                 && step["continue-on-error"].is_null()),
             "Docs must run {command} before uploading the manual"
         );
+    }
+    for (script_path, required_commands) in [
+        (
+            "scripts/ci/build_docs.sh",
+            &["mdbook build docs", "sha256sum target/mdbook/index.html"][..],
+        ),
+        (
+            "scripts/ci/check_examples.sh",
+            &["validate -f", "render -f", "shellcheck -e SC2034"][..],
+        ),
+        (
+            "scripts/ci/check_docs_links.sh",
+            &["lychee", "--no-progress"][..],
+        ),
+        ("scripts/ci/check_docs_a11y.sh", &["pa11y-ci --config"][..]),
+    ] {
+        let content = fs::read_to_string(repo_root().join(script_path))
+            .unwrap_or_else(|err| panic!("read {script_path}: {err}"));
+        for required in required_commands {
+            assert!(
+                content.contains(required),
+                "{script_path} must run {required} before uploading the manual"
+            );
+        }
     }
 
     let pages = read_workflow("docs-pages.yml");
@@ -527,9 +550,17 @@ fn pages_publishes_only_the_checked_docs_artifact_from_main() {
         check["env"]["PAGES_URL"],
         "${{ needs.deploy.outputs.page_url }}"
     );
-    let script = check["run"].as_str().expect("verification script");
-    assert!(script.contains("sha256sum --check") && script.contains("brand/batch.svg"));
-    assert!(script.contains("--check --base-url \"$PAGES_URL\""));
+    let step_run = check["run"].as_str().expect("verification script");
+    assert!(
+        step_run.contains("scripts/ci/verify_docs_pages.sh"),
+        "docs-pages.yml must invoke scripts/ci/verify_docs_pages.sh"
+    );
+    let verify_script = fs::read_to_string(repo_root().join("scripts/ci/verify_docs_pages.sh"))
+        .expect("read verify_docs_pages.sh");
+    assert!(
+        verify_script.contains("sha256sum --check") && verify_script.contains("brand/batch.svg")
+    );
+    assert!(verify_script.contains("--check --base-url \"${PAGES_URL}\""));
 }
 
 #[test]
