@@ -245,11 +245,11 @@ public enum BarCli {
         return nil
     }
 
-    public static func run(_ command: BarCliCommand, timeoutSeconds: TimeInterval = 45) async -> CliResult {
+    public static func run(_ command: BarCliCommand, timeoutSeconds: TimeInterval = BarTimings.pollTimeoutSeconds) async -> CliResult {
         await run(command.arguments, timeoutSeconds: timeoutSeconds)
     }
 
-    public static func run(_ args: [String], timeoutSeconds: TimeInterval = 45) async -> CliResult {
+    public static func run(_ args: [String], timeoutSeconds: TimeInterval = BarTimings.pollTimeoutSeconds) async -> CliResult {
         guard let exe = executable() else {
             return CliResult(
                 status: 127,
@@ -264,7 +264,7 @@ public enum BarCli {
         _ exe: URL,
         _ args: [String],
         environment: [String: String]? = nil,
-        timeoutSeconds: TimeInterval = 45,
+        timeoutSeconds: TimeInterval = BarTimings.pollTimeoutSeconds,
         maxOutputBytes: Int = BarCli.maxOutputBytes,
         killGraceSeconds: TimeInterval = BarCli.killGraceSeconds,
         postKillPipeGraceSeconds: TimeInterval = BarCli.postKillPipeGraceSeconds

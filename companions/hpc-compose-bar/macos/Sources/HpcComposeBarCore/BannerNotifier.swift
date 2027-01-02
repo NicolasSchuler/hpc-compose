@@ -374,7 +374,7 @@ public final class BannerNotifier: NSObject, UNUserNotificationCenterDelegate {
         let id = banner.id
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let result = await self.transport.runOsascript(args, timeoutSeconds: 10)
+            let result = await self.transport.runOsascript(args, timeoutSeconds: BarTimings.actionTimeoutSeconds)
             self.inFlightIds.remove(id)
             if result.succeeded {
                 self.onDelivered?(id)
