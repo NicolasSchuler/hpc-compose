@@ -126,24 +126,11 @@ fn slurm_job_already_terminal(context: &ResolvedContext, record: &SubmissionReco
 }
 
 fn snapshot_enables_requeue(record: &SubmissionRecord) -> bool {
-    let Some(raw) = record.config_snapshot_yaml.as_deref() else {
-        return false;
-    };
-    let Ok(doc) = serde_norway::from_str::<serde_norway::Value>(raw) else {
-        return false;
-    };
-    for key in ["slurm", "x-slurm"] {
-        if doc
-            .get(key)
-            .and_then(serde_norway::Value::as_mapping)
-            .and_then(|map| map.get(serde_norway::Value::String("requeue".to_string())))
-            .and_then(serde_norway::Value::as_bool)
-            == Some(true)
-        {
-            return true;
-        }
-    }
-    false
+    record.config_snapshot_yaml.as_deref().is_some_and(|raw| {
+        hpc_compose::job::repository::TypedConfigSnapshot::from_yaml_str(raw)
+            .ok()
+            .is_some_and(|snap| snap.requeue_enabled())
+    })
 }
 
 fn record_may_reenter_scheduler(record: &SubmissionRecord) -> bool {
@@ -165,29 +152,6 @@ fn load_record_from_entry(entry: &JobInventoryEntry) -> Option<SubmissionRecord>
     serde_json::from_str(&raw).ok()
 }
 
-fn stopped_marker_completed(
-    control_dir: &Path,
-    request_id: &str,
-    had_stopped_before: bool,
-) -> bool {
-    let Ok(raw) = fs::read_to_string(control_dir.join("stopped")) else {
-        return false;
-    };
-    if raw
-        .lines()
-        .any(|line| line.trim() == format!("request_id={request_id}"))
-    {
-        return true;
-    }
-    // If no marker existed before our request and the supervisor finished its
-    // own `cleanup()` (which writes `exit_code=` as its very last step after
-    // `collect_artifacts` and `stage_out_paths`), teardown is complete.
-    !had_stopped_before
-        && raw
-            .lines()
-            .any(|line| line.trim().starts_with("exit_code="))
-}
-
 fn graceful_cleanup_already_finished(record: &SubmissionRecord, control_dir: &Path) -> bool {
     crate::runtime_control::graceful_cleanup_already_finished(
         control_dir,
@@ -203,7 +167,11 @@ fn wait_for_graceful_cleanup(
 ) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
-        if stopped_marker_completed(control_dir, request_id, had_stopped_before) {
+        if crate::runtime_control::stopped_marker_completed(
+            control_dir,
+            request_id,
+            had_stopped_before,
+        ) {
             return true;
         }
         if Instant::now() >= deadline {
@@ -1045,29 +1013,15 @@ pub(crate) fn restart(context: ResolvedContext, options: RestartCliOptions) -> R
         let deadline = Instant::now() + timeout;
         let mut last_scheduler_check = Instant::now();
         loop {
-            if ack_path.is_file() {
+            if let Some(ack) = crate::runtime_control::read_restart_ack(&ack_path) {
                 acknowledged = true;
-                let mut skipped_services: Vec<String> = Vec::new();
-                if let Ok(raw) = fs::read_to_string(&ack_path) {
-                    for line in raw.lines() {
-                        if let Some(val) = line.strip_prefix("restarted_at=") {
-                            restarted_at = val.trim().parse::<u64>().ok();
-                        } else if let Some(val) = line.strip_prefix("skipped=") {
-                            skipped_services.extend(
-                                val.split(',')
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .map(str::to_string),
-                            );
-                        }
-                    }
-                }
-                if !skipped_services.is_empty() {
+                restarted_at = ack.restarted_at;
+                if !ack.skipped_services.is_empty() {
                     bail!(
                         "supervisor acknowledged restart request {} for job {} but could not restart service(s) {} (not yet launched or unregistered)",
                         request_id,
                         record.job_id,
-                        skipped_services.join(", ")
+                        ack.skipped_services.join(", ")
                     );
                 }
                 break;
@@ -4688,8 +4642,16 @@ mod tests {
         let ctrl_dir = root.join("ctrl");
         fs::create_dir_all(&ctrl_dir).expect("ctrl");
         fs::write(ctrl_dir.join("stopped"), "exit_code=0\n").expect("stopped");
-        assert!(stopped_marker_completed(&ctrl_dir, "req-unmatched", false));
-        assert!(!stopped_marker_completed(&ctrl_dir, "req-unmatched", true));
+        assert!(crate::runtime_control::stopped_marker_completed(
+            &ctrl_dir,
+            "req-unmatched",
+            false
+        ));
+        assert!(!crate::runtime_control::stopped_marker_completed(
+            &ctrl_dir,
+            "req-unmatched",
+            true
+        ));
 
         // 5. resolve_verify_trust_inputs with context = None + env var, and ctx.trust.verify_key
         {

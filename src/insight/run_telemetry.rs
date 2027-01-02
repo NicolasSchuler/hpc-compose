@@ -124,7 +124,6 @@ impl AlignedTick {
 
 /// Evidence classes for the two allocation-wide totals (integrated GPU energy
 /// and idle GPU time): complete, lower bound, or partial node scope.
-#[allow(dead_code)] // Consumed by report::series once wired in the follow-up batch.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 pub(crate) struct TotalsEvidence {
     /// Evidence for the integrated GPU energy.
@@ -136,7 +135,6 @@ pub(crate) struct TotalsEvidence {
 impl TotalsEvidence {
     /// Reduces the energy and idle-GPU evidence classes conservatively:
     /// partial node scope dominates lower bound, which dominates complete.
-    #[allow(dead_code)] // Consumed by report::series once wired in the follow-up batch.
     #[must_use]
     pub(crate) const fn overall(self) -> AllocationEvidence {
         if matches!(self.gpu_energy, AllocationEvidence::PartialNodeScope)

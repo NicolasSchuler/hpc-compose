@@ -41,6 +41,9 @@ pub struct TypedConfigSnapshot {
     /// Legacy `x-slurm:` configuration block from v1 specs, if present.
     #[serde(rename = "x-slurm", deserialize_with = "de_opt_struct")]
     pub legacy_slurm: Option<TypedSlurmSnapshot>,
+    /// Whether a legacy top-level `resume:` block is declared.
+    #[serde(rename = "resume", deserialize_with = "de_is_non_null")]
+    pub(crate) has_root_resume: bool,
     /// Declared services keyed by service name.
     #[serde(deserialize_with = "de_services_map")]
     pub services: BTreeMap<String, TypedServiceSnapshot>,
@@ -61,6 +64,20 @@ impl TypedConfigSnapshot {
     #[must_use]
     pub fn effective_slurm(&self) -> Option<&TypedSlurmSnapshot> {
         self.slurm.as_ref().or(self.legacy_slurm.as_ref())
+    }
+
+    /// Returns `true` when the snapshot declares a non-null `slurm.resume`,
+    /// `x-slurm.resume`, or legacy top-level `resume` block.
+    #[must_use]
+    pub(crate) fn has_resume(&self) -> bool {
+        self.has_root_resume || self.effective_slurm().is_some_and(|s| s.has_resume)
+    }
+
+    /// Returns `true` when `slurm.requeue` (or legacy `x-slurm.requeue`) is
+    /// explicitly enabled in the snapshot.
+    #[must_use]
+    pub(crate) fn requeue_enabled(&self) -> bool {
+        self.effective_slurm().and_then(|s| s.requeue) == Some(true)
     }
 
     /// Returns the effective job display name (`slurm.job_name`, else root `name`).
@@ -133,6 +150,12 @@ pub struct TypedSlurmSnapshot {
     /// Requested Slurm node feature constraint.
     #[serde(deserialize_with = "de_opt_string")]
     pub constraint: Option<String>,
+    /// Whether a non-null `resume` block is configured under `slurm`/`x-slurm`.
+    #[serde(rename = "resume", deserialize_with = "de_is_non_null")]
+    pub(crate) has_resume: bool,
+    /// Whether `requeue` is enabled under `slurm`/`x-slurm`.
+    #[serde(deserialize_with = "de_opt_bool")]
+    pub(crate) requeue: Option<bool>,
 }
 
 /// One `services.<name>` entry inside a [`TypedConfigSnapshot`].
@@ -348,6 +371,16 @@ pub struct TypedDeviceReservation {
     /// Requested device capabilities (e.g. `["gpu"]`).
     #[serde(deserialize_with = "de_string_list")]
     pub capabilities: Vec<String>,
+}
+
+fn de_is_non_null<'de, D>(deserializer: D) -> std::result::Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<serde_norway::Value>::deserialize(deserializer)
+        .ok()
+        .flatten()
+        .is_some_and(|value| !value.is_null()))
 }
 
 fn scalar_from_value(value: &serde_norway::Value) -> Option<String> {
@@ -679,5 +712,34 @@ services:
                 },
             ]
         );
+    }
+
+    #[test]
+    fn typed_config_snapshot_detects_resume_and_requeue_without_substring_false_positives() {
+        let with_slurm_resume = TypedConfigSnapshot::from_yaml_str(
+            "name: a\nslurm:\n  requeue: true\n  resume:\n    dir: /checkpoints\n",
+        )
+        .expect("parse slurm resume");
+        assert!(with_slurm_resume.has_resume());
+        assert!(with_slurm_resume.requeue_enabled());
+
+        let with_legacy_resume = TypedConfigSnapshot::from_yaml_str(
+            "name: b\nx-slurm:\n  requeue: false\n  resume: /legacy\n",
+        )
+        .expect("parse legacy resume");
+        assert!(with_legacy_resume.has_resume());
+        assert!(!with_legacy_resume.requeue_enabled());
+
+        let with_root_resume =
+            TypedConfigSnapshot::from_yaml_str("name: c\nresume:\n  dir: /old\n")
+                .expect("parse root resume");
+        assert!(with_root_resume.has_resume());
+
+        let comment_and_null = TypedConfigSnapshot::from_yaml_str(
+            "name: d\nslurm:\n  # resume: /commented\n  resume: null\nservices:\n  app:\n    command: |\n      echo\n      resume: not-a-key\n",
+        )
+        .expect("parse comment/null");
+        assert!(!comment_and_null.has_resume());
+        assert!(!comment_and_null.requeue_enabled());
     }
 }

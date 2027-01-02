@@ -118,6 +118,83 @@ pub(crate) fn graceful_cleanup_already_finished(
     control_dir.join("stopped").is_file() && state_is_terminal
 }
 
+/// Parses a `control/stopped` marker file body to check whether the supervisor
+/// acknowledged `request_id` or finished its own teardown (`exit_code=`) when
+/// no marker existed prior to the request.
+#[must_use]
+pub(crate) fn parse_stopped_marker_completed(
+    raw: &str,
+    request_id: &str,
+    had_stopped_before: bool,
+) -> bool {
+    if raw
+        .lines()
+        .any(|line| line.trim().strip_prefix("request_id=") == Some(request_id))
+    {
+        return true;
+    }
+    // If no marker existed before our request and the supervisor finished its
+    // own `cleanup()` (which writes `exit_code=` as its very last step after
+    // `collect_artifacts` and `stage_out_paths`), teardown is complete.
+    !had_stopped_before
+        && raw
+            .lines()
+            .any(|line| line.trim().starts_with("exit_code="))
+}
+
+/// Reads `control/stopped` beneath `control_dir` and returns `true` once the
+/// graceful-stop request `request_id` (or a freshly completed cleanup) is recorded.
+#[must_use]
+pub(crate) fn stopped_marker_completed(
+    control_dir: &Path,
+    request_id: &str,
+    had_stopped_before: bool,
+) -> bool {
+    let Ok(raw) = fs::read_to_string(control_dir.join("stopped")) else {
+        return false;
+    };
+    parse_stopped_marker_completed(&raw, request_id, had_stopped_before)
+}
+
+/// Parsed supervisor acknowledgement for a restart request (`restart/ack-<id>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RestartAck {
+    /// Unix timestamp recorded by the supervisor (`restarted_at=<secs>`).
+    pub(crate) restarted_at: Option<u64>,
+    /// Services the supervisor could not restart (`skipped=a,b`).
+    pub(crate) skipped_services: Vec<String>,
+}
+
+/// Parses the line-oriented key-value body of a `restart/ack-<id>` marker.
+#[must_use]
+pub(crate) fn parse_restart_ack(raw: &str) -> RestartAck {
+    let mut ack = RestartAck::default();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(val) = trimmed.strip_prefix("restarted_at=") {
+            ack.restarted_at = val.trim().parse::<u64>().ok();
+        } else if let Some(val) = trimmed.strip_prefix("skipped=") {
+            ack.skipped_services.extend(
+                val.split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            );
+        }
+    }
+    ack
+}
+
+/// Reads and parses a `restart/ack-<id>` acknowledgement file if present.
+#[must_use]
+pub(crate) fn read_restart_ack(ack_path: &Path) -> Option<RestartAck> {
+    if !ack_path.is_file() {
+        return None;
+    }
+    let raw = fs::read_to_string(ack_path).unwrap_or_default();
+    Some(parse_restart_ack(&raw))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,5 +312,50 @@ mod tests {
                 .expect("restore perms");
             assert!(err.to_string().contains("failed to write"), "{err:#}");
         }
+    }
+
+    #[test]
+    fn stopped_marker_and_restart_ack_parsers_decode_supervisor_wire_format() {
+        assert!(parse_stopped_marker_completed(
+            "request_id=stop-1-2\nexit_code=0\n",
+            "stop-1-2",
+            true
+        ));
+        assert!(!parse_stopped_marker_completed(
+            "request_id=stop-old\nexit_code=0\n",
+            "stop-1-2",
+            true
+        ));
+        assert!(parse_stopped_marker_completed(
+            "exit_code=143\n",
+            "stop-1-2",
+            false
+        ));
+        assert!(!parse_stopped_marker_completed(
+            "status=draining\n",
+            "stop-1-2",
+            false
+        ));
+
+        let ack = parse_restart_ack("restarted_at=1700000123\nskipped= worker , , db \n");
+        assert_eq!(ack.restarted_at, Some(1_700_000_123));
+        assert_eq!(ack.skipped_services, vec!["worker", "db"]);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(!stopped_marker_completed(dir.path(), "stop-1", false));
+        fs::write(dir.path().join("stopped"), "request_id=stop-1\n").expect("write stopped");
+        assert!(stopped_marker_completed(dir.path(), "stop-1", true));
+
+        let ack_path = restart_ack_path(dir.path(), "req-9");
+        assert!(read_restart_ack(&ack_path).is_none());
+        fs::create_dir_all(ack_path.parent().expect("restart dir")).expect("mkdir");
+        fs::write(&ack_path, "restarted_at=42\n").expect("write ack");
+        assert_eq!(
+            read_restart_ack(&ack_path),
+            Some(RestartAck {
+                restarted_at: Some(42),
+                skipped_services: Vec::new(),
+            })
+        );
     }
 }

@@ -184,6 +184,46 @@ pub struct SpecDiffOptions {
     pub relative_cache_dir_suffix: Option<(String, String)>,
 }
 
+/// Returns `true` when `path` (a dotted diff path emitted by
+/// [`build_spec_diff_report`]) affects structural container-launch settings for
+/// `service_name` — runtime backend, shared cache/scratch paths, image,
+/// volumes, working directory, or image-prepare recipe — where launching a
+/// sibling shell against the drifted local spec would mismatch the live job.
+#[must_use]
+pub(crate) fn is_structural_shell_drift_path(path: &str, service_name: &str) -> bool {
+    if matches!(
+        path,
+        "runtime"
+            | "x-runtime"
+            | "x-runtime.backend"
+            | "slurm.cache_dir"
+            | "slurm.scratch"
+            | "x-slurm.cache_dir"
+            | "x-slurm.scratch"
+    ) || path.starts_with("runtime.")
+        || path.starts_with("x-runtime.")
+        || path.starts_with("slurm.scratch.")
+        || path.starts_with("x-slurm.scratch.")
+    {
+        return true;
+    }
+    let service_prefix = format!("services.{service_name}");
+    if path == service_prefix {
+        return true;
+    }
+    let Some(rest) = path.strip_prefix(&format!("{service_prefix}.")) else {
+        return false;
+    };
+    matches!(
+        rest,
+        "image" | "volumes" | "working_dir" | "prepare" | "x-runtime" | "x-enroot"
+    ) || rest.starts_with("volumes[")
+        || rest.starts_with("volumes.")
+        || rest.starts_with("prepare.")
+        || rest.starts_with("x-runtime.")
+        || rest.starts_with("x-enroot.")
+}
+
 /// Builds a semantic diff of the current effective config (`current_yaml`)
 /// against the config snapshot recorded on a tracked run (`snapshot_yaml`).
 /// Left = the past run's snapshot, right = the current spec.
@@ -5108,5 +5148,42 @@ mod tests {
             .expect("apptainer bare version must not gain enroot prefix");
         assert_eq!(app_change.left.as_deref(), Some("1.3.4"));
         assert_eq!(app_change.right.as_deref(), Some("enroot 1.3.4"));
+    }
+
+    #[test]
+    fn structural_shell_drift_path_classifies_global_service_and_non_structural_paths() {
+        for structural in [
+            "runtime",
+            "runtime.backend",
+            "x-runtime.backend",
+            "slurm.cache_dir",
+            "slurm.scratch",
+            "slurm.scratch.base",
+            "x-slurm.scratch.mount",
+            "services.api",
+            "services.api.image",
+            "services.api.volumes",
+            "services.api.volumes[0]",
+            "services.api.working_dir",
+            "services.api.prepare.pip",
+            "services.api.x-enroot.writable",
+        ] {
+            assert!(
+                is_structural_shell_drift_path(structural, "api"),
+                "expected structural drift path: {structural}"
+            );
+        }
+        for non_structural in [
+            "slurm.time",
+            "services.api.command",
+            "services.api.environment.DEBUG",
+            "services.other.image",
+            "services.api_v2.image",
+        ] {
+            assert!(
+                !is_structural_shell_drift_path(non_structural, "api"),
+                "expected non-structural drift path: {non_structural}"
+            );
+        }
     }
 }

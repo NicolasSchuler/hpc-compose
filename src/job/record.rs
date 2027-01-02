@@ -8,6 +8,51 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Typed location-validation error returned when a persisted submission record
+/// references a different metadata root or a non-local/non-direct runtime path
+/// (for example, portable relative paths inside an unpacked read-only archive).
+#[derive(Debug, Error)]
+pub enum SubmissionRecordLocationError {
+    /// The record's `compose_file` resolves to a different metadata root than
+    /// the directory currently being inspected.
+    #[error(
+        "submission record {} belongs to metadata root {}, not {}",
+        record_path.display(),
+        record_metadata_root.display(),
+        expected_metadata_root.display()
+    )]
+    MetadataRootMismatch {
+        /// Path to the offending submission record file.
+        record_path: PathBuf,
+        /// Metadata root derived from the record's own `compose_file`.
+        record_metadata_root: PathBuf,
+        /// Metadata root expected by the active project directory.
+        expected_metadata_root: PathBuf,
+    },
+    /// A runtime/cache path stored in the record is not an absolute direct
+    /// child named `<job_id>` beneath its expected parent root.
+    #[error(
+        "submission record {} has unsafe {label} {}; expected a direct per-job child named {:?} under {}",
+        record_path.display(),
+        candidate.display(),
+        job_id,
+        parent.display()
+    )]
+    UnsafeDirectJobChild {
+        /// Path to the offending submission record file.
+        record_path: PathBuf,
+        /// Human-readable role of the invalid path (for example `"runtime root"`).
+        label: &'static str,
+        /// Candidate path extracted from the submission record.
+        candidate: PathBuf,
+        /// Expected direct child directory name (`job_id`).
+        job_id: String,
+        /// Expected parent directory for per-job subdirectories.
+        parent: PathBuf,
+    },
+}
 
 use crate::path_util::absolute_path_cwd;
 use crate::runtime_plan::RuntimePlan;
@@ -2142,7 +2187,7 @@ fn paths_equivalent(left: &Path, right: &Path) -> bool {
 }
 
 pub(super) fn validate_direct_job_child(
-    label: &str,
+    label: &'static str,
     candidate: &Path,
     parent: &Path,
     job_id: &str,
@@ -2155,13 +2200,14 @@ pub(super) fn validate_direct_job_child(
         || candidate.parent() != Some(parent.as_path())
         || candidate.file_name() != Some(std::ffi::OsStr::new(job_id))
     {
-        bail!(
-            "submission record {} has unsafe {label} {}; expected a direct per-job child named {:?} under {}",
-            record_path.display(),
-            candidate.display(),
-            job_id,
-            parent.display()
-        );
+        return Err(SubmissionRecordLocationError::UnsafeDirectJobChild {
+            record_path: record_path.to_path_buf(),
+            label,
+            candidate,
+            job_id: job_id.to_string(),
+            parent,
+        }
+        .into());
     }
     Ok(())
 }
@@ -2190,12 +2236,12 @@ fn validate_submission_record_location(
     let metadata_root = normalized(metadata_root);
     let record_metadata_root = normalized(&metadata_root_for(&record.compose_file));
     if !paths_equivalent(&record_metadata_root, &metadata_root) {
-        bail!(
-            "submission record {} belongs to metadata root {}, not {}",
-            record_path.display(),
-            record_metadata_root.display(),
-            metadata_root.display()
-        );
+        return Err(SubmissionRecordLocationError::MetadataRootMismatch {
+            record_path: record_path.to_path_buf(),
+            record_metadata_root,
+            expected_metadata_root: metadata_root,
+        }
+        .into());
     }
     if require_job_filename {
         let expected_record_path = metadata_root

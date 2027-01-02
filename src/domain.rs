@@ -389,7 +389,6 @@ pub(crate) fn service_step_name(value: &str) -> String {
 /// `< 10.0 Wh` -> two decimals (`5.25 Wh`), `10.0..1000.0 Wh` -> one decimal
 /// (`42.5 Wh`), and `>= 1000.0 Wh` -> two-decimal kilowatt-hours (`1.23 kWh`).
 /// Non-finite and negative values render as `"—"`.
-#[allow(dead_code)] // Consumed by presentation surfaces once wired in the follow-up batch.
 #[must_use]
 pub(crate) fn format_energy_wh(wh: f64) -> String {
     if !wh.is_finite() || wh < 0.0 {
@@ -408,7 +407,6 @@ pub(crate) fn format_energy_wh(wh: f64) -> String {
 
 /// Truncates `text` to at most `max_chars` Unicode scalar values by replacing
 /// its middle with `'…'` so both ends remain readable.
-#[allow(dead_code)] // Consumed by presentation surfaces once wired in the follow-up batch.
 #[must_use]
 pub(crate) fn middle_ellipsis(text: &str, max_chars: usize) -> String {
     let len = text.chars().count();
@@ -429,7 +427,6 @@ pub(crate) fn middle_ellipsis(text: &str, max_chars: usize) -> String {
 }
 
 /// Encodes `input` using standard RFC 4648 base64 with `=` padding.
-#[allow(dead_code)] // Consumed by presentation surfaces once wired in the follow-up batch.
 #[must_use]
 pub(crate) fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

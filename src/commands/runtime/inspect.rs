@@ -628,11 +628,15 @@ pub(crate) fn artifacts(
     ) {
         Ok(report) => report,
         Err(err) => {
-            // CLI-17: running `artifacts` inside an unpacked exported archive
-            // directory hits portable relative runtime roots; surface a clear
-            // archive-specific explanation instead of a low-level path-safety
-            // error.
-            let msg = format!("{err:#}");
+            // Running `artifacts` inside an unpacked exported archive directory
+            // hits portable relative runtime roots or a mismatched metadata
+            // root; surface a clear archive-specific explanation instead of a
+            // low-level path-safety error.
+            let is_location_mismatch = err.chain().any(|cause| {
+                cause
+                    .downcast_ref::<hpc_compose::job::repository::SubmissionRecordLocationError>()
+                    .is_some()
+            });
             let looks_like_archive = context.cwd.join("manifest.json").is_file()
                 || context.cwd.join("SHA256SUMS").is_file()
                 || context
@@ -640,9 +644,7 @@ pub(crate) fn artifacts(
                     .value
                     .parent()
                     .is_some_and(|dir| dir.join("manifest.json").is_file());
-            if looks_like_archive
-                && (msg.contains("unsafe runtime root") || msg.contains("belongs to metadata root"))
-            {
+            if looks_like_archive && is_location_mismatch {
                 return Err(crate::exit::UsageError::new(
                     "artifacts export is only available for live tracked runs, not unpacked read-only archives (inspect exported runs with `hpc-compose status --archive-root .` or `hpc-compose stats --archive-root . --summary`)",
                 )
@@ -954,7 +956,8 @@ pub(crate) fn diff_matrix(
                 html: effective_html_out.as_deref(),
                 svg: svg_out.as_deref(),
                 command: &cli_base,
-            },
+            }
+            .with_by_phase(by_phase),
         )?;
         if let Some(path) = effective_html_out.as_deref() {
             if html_out.is_some() {

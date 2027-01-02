@@ -751,10 +751,11 @@ pub(super) fn compare_submission_recency(
 }
 
 pub(super) fn legacy_snapshot_has_resume(record: &SubmissionRecord) -> bool {
-    record
-        .config_snapshot_yaml
-        .as_deref()
-        .is_some_and(|yaml| yaml.contains("\n  resume:") || yaml.contains("\nresume:"))
+    record.config_snapshot_yaml.as_deref().is_some_and(|yaml| {
+        hpc_compose::job::repository::TypedConfigSnapshot::from_yaml_str(yaml)
+            .ok()
+            .is_some_and(|snapshot| snapshot.has_resume())
+    })
 }
 
 pub(super) fn previous_resume_main_submission(

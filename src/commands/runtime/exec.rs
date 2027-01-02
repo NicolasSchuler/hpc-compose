@@ -924,40 +924,6 @@ pub(crate) fn shell_service(
     Ok(())
 }
 
-fn is_structural_shell_drift_path(path: &str, service_name: &str) -> bool {
-    if matches!(
-        path,
-        "runtime"
-            | "x-runtime"
-            | "x-runtime.backend"
-            | "slurm.cache_dir"
-            | "slurm.scratch"
-            | "x-slurm.cache_dir"
-            | "x-slurm.scratch"
-    ) || path.starts_with("runtime.")
-        || path.starts_with("x-runtime.")
-        || path.starts_with("slurm.scratch.")
-        || path.starts_with("x-slurm.scratch.")
-    {
-        return true;
-    }
-    let service_prefix = format!("services.{service_name}");
-    if path == service_prefix {
-        return true;
-    }
-    let Some(rest) = path.strip_prefix(&format!("{service_prefix}.")) else {
-        return false;
-    };
-    matches!(
-        rest,
-        "image" | "volumes" | "working_dir" | "prepare" | "x-runtime" | "x-enroot"
-    ) || rest.starts_with("volumes[")
-        || rest.starts_with("volumes.")
-        || rest.starts_with("prepare.")
-        || rest.starts_with("x-runtime.")
-        || rest.starts_with("x-enroot.")
-}
-
 fn check_shell_service_config_drift(
     record: &hpc_compose::job::repository::SubmissionRecord,
     service_name: &str,
@@ -988,7 +954,9 @@ fn check_shell_service_config_drift(
         .config_changes
         .iter()
         .map(|change| change.path.as_str())
-        .filter(|path| is_structural_shell_drift_path(path, service_name))
+        .filter(|path| {
+            hpc_compose::job::diagnosis::is_structural_shell_drift_path(path, service_name)
+        })
         .collect();
     if !structural_paths.is_empty() {
         let joined = structural_paths.join(", ");
@@ -1888,11 +1856,10 @@ mod tests {
         NotebookSchedulerWatch, PrepareFlags, ResourceCliOptions, RunWatchOptions,
         ServiceRuntimeStateFile, SubmissionRecord, SubmissionRecordBuildOptions,
         build_submission_record_with_backend_and_options, build_submission_record_with_options,
-        check_shell_service_config_drift, default_notebook_script_path, first_nodelist_host,
-        is_structural_shell_drift_path, load, local_notebook_has_ended, local_notebook_is_alive,
-        notebook_failure_log_tail, notebook_job_ended_error, notebook_queue_wait_interrupted,
-        resolve_shell_scratch_mount, run_ephemeral, shell, shell_service, wait_for_notebook_log,
-        wait_for_notebook_tcp_ready,
+        check_shell_service_config_drift, default_notebook_script_path, first_nodelist_host, load,
+        local_notebook_has_ended, local_notebook_is_alive, notebook_failure_log_tail,
+        notebook_job_ended_error, notebook_queue_wait_interrupted, resolve_shell_scratch_mount,
+        run_ephemeral, shell, shell_service, wait_for_notebook_log, wait_for_notebook_tcp_ready,
     };
 
     #[test]
@@ -2256,7 +2223,7 @@ mod tests {
             "services.trainer.x-enroot.writable",
         ] {
             assert!(
-                is_structural_shell_drift_path(path, "trainer"),
+                hpc_compose::job::diagnosis::is_structural_shell_drift_path(path, "trainer"),
                 "expected structural drift for {path}"
             );
         }
@@ -2271,7 +2238,7 @@ mod tests {
             "services.trainer.ports[0]",
         ] {
             assert!(
-                !is_structural_shell_drift_path(path, "trainer"),
+                !hpc_compose::job::diagnosis::is_structural_shell_drift_path(path, "trainer"),
                 "did not expect structural drift for {path}"
             );
         }

@@ -84,7 +84,7 @@ pub mod repository {
     pub use super::record::{
         InventoryFailureBrief, InventoryPatternFindingBrief, InventoryServiceBrief,
         InventoryTelemetryBrief, JobInventoryEntry, JobInventoryScan,
-        active_job_runtime_dir_for_record, build_submission_record,
+        SubmissionRecordLocationError, active_job_runtime_dir_for_record, build_submission_record,
         build_submission_record_with_backend, build_submission_record_with_backend_and_options,
         build_submission_record_with_options, events_path_for_record,
         find_submission_record_in_repo, is_regular_file_within_boundary, jobs_dir_for,
@@ -222,7 +222,6 @@ pub mod diagnosis {
         AttentionFirstFailure, AttentionLevel, AttentionReason, AttentionSummary, EventCursor,
         FreshnessLevel, FreshnessSummary, LIVE_STATE_STALE_AFTER_SECONDS,
     };
-    pub(crate) use super::diff::build_job_matrix_and_project;
     pub use super::diff::{
         JobDiffChange, JobDiffMetricChange, JobDiffReport, JobDiffServiceStatus, JobDiffSide,
         JobMatrixReport, JobMatrixRow, JobMatrixRun, JobMatrixRunEvidence, JobMatrixRunPhases,
@@ -231,6 +230,7 @@ pub mod diagnosis {
         build_job_matrix_report_with_archive_mode, build_job_matrix_report_with_options,
         build_spec_diff_report, build_spec_diff_report_with_options, remote_comparison_yaml,
     };
+    pub(crate) use super::diff::{build_job_matrix_and_project, is_structural_shell_drift_path};
     pub use super::history::submission_history_advice;
     pub use super::trends::{
         JobTrendAppMetric, JobTrendEntry, JobTrendGroup, JobTrendSparkline, JobTrendsOptions,
