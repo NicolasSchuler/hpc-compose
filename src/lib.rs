@@ -102,7 +102,7 @@ pub(crate) mod workspace;
 /// structured spec diagnostics when they are present inside an `anyhow::Error`.
 #[cfg(test)]
 pub(crate) fn cli_error_report(error: anyhow::Error) -> miette::Report {
-    diagnostics::cli_error_report(error)
+    output::diagnostics::cli_error_report(error)
 }
 
 /// Writes a failed command's final error to stderr: an NDJSON object in
@@ -110,7 +110,7 @@ pub(crate) fn cli_error_report(error: anyhow::Error) -> miette::Report {
 /// printed the details, a Miette diagnostic for spec errors, and plain
 /// `error:`/`caused by:` lines otherwise.
 pub fn report_cli_error(error: anyhow::Error, exit_code: i32) {
-    diagnostics::report_cli_error(error, exit_code);
+    output::diagnostics::report_cli_error(error, exit_code);
 }
 
 /// Test-only shared synchronization primitives.

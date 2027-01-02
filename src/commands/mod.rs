@@ -55,7 +55,7 @@ struct GlobalCommandOptions {
 /// Dispatches a parsed CLI invocation with its original argument boundaries.
 pub fn run_cli(cli: Cli) -> Result<()> {
     term::init_color(cli.color);
-    diagnostics::init_logging(cli.verbose, cli.debug);
+    crate::output::diagnostics::init_logging(cli.verbose, cli.debug);
     diagnostics::set_notice_format(if requests_json_output(cli.invocation.arguments()) {
         NoticeFormat::Json
     } else {

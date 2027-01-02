@@ -140,8 +140,12 @@ fn strip_ansi_sequences(input: &str) -> String {
 /// Writes a grouped report to stderr, where inline gates (the preflight run
 /// by `up`, `run`, `alloc`, ...) report without disturbing command output.
 pub(crate) fn print_report(title: &str, report: &Report, verbose: bool) {
-    let text =
-        format_spaced_report(&report.render_with_style(title, verbose, &StyleContext::stderr()));
+    let text = format_spaced_report(&super::diagnostics::render_report_with_style(
+        title,
+        report,
+        verbose,
+        &StyleContext::stderr(),
+    ));
     if text.is_empty() {
         return;
     }
@@ -153,8 +157,12 @@ pub(crate) fn print_report(title: &str, report: &Report, verbose: bool) {
 /// Writes a grouped report to stdout: the result of a standalone `preflight`
 /// or `doctor` run.
 pub(crate) fn print_report_stdout(title: &str, report: &Report, verbose: bool) {
-    let text =
-        format_spaced_report(&report.render_with_style(title, verbose, &StyleContext::stdout()));
+    let text = format_spaced_report(&super::diagnostics::render_report_with_style(
+        title,
+        report,
+        verbose,
+        &StyleContext::stdout(),
+    ));
     if text.is_empty() {
         return;
     }

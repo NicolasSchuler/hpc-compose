@@ -1,17 +1,25 @@
+//! Layer-4 terminal presentation for diagnostic reports, stderr notices,
+//! tracing initialization, and final CLI error rendering.
+
 use std::cell::Cell;
 use std::fmt::Display;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 
 use serde::Serialize;
 use tracing_subscriber::EnvFilter;
 
-use super::{Item, Notice, NoticeFormat, Report, ReportSummary};
+use crate::diagnostics::{
+    self, Item, Level, Notice, NoticeFormat, NoticeLevel, Report, ReportSummary,
+};
 use crate::exit::{ExitCode, ExitCodeError};
+use crate::findings::LintLevel;
 use crate::spec_error::SpecError;
-use crate::term::{self, StyleContext};
+use crate::term::StyleContext;
 
+/// Converts a CLI failure into a Miette report while preserving structured
+/// spec diagnostics and assigning a stable code to generic failures.
 #[cfg(test)]
-pub(super) fn cli_error_report(error: anyhow::Error) -> miette::Report {
+pub(crate) fn cli_error_report(error: anyhow::Error) -> miette::Report {
     miette::Report::new(CliError {
         error,
         show_code: true,
@@ -85,7 +93,6 @@ impl miette::Diagnostic for CliError {
 }
 
 thread_local! {
-    static NOTICE_FORMAT: Cell<NoticeFormat> = const { Cell::new(NoticeFormat::Text) };
     static VERBOSE_OUTPUT: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -96,7 +103,7 @@ thread_local! {
 /// visible after a long list. Only the verdict word, marks, and headings are
 /// colored; item sentences stay plain so they remain readable on every
 /// terminal theme.
-pub(super) fn render_report_with_style(
+pub(crate) fn render_report_with_style(
     title: &str,
     report: &Report,
     verbose: bool,
@@ -183,6 +190,41 @@ pub(super) fn render_report_with_style(
     lines.join("\n")
 }
 
+/// Emits static findings and host blockers on stderr without disturbing stdout.
+pub(crate) fn emit_report_notices(report: &Report, show_limitations: bool) {
+    for item in report
+        .items
+        .iter()
+        .filter(|item| item.level == Level::Error)
+    {
+        diagnostics::emit(Notice {
+            schema_version: Notice::SCHEMA_VERSION,
+            level: NoticeLevel::Error,
+            code: None,
+            message: item.message.clone(),
+            remediation: item.remediation.clone(),
+        });
+    }
+    for finding in &report.static_findings {
+        diagnostics::emit(Notice {
+            schema_version: Notice::SCHEMA_VERSION,
+            level: match finding.level {
+                LintLevel::Warning => NoticeLevel::Warning,
+                LintLevel::Error => NoticeLevel::Error,
+            },
+            code: Some(finding.code.clone()),
+            message: diagnostics::finding_message(finding),
+            remediation: finding.recommendation.clone(),
+        });
+    }
+    if show_limitations && verbose() && !report.limitations.is_empty() {
+        diagnostics::notice(format!(
+            "Static analysis: {}; use lint --format json for affected services, fields and recommendations. Unknowns are not passed checks.",
+            diagnostics::limitation_categories(report.limitations.len())
+        ));
+    }
+}
+
 /// `Preflight: blocked (1 blocker, 1 warning, 2 expected on this node, 9 passed)`.
 fn verdict_line(title: &str, summary: &ReportSummary, style: &StyleContext) -> String {
     let verdict = if summary.blockers > 0 {
@@ -242,9 +284,23 @@ fn render_section(
     }
 }
 
+/// Writes a command's final error to stderr exactly once: one NDJSON object
+/// when the active notice format is JSON (`--format json`), one summary line
+/// for failures whose details were already shown, a Miette diagnostic for
+/// spec errors, and plain `error:`/`caused by:` lines otherwise. Child exit
+/// statuses passed through from `run`/`alloc`/`shell` stay silent.
+pub(crate) fn report_cli_error(error: anyhow::Error, exit_code: i32) {
+    let json_mode = diagnostics::current_notice_format() == NoticeFormat::Json;
+    if let Some(text) = render_cli_error(error, json_mode, exit_code, &StyleContext::stderr()) {
+        let mut stderr = io::stderr();
+        let _ = stderr.write_all(text.as_bytes());
+        let _ = stderr.flush();
+    }
+}
+
 /// The final error line(s) for a failed command, or `None` when nothing should
 /// be printed (a child process's exit status passed through verbatim).
-pub(super) fn render_cli_error(
+fn render_cli_error(
     error: anyhow::Error,
     json_mode: bool,
     exit_code: i32,
@@ -309,7 +365,7 @@ fn distinct_causes(error: &anyhow::Error) -> Vec<String> {
 #[derive(Debug, Serialize)]
 struct CliErrorNotice {
     schema_version: u32,
-    level: &'static str,
+    level: NoticeLevel,
     code: String,
     message: String,
     remediation: Option<String>,
@@ -336,7 +392,7 @@ impl CliErrorNotice {
             });
         Self {
             schema_version: Notice::SCHEMA_VERSION,
-            level: "error",
+            level: NoticeLevel::Error,
             code,
             message: error.to_string(),
             remediation: spec_error
@@ -348,7 +404,11 @@ impl CliErrorNotice {
     }
 }
 
-pub(super) fn init_logging(verbose: u8, debug: bool) {
+/// Initializes tracing and registers the styled stderr notice sink. `RUST_LOG`
+/// wins; otherwise `--debug` and repeatable `--verbose` choose a conservative
+/// default filter.
+pub(crate) fn init_logging(verbose: u8, debug: bool) {
+    diagnostics::register_notice_sink(emit_styled_notice);
     VERBOSE_OUTPUT.with(|cell| cell.set(verbose > 0 || debug));
     let default_filter = if debug || verbose > 1 {
         "hpc_compose=debug"
@@ -366,45 +426,28 @@ pub(super) fn init_logging(verbose: u8, debug: bool) {
         .try_init();
 }
 
-pub(super) fn install_miette_handler() {
-    let _ = miette::set_hook(Box::new(|_| {
-        // Resolve presentation when a report is created, after `run_cli` has
-        // applied Clap's authoritative global color value. This matters for
-        // trailing child argv accepted without an explicit `--`: the early
-        // help/error scanner cannot fully parse that command boundary.
-        // Miette's box drawing keeps its locale-only Unicode decision (it is
-        // not part of the command-output glyph set); color follows stderr.
-        // Piped stderr (CI logs) has no terminal width; wrap at 120 columns
-        // there instead of Miette's 80-column default.
-        let mut options = miette::MietteHandlerOpts::new()
-            .color(StyleContext::stderr().color())
-            .unicode(term::unicode_allowed_raw())
-            // Never break a file name or an option at its hyphen.
-            .word_splitter(textwrap::WordSplitter::NoHyphenation);
-        if !io::stderr().is_terminal() {
-            options = options.width(PIPED_DIAGNOSTIC_WIDTH);
-        }
-        Box::new(options.build())
-    }));
-}
-
-/// Wrap width for Miette diagnostics written to a non-terminal stderr.
-const PIPED_DIAGNOSTIC_WIDTH: usize = 120;
-
-pub(super) fn is_verbose() -> bool {
+/// Whether this run was started with `-v`, for text output whose command does
+/// not otherwise handle verbosity.
+pub(crate) fn verbose() -> bool {
     VERBOSE_OUTPUT.with(Cell::get)
 }
 
-pub(super) fn current_notice_format() -> NoticeFormat {
-    NOTICE_FORMAT.with(Cell::get)
+#[cfg(test)]
+impl Report {
+    /// Renders the report as a `Preflight` report for stderr (tests).
+    pub(crate) fn render(&self) -> String {
+        render_report_with_style("Preflight", self, false, &StyleContext::stderr())
+    }
+
+    /// Renders the report as a `Preflight` report with passed checks listed
+    /// (tests).
+    pub(crate) fn render_verbose(&self) -> String {
+        render_report_with_style("Preflight", self, true, &StyleContext::stderr())
+    }
 }
 
-pub(super) fn set_notice_format(format: NoticeFormat) {
-    NOTICE_FORMAT.with(|cell| cell.set(format));
-}
-
-pub(super) fn emit_notice(notice: Notice) {
-    NOTICE_FORMAT.with(|cell| match cell.get() {
+fn emit_styled_notice(notice: Notice) {
+    match diagnostics::current_notice_format() {
         NoticeFormat::Text => {
             let _ = io::stderr()
                 .write_all(render_text_notice(&notice, &StyleContext::stderr()).as_bytes());
@@ -417,16 +460,16 @@ pub(super) fn emit_notice(notice: Notice) {
                 let _ = writeln!(io::stderr(), "{}: {}", notice.level, notice.message);
             }
         },
-    });
+    }
 }
 
 /// Renders a text notice: only the `level:` prefix carries color.
 fn render_text_notice(notice: &Notice, style: &StyleContext) -> String {
     let prefix = format!("{}:", notice.level);
     let prefix = match notice.level {
-        "error" => style.danger(&prefix),
-        "warning" => style.warning(&prefix),
-        _ => style.info(&prefix),
+        NoticeLevel::Error => style.danger(&prefix),
+        NoticeLevel::Warning => style.warning(&prefix),
+        NoticeLevel::Notice => style.info(&prefix),
     };
     let mut text = format!("{prefix} {}\n", notice.message);
     if let Some(remediation) = &notice.remediation {
@@ -443,6 +486,7 @@ mod tests {
     use miette::{GraphicalReportHandler, GraphicalTheme};
 
     use super::*;
+    use crate::findings::LintFinding;
     use crate::spec_error::SpecError;
 
     fn render_cli_report(report: &miette::Report) -> String {
@@ -599,7 +643,7 @@ mod tests {
     }
 
     #[test]
-    fn report_verdicts_and_counts_use_proper_plurals() {
+    fn report_verdicts_and_counts_use_proper_plurals_and_limitations() {
         let ascii = StyleContext::plain();
         let ready = Report {
             items: vec![Item::ok("a"), Item::ok("b")],
@@ -626,18 +670,19 @@ mod tests {
             "{rendered}"
         );
         assert!(rendered.ends_with("\nPassed: 0 checks"), "{rendered}");
+        assert!(!rendered.contains("Limitations:"));
         // Verbose output lists limitations and does not repeat the verdict when passed == 0.
-        let verbose = render_report_with_style("Preflight", &warnings, true, &ascii);
+        let verbose_text = render_report_with_style("Preflight", &warnings, true, &ascii);
         assert!(
-            verbose.contains(
+            verbose_text.contains(
                 "Limitations: 1 category of undetermined comparisons, not counted as passed.\n- one"
             ),
-            "{verbose}"
+            "{verbose_text}"
         );
         assert_eq!(
-            verbose.matches("Preflight: warnings").count(),
+            verbose_text.matches("Preflight: warnings").count(),
             1,
-            "{verbose}"
+            "{verbose_text}"
         );
     }
 
@@ -772,7 +817,7 @@ mod tests {
     fn text_notices_color_only_the_level_prefix_and_help_label() {
         let warning = Notice {
             schema_version: Notice::SCHEMA_VERSION,
-            level: "warning",
+            level: NoticeLevel::Warning,
             code: None,
             message: "cache dir is not shared".into(),
             remediation: Some("set slurm.cache_dir".into()),
@@ -786,7 +831,7 @@ mod tests {
             "\u{1b}[33mwarning:\u{1b}[39m cache dir is not shared\n  \u{1b}[2mhelp:\u{1b}[0m set slurm.cache_dir\n"
         );
         let error = Notice {
-            level: "error",
+            level: NoticeLevel::Error,
             remediation: None,
             ..warning.clone()
         };
@@ -795,7 +840,7 @@ mod tests {
             "\u{1b}[31merror:\u{1b}[39m cache dir is not shared\n"
         );
         let notice = Notice {
-            level: "notice",
+            level: NoticeLevel::Notice,
             remediation: None,
             ..warning
         };
@@ -806,26 +851,25 @@ mod tests {
     }
 
     #[test]
-    fn notice_format_is_thread_local_and_defaults_to_text() {
-        std::thread::spawn(|| {
-            assert_eq!(
-                NOTICE_FORMAT.with(Cell::get),
-                NoticeFormat::Text,
-                "a new thread must start in text mode"
-            );
-            set_notice_format(NoticeFormat::Json);
-            assert_eq!(NOTICE_FORMAT.with(Cell::get), NoticeFormat::Json);
-
-            let nested = std::thread::spawn(|| NOTICE_FORMAT.with(Cell::get))
-                .join()
-                .expect("nested notice-format thread");
-            assert_eq!(
-                nested,
-                NoticeFormat::Text,
-                "notice format must not leak into another thread"
-            );
-        })
-        .join()
-        .expect("notice-format thread");
+    fn emit_report_notices_handles_error_findings_and_verbose_limitations() {
+        let report = Report {
+            items: vec![],
+            static_findings: vec![LintFinding {
+                code: "HPC999".into(),
+                level: LintLevel::Error,
+                service: None,
+                field: None,
+                message: "fatal static issue".into(),
+                recommendation: Some("fix it".into()),
+                fix: None,
+            }],
+            limitations: vec!["external script".into()],
+            limitation_details: vec![],
+        };
+        init_logging(1, false);
+        assert!(verbose());
+        emit_report_notices(&report, true);
+        init_logging(0, false);
+        assert!(!verbose());
     }
 }

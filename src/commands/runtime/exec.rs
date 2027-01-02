@@ -103,7 +103,7 @@ pub(crate) fn alloc(
         if !quiet || report.has_errors() {
             output::print_report("Preflight", &report, false);
         } else {
-            crate::diagnostics::emit_report_notices(&report, !quiet);
+            crate::output::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
             return Err(crate::exit::already_reported(
@@ -113,7 +113,7 @@ pub(crate) fn alloc(
             ));
         }
     } else {
-        crate::diagnostics::emit_report_notices(
+        crate::output::diagnostics::emit_report_notices(
             &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), false),
             !quiet,
         );
@@ -269,7 +269,7 @@ pub(crate) fn run_service(
         if !quiet || report.has_errors() {
             output::print_report("Preflight", &report, false);
         } else {
-            crate::diagnostics::emit_report_notices(&report, !quiet);
+            crate::output::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
             return Err(crate::exit::already_reported(
@@ -279,7 +279,7 @@ pub(crate) fn run_service(
             ));
         }
     } else {
-        crate::diagnostics::emit_report_notices(
+        crate::output::diagnostics::emit_report_notices(
             &load::run_static_preflight(
                 &runtime_plan,
                 cluster_profile.as_ref(),
@@ -535,7 +535,7 @@ pub(crate) fn run_ephemeral(
         if !quiet || report.has_errors() {
             output::print_report("Preflight", &report, false);
         } else {
-            crate::diagnostics::emit_report_notices(&report, !quiet);
+            crate::output::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
             return Err(crate::exit::already_reported(
@@ -545,7 +545,7 @@ pub(crate) fn run_ephemeral(
             ));
         }
     } else {
-        crate::diagnostics::emit_report_notices(
+        crate::output::diagnostics::emit_report_notices(
             &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), !local),
             !quiet,
         );
@@ -1527,7 +1527,7 @@ pub(crate) fn notebook(
         if !json_mode && (!quiet || report.has_errors()) {
             output::print_report("Preflight", &report, false);
         } else {
-            crate::diagnostics::emit_report_notices(&report, !quiet);
+            crate::output::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
             return Err(crate::exit::already_reported(
@@ -1537,7 +1537,7 @@ pub(crate) fn notebook(
             ));
         }
     } else {
-        crate::diagnostics::emit_report_notices(
+        crate::output::diagnostics::emit_report_notices(
             &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), !local),
             !quiet,
         );

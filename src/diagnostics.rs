@@ -4,12 +4,16 @@
 //! These types are the common vocabulary for "a list of severity-tagged
 //! findings with optional remediation". Hosting them here (rather than in
 //! `preflight`) lets `cluster` build reports without depending on `preflight`,
-//! breaking the former `cluster` <-> `preflight` import cycle. Grouping lives
-//! with the model, while a private presentation child owns terminal rendering,
-//! notice emission, and final CLI error rendering. `preflight` re-exports the
-//! report types so existing paths keep working.
+//! breaking the former `cluster` <-> `preflight` import cycle. Terminal
+//! rendering, logging initialization, and CLI error formatting live in Layer-4
+//! `output::diagnostics`; this module stays free of terminal and presentation
+//! dependencies and exposes only a pure notice-dispatch seam for lower-layer
+//! warnings.
 
-mod presentation;
+use std::cell::Cell;
+use std::fmt;
+use std::io::{self, Write};
+use std::sync::RwLock;
 
 use serde::Serialize;
 
@@ -139,32 +143,6 @@ impl Report {
                 .any(|finding| finding.level == LintLevel::Warning)
     }
 
-    /// Renders the report as a `Preflight` report for stderr (tests).
-    #[cfg(test)]
-    pub(crate) fn render(&self) -> String {
-        self.render_with_style("Preflight", false, &crate::term::StyleContext::stderr())
-    }
-
-    /// Renders the report as a `Preflight` report with passed checks listed
-    /// (tests).
-    #[cfg(test)]
-    pub(crate) fn render_verbose(&self) -> String {
-        self.render_with_style("Preflight", true, &crate::term::StyleContext::stderr())
-    }
-
-    /// Renders the grouped report under `title` (`Preflight`, `Doctor`, ...):
-    /// a one-line verdict, then blockers, warnings to review, items expected
-    /// on this node, and the passed-check count. Returns an empty string for
-    /// an empty report.
-    pub(crate) fn render_with_style(
-        &self,
-        title: &str,
-        verbose: bool,
-        style: &crate::term::StyleContext,
-    ) -> String {
-        presentation::render_report_with_style(title, self, verbose, style)
-    }
-
     /// Returns `true` when rendering would print nothing.
     pub(crate) fn is_empty(&self) -> bool {
         self.items.is_empty() && self.static_findings.is_empty() && self.limitations.is_empty()
@@ -220,45 +198,11 @@ impl Report {
     }
 }
 
-fn finding_message(finding: &LintFinding) -> String {
+/// Formats one static lint finding's code, message, and optional field path.
+pub(crate) fn finding_message(finding: &LintFinding) -> String {
     match &finding.field {
         Some(field) => format!("{}: {} (field: {field})", finding.code, finding.message),
         None => format!("{}: {}", finding.code, finding.message),
-    }
-}
-
-/// Emits static findings and host blockers on stderr without disturbing stdout.
-pub(crate) fn emit_report_notices(report: &Report, show_limitations: bool) {
-    for item in report
-        .items
-        .iter()
-        .filter(|item| item.level == Level::Error)
-    {
-        emit(Notice {
-            schema_version: Notice::SCHEMA_VERSION,
-            level: "error",
-            code: None,
-            message: item.message.clone(),
-            remediation: item.remediation.clone(),
-        });
-    }
-    for finding in &report.static_findings {
-        emit(Notice {
-            schema_version: Notice::SCHEMA_VERSION,
-            level: match finding.level {
-                LintLevel::Warning => "warning",
-                LintLevel::Error => "error",
-            },
-            code: Some(finding.code.clone()),
-            message: finding_message(finding),
-            remediation: finding.recommendation.clone(),
-        });
-    }
-    if show_limitations && presentation::is_verbose() && !report.limitations.is_empty() {
-        notice(format!(
-            "Static analysis: {}; use lint --format json for affected services, fields and recommendations. Unknowns are not passed checks.",
-            limitation_categories(report.limitations.len())
-        ));
     }
 }
 
@@ -280,11 +224,42 @@ pub(crate) enum NoticeFormat {
     Json,
 }
 
+/// Severity level for one user-facing stderr notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NoticeLevel {
+    /// A blocking error notice.
+    Error,
+    /// A non-fatal warning notice.
+    Warning,
+    /// An informational notice.
+    Notice,
+}
+
+impl NoticeLevel {
+    /// Returns the lowercase wire/text spelling of this notice level.
+    #[must_use]
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warning => "warning",
+            Self::Notice => "notice",
+        }
+    }
+}
+
+impl fmt::Display for NoticeLevel {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 /// One user-facing notice emitted on stderr.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub(crate) struct Notice {
     pub schema_version: u32,
-    pub level: &'static str,
+    #[schemars(with = "String")]
+    pub level: NoticeLevel,
     pub code: Option<String>,
     pub message: String,
     pub remediation: Option<String>,
@@ -299,7 +274,7 @@ impl Notice {
     pub(crate) fn warning(message: impl Into<String>) -> Self {
         Self {
             schema_version: Self::SCHEMA_VERSION,
-            level: "warning",
+            level: NoticeLevel::Warning,
             code: None,
             message: message.into(),
             remediation: None,
@@ -311,7 +286,7 @@ impl Notice {
     pub(crate) fn informational(message: impl Into<String>) -> Self {
         Self {
             schema_version: Self::SCHEMA_VERSION,
-            level: "notice",
+            level: NoticeLevel::Notice,
             code: None,
             message: message.into(),
             remediation: None,
@@ -326,58 +301,29 @@ impl Notice {
     }
 }
 
-/// Initializes tracing. `RUST_LOG` wins; otherwise `--debug` and repeatable
-/// `--verbose` choose a conservative default filter.
-pub(crate) fn init_logging(verbose: u8, debug: bool) {
-    presentation::init_logging(verbose, debug);
+thread_local! {
+    static NOTICE_FORMAT: Cell<NoticeFormat> = const { Cell::new(NoticeFormat::Text) };
 }
 
-/// Installs the Miette renderer before any CLI error is captured so explicit
-/// color and limited-Unicode policies also govern runtime diagnostics.
-pub(crate) fn install_miette_handler() {
-    presentation::install_miette_handler();
-}
+static NOTICE_SINK: RwLock<Option<fn(Notice)>> = RwLock::new(None);
 
-/// Converts a CLI failure into a Miette report while preserving structured
-/// spec diagnostics and assigning a stable code to generic failures.
-#[cfg(test)]
-pub(crate) fn cli_error_report(error: anyhow::Error) -> miette::Report {
-    presentation::cli_error_report(error)
-}
-
-/// Writes a command's final error to stderr exactly once: one NDJSON object
-/// when the active notice format is JSON (`--format json`), one summary line
-/// for failures whose details were already shown, a Miette diagnostic for
-/// spec errors, and plain `error:`/`caused by:` lines otherwise. Child exit
-/// statuses passed through from `run`/`alloc`/`shell` stay silent.
-pub(crate) fn report_cli_error(error: anyhow::Error, exit_code: i32) {
-    let json_mode = current_notice_format() == NoticeFormat::Json;
-    if let Some(text) = presentation::render_cli_error(
-        error,
-        json_mode,
-        exit_code,
-        &crate::term::StyleContext::stderr(),
-    ) {
-        let mut stderr = std::io::stderr();
-        let _ = std::io::Write::write_all(&mut stderr, text.as_bytes());
-        let _ = std::io::Write::flush(&mut stderr);
+/// Installs the presentation-layer sink that formats and writes notices to
+/// stderr. Until registered (for example in standalone library unit tests),
+/// [`emit`] falls back to an unstyled stderr writer.
+pub(crate) fn register_notice_sink(sink: fn(Notice)) {
+    if let Ok(mut guard) = NOTICE_SINK.write() {
+        *guard = Some(sink);
     }
 }
 
 /// Returns the notice format active on this thread.
 pub(crate) fn current_notice_format() -> NoticeFormat {
-    presentation::current_notice_format()
+    NOTICE_FORMAT.with(Cell::get)
 }
 
 /// Sets how subsequent user-facing notices are emitted by this thread.
 pub(crate) fn set_notice_format(format: NoticeFormat) {
-    presentation::set_notice_format(format);
-}
-
-/// Whether this run was started with `-v`, for text output whose command does
-/// not otherwise handle verbosity.
-pub(crate) fn verbose() -> bool {
-    presentation::is_verbose()
+    NOTICE_FORMAT.with(|cell| cell.set(format));
 }
 
 /// Emits a warning notice to stderr using the active notice format.
@@ -400,9 +346,35 @@ pub(crate) fn notice_with_code(code: &'static str, message: impl Into<String>) {
     emit(Notice::informational(message).with_code(code));
 }
 
-/// Emits a full notice to stderr using the active notice format.
+/// Emits a full notice through the registered presentation sink, falling back
+/// to unstyled stderr output when no presentation layer has been initialized.
 pub(crate) fn emit(notice: Notice) {
-    presentation::emit_notice(notice);
+    let sink = NOTICE_SINK.read().ok().and_then(|guard| *guard);
+    if let Some(sink) = sink {
+        sink(notice);
+        return;
+    }
+    emit_plain_notice(notice);
+}
+
+fn emit_plain_notice(notice: Notice) {
+    match current_notice_format() {
+        NoticeFormat::Text => {
+            let mut stderr = io::stderr();
+            let _ = writeln!(stderr, "{}: {}", notice.level, notice.message);
+            if let Some(remediation) = &notice.remediation {
+                let _ = writeln!(stderr, "  help: {remediation}");
+            }
+        }
+        NoticeFormat::Json => match serde_json::to_string(&notice) {
+            Ok(line) => {
+                let _ = writeln!(io::stderr(), "{line}");
+            }
+            Err(_) => {
+                let _ = writeln!(io::stderr(), "{}: {}", notice.level, notice.message);
+            }
+        },
+    }
 }
 
 #[cfg(test)]
@@ -420,14 +392,6 @@ mod tests {
         assert!(!report.has_errors());
         assert!(!report.has_warnings());
         assert_eq!(report.grouped().summary.passed_checks, 0);
-        assert!(!report.render().contains("Limitations:"));
-        assert!(!report.render().contains("task count is inherited"));
-        assert!(
-            report
-                .render_verbose()
-                .contains("1 category of undetermined comparisons")
-        );
-        assert!(report.render_verbose().contains("task count is inherited"));
 
         report.static_findings.push(LintFinding::warning(
             "HPC012",
@@ -443,7 +407,6 @@ mod tests {
         assert_eq!(grouped.summary.passed_checks, 0);
         assert_eq!(grouped.actionable_warnings.len(), 1);
         assert_eq!(grouped.static_findings[0].code, "HPC012");
-        assert_eq!(report.render().matches("HPC012").count(), 1);
         let json = serde_json::to_value(&grouped).expect("report JSON");
         assert_eq!(json["static_findings"][0]["service"], "trainer");
         assert_eq!(json["limitations"].as_array().unwrap().len(), 1);
@@ -593,10 +556,46 @@ mod tests {
             serde_json::to_string(&coded).expect("coded notice JSON"),
             r#"{"schema_version":1,"level":"notice","code":"cache_ready","message":"cache restored","remediation":"retry the command"}"#
         );
+
+        let error = Notice {
+            schema_version: Notice::SCHEMA_VERSION,
+            level: NoticeLevel::Error,
+            code: None,
+            message: "fatal".into(),
+            remediation: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&error).expect("error JSON"),
+            r#"{"schema_version":1,"level":"error","code":null,"message":"fatal","remediation":null}"#
+        );
     }
 
     #[test]
-    fn grouped_report_and_emit_notices_cover_error_findings_fieldless_and_limitations() {
+    fn notice_format_is_thread_local_and_defaults_to_text() {
+        std::thread::spawn(|| {
+            assert_eq!(
+                current_notice_format(),
+                NoticeFormat::Text,
+                "a new thread must start in text mode"
+            );
+            set_notice_format(NoticeFormat::Json);
+            assert_eq!(current_notice_format(), NoticeFormat::Json);
+
+            let nested = std::thread::spawn(current_notice_format)
+                .join()
+                .expect("nested notice-format thread");
+            assert_eq!(
+                nested,
+                NoticeFormat::Text,
+                "notice format must not leak into another thread"
+            );
+        })
+        .join()
+        .expect("notice-format thread");
+    }
+
+    #[test]
+    fn grouped_report_covers_error_findings_fieldless_and_limitations() {
         let report = Report {
             items: vec![],
             static_findings: vec![LintFinding {
@@ -617,9 +616,5 @@ mod tests {
         assert_eq!(grouped.blockers[0].message, "HPC999: fatal static issue");
         assert_eq!(limitation_categories(1), "1 limitation category");
         assert_eq!(limitation_categories(3), "3 limitation categories");
-
-        presentation::init_logging(1, false);
-        emit_report_notices(&report, true);
-        presentation::init_logging(0, false);
     }
 }

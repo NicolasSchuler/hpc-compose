@@ -1120,6 +1120,33 @@ pub(crate) fn styled_note(text: &str) -> String {
     StyleContext::stdout().muted(text)
 }
 
+/// Wrap width for Miette diagnostics written to a non-terminal stderr.
+const PIPED_DIAGNOSTIC_WIDTH: usize = 120;
+
+/// Installs the Miette renderer before any CLI error is captured so explicit
+/// color and limited-Unicode policies also govern runtime diagnostics.
+pub(crate) fn install_miette_handler() {
+    let _ = miette::set_hook(Box::new(|_| {
+        // Resolve presentation when a report is created, after `run_cli` has
+        // applied Clap's authoritative global color value. This matters for
+        // trailing child argv accepted without an explicit `--`: the early
+        // help/error scanner cannot fully parse that command boundary.
+        // Miette's box drawing keeps its locale-only Unicode decision (it is
+        // not part of the command-output glyph set); color follows stderr.
+        // Piped stderr (CI logs) has no terminal width; wrap at 120 columns
+        // there instead of Miette's 80-column default.
+        let mut options = miette::MietteHandlerOpts::new()
+            .color(StyleContext::stderr().color())
+            .unicode(unicode_allowed_raw())
+            // Never break a file name or an option at its hyphen.
+            .word_splitter(textwrap::WordSplitter::NoHyphenation);
+        if !io::stderr().is_terminal() {
+            options = options.width(PIPED_DIAGNOSTIC_WIDTH);
+        }
+        Box::new(options.build())
+    }));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

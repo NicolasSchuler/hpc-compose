@@ -169,7 +169,7 @@ pub(crate) fn print_submit_result(result: &SubmitResult<'_>, quiet: bool) -> io:
         }
         return Ok(());
     }
-    let details = crate::diagnostics::verbose();
+    let details = super::diagnostics::verbose();
     write_submit_result(&mut stdout, &StyleContext::stdout(), result, details)?;
     if let (Some(record), Some(_)) = (result.record, result.tracked_metadata_path) {
         print_next_steps(&submit_next_commands_for_record(

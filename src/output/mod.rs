@@ -4,6 +4,7 @@ use serde::Serialize;
 pub(crate) mod cache;
 pub(crate) mod common;
 pub(crate) mod contract;
+pub(crate) mod diagnostics;
 pub(crate) mod doctor;
 mod hints;
 mod inspect;

@@ -767,7 +767,7 @@ where
         if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
             output::print_report("Preflight", &report, false);
         } else {
-            crate::diagnostics::emit_report_notices(&report, !quiet);
+            crate::output::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
             return Err(crate::exit::already_reported(
@@ -777,7 +777,7 @@ where
             ));
         }
     } else {
-        crate::diagnostics::emit_report_notices(
+        crate::output::diagnostics::emit_report_notices(
             &load::run_static_preflight(&runtime_plan, None, false),
             !quiet,
         );

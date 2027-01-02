@@ -1345,7 +1345,7 @@ where
         if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
             output::print_report("Preflight", &report, false);
         } else {
-            crate::diagnostics::emit_report_notices(&report, !quiet);
+            output::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
             return Err(crate::exit::already_reported(
@@ -1355,7 +1355,7 @@ where
             ));
         }
     } else {
-        crate::diagnostics::emit_report_notices(
+        output::diagnostics::emit_report_notices(
             &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), true),
             !quiet,
         );
@@ -1599,7 +1599,7 @@ fn launch_with_options_and_lock(
         if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
             output::print_report("Preflight", &report, false);
         } else {
-            crate::diagnostics::emit_report_notices(&report, !quiet);
+            output::diagnostics::emit_report_notices(&report, !quiet);
         }
         if report.has_errors() {
             return Err(crate::exit::already_reported(
@@ -1610,7 +1610,7 @@ fn launch_with_options_and_lock(
         }
         ensure_not_interrupted("preflight")?;
     } else {
-        crate::diagnostics::emit_report_notices(
+        output::diagnostics::emit_report_notices(
             &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), !local),
             !quiet,
         );
@@ -1689,7 +1689,7 @@ fn launch_with_options_and_lock(
                     &script_path,
                     local,
                     quiet,
-                    crate::diagnostics::verbose(),
+                    output::diagnostics::verbose(),
                 )
                 .context("failed to write up output")?;
             }

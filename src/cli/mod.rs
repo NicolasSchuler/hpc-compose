@@ -207,7 +207,7 @@ pub fn parse_cli() -> Cli {
 pub fn init_early_presentation(raw_args: &[OsString]) -> ColorPolicy {
     let policy = color_policy_from_raw_args(raw_args);
     crate::term::init_color(policy);
-    crate::diagnostics::install_miette_handler();
+    crate::term::install_miette_handler();
     policy
 }
 
