@@ -8,8 +8,8 @@ use hpc_compose::job::{
     repository::load_submission_record_from_archive_root,
 };
 
-use super::{load_discovered_cluster_profile, resolve_tracked_record};
-use crate::commands::load;
+use super::common::resolve_tracked_record;
+use crate::commands::load::{self, load_discovered_cluster_profile};
 use crate::output;
 use crate::output::runtime::{DebugLogTail, DebugReport, DebugSummary};
 

@@ -26,7 +26,10 @@ use hpc_compose::job::{
     },
 };
 
-use super::{resolve_tracked_record, watch_with_fallback};
+use super::common::{
+    DiffOutputFormat, export_artifacts_with_progress, resolve_tracked_record, tracked_job_hint,
+    watch_with_fallback,
+};
 use crate::commands::load;
 use crate::{output, watch_ui};
 
@@ -329,14 +332,6 @@ fn open_html_in_browser(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-/// Output formats accepted by pairwise `diff` and `diff --against-spec`.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub(crate) enum DiffOutputFormat {
-    Text,
-    Json,
-    Markdown,
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn stats(
     context: ResolvedContext,
@@ -620,7 +615,7 @@ pub(crate) fn artifacts(
     quiet: bool,
 ) -> Result<()> {
     let output_format = output::resolve_output_format(format);
-    let mut report = match super::export_artifacts_with_progress(
+    let mut report = match export_artifacts_with_progress(
         !quiet && output_format == OutputFormat::Text,
         &context.compose_file.value,
         job_id.as_deref(),
@@ -1107,7 +1102,7 @@ pub(crate) struct WatchCommandOptions {
     pub(crate) cast: watch_ui::CastExportOptions,
     pub(crate) notify: hpc_compose::cli::TerminalNotificationMode,
     /// Whether the watch ends with the run receipt.
-    pub(crate) receipt: super::EndOfRunReceipt,
+    pub(crate) receipt: super::run_receipt::EndOfRunReceipt,
     pub(crate) hint_remote: Option<String>,
     pub(crate) hint_files: Vec<String>,
     pub(crate) hint_profile: Option<String>,
@@ -1305,18 +1300,6 @@ pub(super) fn quote_job_list_for_display(joined: &str) -> String {
         joined.to_string()
     } else {
         crate::shell_quote::quote_if_needed_for_display(joined)
-    }
-}
-
-pub(crate) fn tracked_job_hint(job_id: Option<&str>) -> String {
-    match job_id {
-        Some(job_id) => format!(
-            "no tracked job '{job_id}' in this project; `hpc-compose jobs list` shows the tracked jobs"
-        ),
-        None => {
-            "no tracked job for this compose file; `hpc-compose jobs list` shows the tracked jobs"
-                .to_string()
-        }
     }
 }
 

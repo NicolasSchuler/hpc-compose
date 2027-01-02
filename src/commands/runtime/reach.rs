@@ -11,11 +11,11 @@ use hpc_compose::cli::OutputFormat;
 use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::observations::{SchedulerOptions, build_status_snapshot};
 
+use super::common::{resolve_tracked_record, tracked_job_hint};
 use super::exec::current_hostname;
 use super::ssh_hint::{
     CONTROL_MASTER_SSH_OPTS, OTP_MULTIPLEX_NOTE, ssh_forward_command, ssh_forward_command_with_opts,
 };
-use super::{resolve_tracked_record, tracked_job_hint};
 use crate::commands::load;
 use crate::output::runtime::ReachOutput;
 use crate::readiness_analysis::readiness_endpoint;

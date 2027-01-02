@@ -1,6 +1,6 @@
 //! Build delegated commands and forward parsed global options without changing workload arguments.
 
-use super::super::MetricsOverrides;
+use super::super::common::MetricsOverrides;
 use crate::shell_quote;
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::{HoldOnExit, OutputFormat, RemoteInstallMode, WatchMode};

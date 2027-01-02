@@ -16,7 +16,7 @@ use hpc_compose::job::{
 };
 use hpc_compose::runtime_plan::RuntimePlan;
 
-use super::PrepareFlags;
+use super::common::PrepareFlags;
 use super::local::{
     prepare_local_launch, print_local_launch_outcome, start_prepared_local_launch,
     stop_local_supervisor,

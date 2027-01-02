@@ -4,13 +4,33 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use super::common::{
+    allocation_bootstrap_script, image_refs_from_plan, purge_record, resolve_tracked_record,
+};
+use super::dev::{
+    DevWatchTarget, canonical_dev_path, collect_dev_snapshot, detect_dev_changes,
+    infer_dev_watch_targets, write_dev_restart_request,
+};
+use super::inspect::status;
+use super::lifecycle::{clean, jobs_list};
+#[cfg(not(target_os = "linux"))]
+use super::local::ensure_local_host_supported;
+use super::local::{active_local_supervisor, ensure_local_plan_supported, kill_pid};
+use super::lock::{
+    current_up_invocation_host, reclaim_stale_up_invocation_lock, up_invocation_lock_is_stale,
+    up_invocation_lock_path, up_invocation_reclaim_lock_path,
+};
+use super::smoke_test::{
+    evaluate_preemption_snapshot, evaluate_smoke_snapshot, validate_preemption_contract,
+};
 use super::submission::enrich_sbatch_failure;
+use super::tmux::tmux_tail_command;
 use super::*;
 use crate::domain::service_step_name;
-use crate::job::repository::jobs_dir_for;
+use crate::job::repository::{jobs_dir_for, load_submission_record};
 use hpc_compose::cli::StatsOutputFormat;
 use hpc_compose::context::{ResolvedBinaries, ResolvedValue, ValueSource};
-use hpc_compose::planner::ServicePlacementMode;
+use hpc_compose::planner::{ImageSource, ServicePlacementMode};
 use hpc_compose::spec::ServiceFailureMode;
 use std::process::{Command, Stdio};
 

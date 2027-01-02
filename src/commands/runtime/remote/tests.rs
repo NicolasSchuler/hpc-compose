@@ -1,6 +1,6 @@
 //! Command construction and transport contracts using local fixtures.
 
-use super::super::MetricsOverrides;
+use super::super::common::MetricsOverrides;
 use super::capture::{
     RemoteHostCaptureOutcome, run_remote_host_command_capture,
     run_remote_host_command_capture_with_timeout, strip_jump_host_ssh_opts,
@@ -2569,7 +2569,7 @@ fn remote_jobs_export_cleans_local_and_remote_staging_on_rsync_spawn_failure() {
     let err = remote_jobs_export(
         &ctx,
         "",
-        super::super::lifecycle::JobsExportCliOptions {
+        super::super::common::JobsExportCliOptions {
             job_id: Some("101".to_string()),
             jobs: Vec::new(),
             out: Some(out_dir),

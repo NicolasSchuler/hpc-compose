@@ -25,9 +25,10 @@ use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
 use hpc_compose::render::{LocalRenderOptions, render_local_script_with_options};
 use hpc_compose::runtime_plan::RuntimePlan;
 
-use super::{
-    PrepareFlags, collect_submit_provenance, ensure_batch_submission_supported, latest_record_path,
-    requested_walltime, tracked_cached_artifacts,
+use super::common::{
+    PrepareFlags, attach_resolved_artifact_provenance, collect_submit_provenance,
+    ensure_batch_submission_supported, latest_record_path, requested_walltime,
+    resolve_submission_lineage, tracked_cached_artifacts,
 };
 use crate::commands::load;
 use crate::domain::service_step_name;
@@ -747,7 +748,7 @@ where
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
         provenance: collect_submit_provenance(&context.cwd, &runtime_plan, &script_path),
         script_sha256: None,
-        lineage: super::resolve_submission_lineage(
+        lineage: resolve_submission_lineage(
             &context.cwd,
             &file,
             runtime_plan.slurm.resume_dir().map(Path::new),
@@ -800,11 +801,7 @@ where
         prepare_summary = Some(summary);
     }
     if let Some(provenance) = record_options.provenance.as_mut() {
-        super::attach_resolved_artifact_provenance(
-            provenance,
-            &runtime_plan,
-            prepare_summary.as_ref(),
-        );
+        attach_resolved_artifact_provenance(provenance, &runtime_plan, prepare_summary.as_ref());
     }
 
     let local_job_id = generate_local_job_id();

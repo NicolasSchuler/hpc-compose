@@ -24,10 +24,11 @@ use hpc_compose::job::{
     },
 };
 
-use super::local::stop_local_supervisor;
-use super::{
-    cancel_job_with_text_output, latest_record_path, purge_record, resolve_tracked_record,
+use super::common::{
+    JobsExportCliOptions, cancel_job_with_text_output, export_artifacts_with_progress,
+    latest_record_path, purge_record, resolve_tracked_record,
 };
+use super::local::stop_local_supervisor;
 use crate::commands::load;
 use crate::insight::run_telemetry::{PatternBriefInputs, TelemetryBriefInputs, telemetry_brief};
 use crate::job::observations::{FleetMetrics, JobObservation};
@@ -61,7 +62,7 @@ fn maybe_auto_export_artifacts(
     {
         return Ok(None);
     }
-    let report = super::export_artifacts_with_progress(
+    let report = export_artifacts_with_progress(
         show_progress,
         &record.compose_file,
         Some(&record.job_id),
@@ -634,26 +635,6 @@ pub(crate) fn cancel_confirmation_details(
 
 #[cfg(test)]
 pub(super) use super::secrets::collect_publish_secrets;
-
-pub(crate) struct JobsExportCliOptions {
-    pub(crate) job_id: Option<String>,
-    pub(crate) jobs: Vec<String>,
-    pub(crate) out: Option<PathBuf>,
-    pub(crate) tarball: bool,
-    pub(crate) include_logs: bool,
-    pub(crate) include_artifacts: bool,
-    pub(crate) include_annotations: bool,
-    pub(crate) ro_crate: bool,
-    pub(crate) report: bool,
-    pub(crate) badge: bool,
-    pub(crate) sign: bool,
-    pub(crate) sign_key: Option<PathBuf>,
-    pub(crate) verify: Option<PathBuf>,
-    pub(crate) verify_key: Option<String>,
-    pub(crate) allowed_signers: Option<PathBuf>,
-    pub(crate) archive_root: Option<PathBuf>,
-    pub(crate) format: Option<OutputFormat>,
-}
 
 pub(crate) fn jobs_export(
     context: Option<ResolvedContext>,

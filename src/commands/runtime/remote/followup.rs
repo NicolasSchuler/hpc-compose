@@ -286,7 +286,7 @@ pub(crate) fn remote_diff_against_spec(
     remote_flag: &str,
     job_id: Option<String>,
     fail_on_change: bool,
-    format: Option<super::super::DiffOutputFormat>,
+    format: Option<super::super::common::DiffOutputFormat>,
     quiet: bool,
 ) -> Result<()> {
     let target = RemoteFollowupTarget::resolve(context, remote_flag)?;
@@ -357,12 +357,12 @@ pub(crate) fn remote_diff_against_spec(
         &diff_options,
     )?;
     let changed = report.has_changes();
-    match format.unwrap_or(super::super::DiffOutputFormat::Text) {
-        super::super::DiffOutputFormat::Text => {
+    match format.unwrap_or(super::super::common::DiffOutputFormat::Text) {
+        super::super::common::DiffOutputFormat::Text => {
             crate::output::print_spec_diff_report(&report)
                 .context("failed to write diff output")?;
         }
-        super::super::DiffOutputFormat::Json => {
+        super::super::common::DiffOutputFormat::Json => {
             println!(
                 "{}",
                 crate::output::to_pretty_json(&crate::output::contract::DiffSpecOutput::new(
@@ -371,7 +371,7 @@ pub(crate) fn remote_diff_against_spec(
                 .context("failed to serialize diff output")?
             );
         }
-        super::super::DiffOutputFormat::Markdown => {
+        super::super::common::DiffOutputFormat::Markdown => {
             crate::output::print_spec_diff_markdown(&report)
                 .context("failed to write diff markdown output")?;
         }
@@ -476,7 +476,7 @@ impl Drop for RemoteStagingGuard<'_> {
 pub(crate) fn remote_jobs_export(
     context: &ResolvedContext,
     remote_flag: &str,
-    options: super::super::lifecycle::JobsExportCliOptions,
+    options: super::super::common::JobsExportCliOptions,
     quiet: bool,
 ) -> Result<()> {
     let Some(raw_out) = options.out.as_ref() else {

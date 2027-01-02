@@ -43,16 +43,20 @@ use hpc_compose::render::{
 use hpc_compose::runtime_plan::RuntimePlan;
 use hpc_compose::spec::{ReadinessSpec, RuntimeBackend, RuntimeConfig};
 
-use super::submission;
-use super::{
-    PrepareFlags, ResourceCliOptions, active_allocation_job_id, allocation_bootstrap_script,
-    collect_submit_provenance, default_ephemeral_run_script_path, default_run_script_path,
-    ensure_batch_submission_supported, ensure_local_submit_supported, generate_local_job_id,
-    load_discovered_cluster_profile, local_render_options, print_tracked_submission,
-    requested_walltime, rollback_local_tracking, spawn_local_supervisor, tracked_cached_artifacts,
-    warn_local_ignored_scheduler_settings, watch_with_fallback, write_local_runtime_state_stub,
+use super::common::{
+    PrepareFlags, active_allocation_job_id, allocation_bootstrap_script, collect_submit_provenance,
+    default_ephemeral_run_script_path, default_run_script_path, ensure_batch_submission_supported,
+    requested_walltime, resolve_tracked_record, tracked_cached_artifacts, tracked_job_hint,
+    watch_with_fallback,
 };
-use crate::commands::load;
+use super::local::{
+    ensure_local_submit_supported, generate_local_job_id, local_render_options,
+    print_tracked_submission, rollback_local_tracking, spawn_local_supervisor,
+    warn_local_ignored_scheduler_settings, write_local_runtime_state_stub,
+};
+use super::resources::ResourceCliOptions;
+use super::submission;
+use crate::commands::load::{self, load_discovered_cluster_profile};
 use crate::output;
 use crate::output::runtime::NotebookDryRunOutput;
 use crate::progress::{PrepareProgress, ProgressReporter, QueueWaitProgress};
@@ -772,8 +776,8 @@ pub(crate) fn shell_service(
     command_override: Vec<String>,
     extra_env: Vec<String>,
 ) -> Result<()> {
-    let record = super::resolve_tracked_record(&context, job_id.as_deref())?
-        .with_context(|| super::tracked_job_hint(job_id.as_deref()))?;
+    let record = resolve_tracked_record(&context, job_id.as_deref())?
+        .with_context(|| tracked_job_hint(job_id.as_deref()))?;
     if record.backend == SubmissionBackend::Local {
         bail!(
             "shell --service requires a Slurm job allocation; job '{}' was launched with --local",
