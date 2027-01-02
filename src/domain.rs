@@ -1,3 +1,12 @@
+//! Shared Layer-0 domain primitives, parsers, and vocabulary with zero
+//! internal crate dependencies.
+//!
+//! Houses sensitive environment-name heuristics, staged-input kinds and
+//! HuggingFace identifier validation, bind-mount and node-index range parsers,
+//! content-addressed cache key/prefix helpers, ASCII identifier predicates,
+//! `sbatch` acknowledgement parsing, registry host extraction, and service
+//! step-name encoding.
+
 use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, bail};
@@ -237,8 +246,11 @@ pub(crate) fn artifact_cache_key(parts: &[&str]) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// Returns a short (up to 16-byte) UTF-8-safe prefix of a digest string
+/// without panicking on short or multi-byte inputs.
 pub(crate) fn short_digest_prefix(hash: &str) -> &str {
-    &hash[..16]
+    let end = hash.floor_char_boundary(16);
+    &hash[..end]
 }
 
 pub(crate) fn artifact_filename_token(value: &str) -> String {
@@ -488,6 +500,25 @@ mod tests {
             artifact_cache_key(&["a", "bc"])
         );
         assert_eq!(short_digest_prefix(&artifact_cache_key(&["x"])).len(), 16);
+    }
+
+    #[test]
+    fn short_digest_prefix_is_panic_free_on_short_and_multibyte_inputs() {
+        assert_eq!(short_digest_prefix(""), "");
+        assert_eq!(short_digest_prefix("abc"), "abc");
+        assert_eq!(short_digest_prefix("0123456789abcdef"), "0123456789abcdef");
+        assert_eq!(
+            short_digest_prefix("0123456789abcdef0123"),
+            "0123456789abcdef"
+        );
+        // 15 ASCII bytes + 2-byte UTF-8 char straddling byte index 16.
+        assert_eq!(short_digest_prefix("0123456789abcdeé"), "0123456789abcde");
+        // Pure multi-byte input (4 bytes each): 4 chars == 16 bytes.
+        let emojis = "🔥".repeat(6);
+        assert_eq!(short_digest_prefix(&emojis), "🔥🔥🔥🔥");
+        // 3-byte chars: 5 chars == 15 bytes (6th straddles byte 16).
+        let cjk = "漢".repeat(8);
+        assert_eq!(short_digest_prefix(&cjk), "漢漢漢漢漢");
     }
 
     #[test]
