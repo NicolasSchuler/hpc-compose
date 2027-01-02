@@ -1,0 +1,9 @@
+{
+  "name": "hpc-compose-docs-qa",
+  "private": true,
+  "description": "Lockfile-pinned Node.js QA tools for documentation markdown and accessibility checks",
+  "devDependencies": {
+    "markdownlint-cli2": "0.14.0",
+    "pa11y-ci": "4.0.1"
+  }
+}

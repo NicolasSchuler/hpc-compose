@@ -2314,10 +2314,40 @@ fn tool_and_toolchain_version_pins_stay_in_sync_across_repo() {
     let ci_pins = collect_workflow_version_env_pins(&ci, "ci.yml");
     let release_pins = collect_workflow_version_env_pins(&release, "release.yml");
 
+    let docs_qa_pkg: JsonValue = serde_json::from_str(
+        &fs::read_to_string(repo_root().join("tools/docs-qa/package.json"))
+            .expect("read tools/docs-qa/package.json"),
+    )
+    .expect("parse tools/docs-qa/package.json");
+    let docs_qa_lock: JsonValue = serde_json::from_str(
+        &fs::read_to_string(repo_root().join("tools/docs-qa/package-lock.json"))
+            .expect("read tools/docs-qa/package-lock.json"),
+    )
+    .expect("parse tools/docs-qa/package-lock.json");
+
     // Every tool pin in justfile (other than RUST_TOOLCHAIN_VERSION, verified
-    // against `with.toolchain` below) must match ci.yml verbatim.
+    // against `with.toolchain` below, and Node docs QA tools, pinned via
+    // tools/docs-qa/package.json + package-lock.json) must match ci.yml verbatim.
     for (key, just_val) in &just_pins {
         if key == "RUST_TOOLCHAIN_VERSION" {
+            continue;
+        }
+        if let Some(npm_pkg) = match key.as_str() {
+            "PA11Y_CI_VERSION" => Some("pa11y-ci"),
+            "MARKDOWNLINT_CLI2_VERSION" => Some("markdownlint-cli2"),
+            _ => None,
+        } {
+            assert_eq!(
+                docs_qa_pkg["devDependencies"][npm_pkg].as_str(),
+                Some(just_val.as_str()),
+                "justfile {key}={just_val} drifted from tools/docs-qa/package.json"
+            );
+            let lock_key = format!("node_modules/{npm_pkg}");
+            assert_eq!(
+                docs_qa_lock["packages"][&lock_key]["version"].as_str(),
+                Some(just_val.as_str()),
+                "justfile {key}={just_val} drifted from tools/docs-qa/package-lock.json"
+            );
             continue;
         }
         assert_eq!(
@@ -2401,12 +2431,7 @@ fn ci_docs_qa_tools_are_version_pinned() {
 
     for (env_var, usage) in [
         ("LYCHEE_VERSION", "lychee@${{ env.LYCHEE_VERSION }}"),
-        ("PA11Y_CI_VERSION", "pa11y-ci@${PA11Y_CI_VERSION}"),
         ("TYPOS_VERSION", "typos-cli@${{ env.TYPOS_VERSION }}"),
-        (
-            "MARKDOWNLINT_CLI2_VERSION",
-            "markdownlint-cli2@${MARKDOWNLINT_CLI2_VERSION}",
-        ),
     ] {
         let pinned = just_pins
             .get(env_var)
@@ -2414,6 +2439,55 @@ fn ci_docs_qa_tools_are_version_pinned() {
         assert!(
             workflow.contains(&format!("{env_var}: \"{pinned}\"")) && workflow.contains(usage),
             "CI should pin {env_var}={pinned} and install via {usage}"
+        );
+    }
+
+    assert!(
+        workflow.contains("npm ci --prefix tools/docs-qa"),
+        "CI must install Node docs QA tools from the lockfile via `npm ci --prefix tools/docs-qa`"
+    );
+    assert!(
+        !workflow.contains("npm install --global"),
+        "CI must not run unpinned ad-hoc `npm install --global` installs"
+    );
+    assert!(
+        !workflow.contains("zizmor: ignore[adhoc-packages]"),
+        "CI must not need a zizmor adhoc-packages suppression once lockfile-pinned"
+    );
+
+    let docs_qa_pkg: JsonValue = serde_json::from_str(
+        &fs::read_to_string(repo_root().join("tools/docs-qa/package.json"))
+            .expect("read tools/docs-qa/package.json"),
+    )
+    .expect("parse tools/docs-qa/package.json");
+    let docs_qa_lock: JsonValue = serde_json::from_str(
+        &fs::read_to_string(repo_root().join("tools/docs-qa/package-lock.json"))
+            .expect("read tools/docs-qa/package-lock.json"),
+    )
+    .expect("parse tools/docs-qa/package-lock.json");
+    for (env_var, npm_pkg) in [
+        ("PA11Y_CI_VERSION", "pa11y-ci"),
+        ("MARKDOWNLINT_CLI2_VERSION", "markdownlint-cli2"),
+    ] {
+        let pinned = just_pins
+            .get(env_var)
+            .unwrap_or_else(|| panic!("justfile should pin {env_var}"));
+        assert_eq!(
+            docs_qa_pkg["devDependencies"][npm_pkg].as_str(),
+            Some(pinned.as_str()),
+            "tools/docs-qa/package.json should pin {npm_pkg} to {pinned}"
+        );
+        let lock_key = format!("node_modules/{npm_pkg}");
+        assert_eq!(
+            docs_qa_lock["packages"][&lock_key]["version"].as_str(),
+            Some(pinned.as_str()),
+            "tools/docs-qa/package-lock.json should lock {npm_pkg} to {pinned}"
+        );
+        assert!(
+            docs_qa_lock["packages"][&lock_key]["integrity"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("sha512-")),
+            "tools/docs-qa/package-lock.json should record an integrity hash for {npm_pkg}"
         );
     }
 }
@@ -2583,12 +2657,19 @@ fn ci_runs_actionlint_and_uses_explicit_rust_cache_keys() {
     let actionlint_version = just_pins
         .get("ACTIONLINT_VERSION")
         .expect("justfile ACTIONLINT_VERSION");
+    let sha256_re =
+        regex::Regex::new(r#"(?m)^\s*ACTIONLINT_SHA256:\s*"([0-9a-f]{64})"$"#).expect("sha regex");
     assert!(
         workflow.contains(&format!("ACTIONLINT_VERSION: \"{actionlint_version}\""))
+            && sha256_re.is_match(&workflow)
             && workflow.contains("workflow-lint:")
             && workflow.contains("sha256sum -c -")
             && workflow.contains("actionlint -color"),
-        "CI should install verified actionlint and lint GitHub workflows"
+        "CI should install digest-pinned actionlint and lint GitHub workflows"
+    );
+    assert!(
+        !workflow.contains("_checksums.txt"),
+        "CI must pin ACTIONLINT_SHA256 directly instead of fetching upstream checksums alongside the tarball"
     );
 
     assert!(
@@ -2629,7 +2710,7 @@ fn justfile_exposes_bootstrap_and_workflow_lint_recipes() {
         "bootstrap-docs-tools:",
         "cargo install mdbook --locked --version",
         "cargo install lychee --locked --version",
-        "pa11y-ci@{{PA11Y_CI_VERSION}}",
+        "npm ci --prefix tools/docs-qa",
         "workflow-check:",
         "actionlint -color",
         "check: workflow-check",
@@ -3190,7 +3271,7 @@ fn reusable_lint_workflow_exists_and_is_sha_pinned() {
 }
 
 #[test]
-fn reusable_lint_workflow_validates_version_enforces_https_and_disables_globbing() {
+fn reusable_lint_workflow_verifies_release_tarball_and_preserves_spaces_in_compose_files() {
     let workflow = fs::read_to_string(repo_root().join(".github/workflows/hpc-compose-lint.yml"))
         .expect("read reusable lint workflow");
 
@@ -3210,24 +3291,217 @@ fn reusable_lint_workflow_validates_version_enforces_https_and_disables_globbing
         validate_pos < curl_pos,
         "HPC_COMPOSE_VERSION validation must run before invoking curl"
     );
+    assert!(
+        install_step.contains("sha256sum --check --strict")
+            && install_step.contains("/releases/download/${HPC_COMPOSE_VERSION}/"),
+        "Install hpc-compose must download and checksum-verify the release tarball directly"
+    );
+    assert!(
+        !install_step.contains("install.sh") && !install_step.contains("| env "),
+        "Install hpc-compose must not pipe a remote install script into sh"
+    );
 
     let validate_step = workflow
         .split("- name: Validate and lint")
         .nth(1)
         .expect("Validate and lint step");
-    let set_f_pos = validate_step
-        .find("set -f")
-        .expect("Validate and lint must disable pathname expansion with set -f");
-    let loop_pos = validate_step
-        .find("for file in $line;")
-        .expect("Validate and lint splits COMPOSE_FILES lines");
-    let set_plus_f_pos = validate_step
-        .find("set +f")
-        .expect("Validate and lint must re-enable pathname expansion with set +f");
     assert!(
-        set_f_pos < loop_pos && loop_pos < set_plus_f_pos,
-        "set -f must wrap unquoted $line word splitting and restore set +f immediately after"
+        !validate_step.contains("for file in $line"),
+        "Validate and lint must parse COMPOSE_FILES line-by-line instead of word-splitting $line"
     );
+    assert!(
+        validate_step.contains("common_args+=(-f \"$line\")"),
+        "Validate and lint must quote each COMPOSE_FILES entry to preserve spaces"
+    );
+
+    #[cfg(unix)]
+    {
+        // Execute the exact COMPOSE_FILES parsing logic from the Validate and lint step
+        // against paths containing spaces, leading/trailing padding, globs, and blank lines.
+        let parsed: serde_norway::Value =
+            serde_norway::from_str(&workflow).expect("parse reusable lint workflow");
+        let run_script = parsed["jobs"]["hpc-compose"]["steps"]
+            .as_sequence()
+            .expect("steps")
+            .iter()
+            .find(|s| s["name"].as_str() == Some("Validate and lint"))
+            .and_then(|s| s["run"].as_str())
+            .expect("Validate and lint run script");
+
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let log_path = tmp.path().join("args.log");
+        let fake_bin = tmp.path().join("hpc-compose");
+        fs::write(
+            &fake_bin,
+            "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" >> \"$FAKE_LOG\"\n",
+        )
+        .expect("write fake hpc-compose");
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755))
+            .expect("chmod fake hpc-compose");
+        let old_path = std::env::var_os("PATH").unwrap_or_default();
+        let path = format!("{}:{}", tmp.path().display(), old_path.to_string_lossy());
+
+        let output = Command::new("bash")
+            .arg("-c")
+            .arg(run_script)
+            .env("PATH", path)
+            .env("FAKE_LOG", &log_path)
+            .env("COMPOSE_FILE", "fallback.yaml")
+            .env(
+                "COMPOSE_FILES",
+                "my stack/compose.yaml\n  dir with spaces/overlay *.yaml  \n\nbase.yaml",
+            )
+            .env("SETTINGS_FILE", "")
+            .env("PROFILE", "")
+            .env("STRICT", "true")
+            .output()
+            .expect("execute Validate and lint bash step");
+        assert!(
+            output.status.success(),
+            "Validate and lint step failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let recorded: Vec<String> = fs::read_to_string(&log_path)
+            .expect("read recorded args")
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            recorded,
+            vec![
+                "validate",
+                "-f",
+                "my stack/compose.yaml",
+                "-f",
+                "dir with spaces/overlay *.yaml",
+                "-f",
+                "base.yaml",
+                "lint",
+                "-f",
+                "my stack/compose.yaml",
+                "-f",
+                "dir with spaces/overlay *.yaml",
+                "-f",
+                "base.yaml",
+            ]
+        );
+    }
+}
+
+#[test]
+fn container_toolchains_buildkit_and_dependabot_pins_stay_in_sync() {
+    let toolchain_toml = fs::read_to_string(repo_root().join("rust-toolchain.toml"))
+        .expect("read rust-toolchain.toml")
+        .parse::<Table>()
+        .expect("parse rust-toolchain.toml");
+    let rust_channel = toolchain_toml["toolchain"]["channel"]
+        .as_str()
+        .expect("rust-toolchain.toml [toolchain].channel");
+
+    let rust_image_re = regex::Regex::new(&format!(
+        r"rust:{}-slim-bookworm@sha256:([0-9a-f]{{64}})",
+        regex::escape(rust_channel)
+    ))
+    .expect("compile rust image regex");
+
+    let dockerfile = fs::read_to_string(repo_root().join("dev-cluster/Dockerfile"))
+        .expect("read dev-cluster/Dockerfile");
+    let docker_match = rust_image_re
+        .find(&dockerfile)
+        .unwrap_or_else(|| {
+            panic!(
+                "dev-cluster/Dockerfile must pin rust:{rust_channel}-slim-bookworm@sha256:<digest>"
+            )
+        })
+        .as_str();
+
+    let justfile = fs::read_to_string(repo_root().join("justfile")).expect("read justfile");
+    let just_pins = parse_justfile_version_pins(&justfile);
+    let shellcheck_version = just_pins
+        .get("SHELLCHECK_VERSION")
+        .expect("justfile SHELLCHECK_VERSION");
+    let actionlint_version = just_pins
+        .get("ACTIONLINT_VERSION")
+        .expect("justfile ACTIONLINT_VERSION");
+
+    let devcontainer_raw =
+        fs::read_to_string(repo_root().join(".devcontainer/contributor/devcontainer.json"))
+            .expect("read .devcontainer/contributor/devcontainer.json");
+    let devcontainer: JsonValue =
+        serde_json::from_str(&devcontainer_raw).expect("parse contributor devcontainer.json");
+    assert_eq!(
+        devcontainer["image"].as_str(),
+        Some(docker_match),
+        ".devcontainer/contributor/devcontainer.json image must match dev-cluster/Dockerfile ({docker_match})"
+    );
+    let post_create = devcontainer["postCreateCommand"]
+        .as_str()
+        .expect("contributor devcontainer postCreateCommand");
+    assert!(
+        post_create.contains("cargo install just --locked --version ")
+            && post_create.contains(&format!("sc_ver={shellcheck_version}"))
+            && post_create.contains("sha256sum --check --strict"),
+        "contributor devcontainer must pin just and checksum-verify shellcheck {shellcheck_version}"
+    );
+
+    let sandbox_raw = fs::read_to_string(repo_root().join(".devcontainer/sandbox.json"))
+        .expect("read .devcontainer/sandbox.json");
+    let sandbox: JsonValue = serde_json::from_str(&sandbox_raw).expect("parse sandbox.json");
+    let dockerfile_extra = sandbox["dockerfileExtra"]
+        .as_str()
+        .expect("sandbox dockerfileExtra");
+    assert!(
+        dockerfile_extra.contains("cargo install just --locked --version ")
+            && dockerfile_extra.contains(&format!("sc_ver={shellcheck_version}"))
+            && dockerfile_extra.contains(&format!("version={actionlint_version}"))
+            && !dockerfile_extra.contains("_checksums.txt")
+            && dockerfile_extra
+                .contains("8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"),
+        ".devcontainer/sandbox.json must pin just, shellcheck {shellcheck_version}, and actionlint {actionlint_version} SHA-256 directly"
+    );
+
+    let devcluster_workflow =
+        fs::read_to_string(repo_root().join(".github/workflows/dev-cluster.yml"))
+            .expect("read dev-cluster.yml");
+    let buildkit_re = regex::Regex::new(
+        r"image=mirror\.gcr\.io/moby/buildkit:v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}",
+    )
+    .expect("compile buildkit digest regex");
+    assert!(
+        buildkit_re.is_match(&devcluster_workflow),
+        ".github/workflows/dev-cluster.yml must digest-pin the BuildKit image with @sha256:"
+    );
+
+    let dependabot_raw = fs::read_to_string(repo_root().join(".github/dependabot.yml"))
+        .expect("read dependabot.yml");
+    let dependabot: serde_norway::Value =
+        serde_norway::from_str(&dependabot_raw).expect("parse dependabot.yml");
+    let updates: BTreeSet<(&str, &str)> = dependabot["updates"]
+        .as_sequence()
+        .expect("dependabot updates")
+        .iter()
+        .filter_map(|entry| {
+            Some((
+                entry["package-ecosystem"].as_str()?,
+                entry["directory"].as_str()?,
+            ))
+        })
+        .collect();
+    for expected in [
+        ("cargo", "/"),
+        ("cargo", "/companions/hpc-compose-bar"),
+        ("cargo", "/companions/hpc-compose-mcp"),
+        ("cargo", "/fuzz"),
+        ("docker", "/dev-cluster"),
+        ("docker", "/.devcontainer/contributor"),
+        ("npm", "/tools/docs-qa"),
+    ] {
+        assert!(
+            updates.contains(&expected),
+            ".github/dependabot.yml must monitor {expected:?}; got {updates:?}"
+        );
+    }
 }
 
 /// Extracts an explicitly pinned integer schema version from an output schema

@@ -1,6 +1,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 export PYTHONDONTWRITEBYTECODE := "1"
 export CARGO_TARGET_DIR := env("CARGO_TARGET_DIR", justfile_directory() / "target")
+export PATH := justfile_directory() / "tools/docs-qa/node_modules/.bin:" + env("PATH")
 
 RUST_TOOLCHAIN_VERSION := "1.100.1"
 MDBOOK_VERSION := "0.5.4"
@@ -604,7 +605,7 @@ bootstrap-docs-tools: (_require-tools "cargo" "npm")
     cargo install mdbook --locked --version "{{MDBOOK_VERSION}}"
     cargo install lychee --locked --version "{{LYCHEE_VERSION}}"
     cargo install typos-cli --locked --version "{{TYPOS_VERSION}}"
-    npm install --global "pa11y-ci@{{PA11Y_CI_VERSION}}" "markdownlint-cli2@{{MARKDOWNLINT_CLI2_VERSION}}"
+    npm ci --prefix tools/docs-qa
 
 # Bump the project version atomically across Cargo manifests, citation/metadata
 # files, skill metadata, and docs, refresh lockfiles, and regenerate man pages

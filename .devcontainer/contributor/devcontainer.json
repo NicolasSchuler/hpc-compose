@@ -1,12 +1,12 @@
 {
   "name": "hpc-compose (contributor & artifact evaluation)",
-  "image": "rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc",
+  "image": "rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a",
   "features": {
     "ghcr.io/devcontainers/features/node:1": {
       "version": "24"
     }
   },
-  "postCreateCommand": "set -eu; apt-get update && apt-get install -y --no-install-recommends git procps python3 curl rsync openssh-client tmux shellcheck ca-certificates && rm -rf /var/lib/apt/lists/*; rustup show active-toolchain; command -v just >/dev/null 2>&1 || cargo install just --locked",
+  "postCreateCommand": "set -eu; apt-get update && apt-get install -y --no-install-recommends git procps python3 curl rsync openssh-client tmux xz-utils ca-certificates && rm -rf /var/lib/apt/lists/*; rustup show active-toolchain; command -v just >/dev/null 2>&1 || cargo install just --locked --version 1.60.0; case \"$(uname -m)\" in x86_64) sc_arch=x86_64; sc_sha=28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754 ;; aarch64) sc_arch=aarch64; sc_sha=ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491 ;; *) echo 'unsupported shellcheck architecture' >&2; exit 1 ;; esac; sc_ver=0.12.0; tmp=\"$(mktemp -d)\"; curl -fsSL -o \"${tmp}/shellcheck.tar.xz\" \"https://github.com/koalaman/shellcheck/releases/download/v${sc_ver}/shellcheck-v${sc_ver}.linux.${sc_arch}.tar.xz\"; echo \"${sc_sha}  ${tmp}/shellcheck.tar.xz\" | sha256sum --check --strict; tar -xJf \"${tmp}/shellcheck.tar.xz\" -C \"${tmp}\"; install -m 0755 \"${tmp}/shellcheck-v${sc_ver}/shellcheck\" /usr/local/bin/shellcheck; rm -rf \"${tmp}\"",
   "containerEnv": {
     "PYTHONDONTWRITEBYTECODE": "1"
   },
