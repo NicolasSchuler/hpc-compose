@@ -560,7 +560,7 @@ def check_mcp_protocol_and_errors(project):
 
 
 def check_swift_design_palette_parity():
-    """Verify Swift DesignPaletteHex constants in Models.swift match schema/design-tokens.json (ARCH-22)."""
+    """Verify Swift DesignPaletteHex constants in Models.swift match schema/design-tokens.json."""
     tokens = json.loads((ROOT / "schema/design-tokens.json").read_text())
     models_src = (BAR_DIR / "macos/Sources/HpcComposeBarCore/Models.swift").read_text()
 
@@ -654,13 +654,13 @@ def check_bar_snapshot_schema_parity():
 
 
 def _parse_rust_safe_next_subcommand_spec():
-    src = (BAR_DIR / "src/fetch_guard.rs").read_text()
+    src = (BAR_DIR / "src/fetch_guard/next_command.rs").read_text()
     match = re.search(
         r"fn safe_next_subcommand_spec\b.*?match subcmd \{(.*?)\n        _ => None,",
         src,
         re.DOTALL,
     )
-    assert match, "missing safe_next_subcommand_spec in fetch_guard.rs"
+    assert match, "missing safe_next_subcommand_spec in fetch_guard/next_command.rs"
     arms_src = match.group(1)
     specs = {}
     arm_re = re.compile(
@@ -714,7 +714,7 @@ def check_safe_next_subcommand_spec_against_core_cli():
         "export-cast",
         "tmux",
     }
-    # `debug --preflight` is an intentional diagnostic check explicitly tested by fetch_guard.rs.
+    # `debug --preflight` is an intentional diagnostic check explicitly tested by fetch_guard.
     allowed_non_readonly_override_flags = {("debug", "preflight")}
 
     for subcmd, (val_flags, bool_flags, max_pos) in specs.items():

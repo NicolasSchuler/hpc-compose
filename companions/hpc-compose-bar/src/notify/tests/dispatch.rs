@@ -148,9 +148,9 @@ fn dispatch_in_quiet_hours_releases_no_alert_and_a_burst_is_released_as_one() {
         "{}",
         picked[0].1.body
     );
-    let swift_models = include_str!("../../../macos/Sources/HpcComposeBarCore/Models.swift");
+    let swift_alerts = include_str!("../../../macos/Sources/HpcComposeBarCore/AlertModels.swift");
     assert!(
-        swift_models
+        swift_alerts
             .contains(r#"kindsWithoutBanner: Set<String> = ["job.ready", "session.reconnected"]"#),
         "the macOS app's kinds without a banner must equal CONFIRMING_ALERT_KINDS"
     );
