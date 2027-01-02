@@ -34,7 +34,7 @@ impl Default for AnomalyGateConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AttentionLevel {
     Ok,
     Running,
@@ -58,7 +58,7 @@ impl AttentionLevel {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AnomalyEventKind {
     PhaseOverrun,
     PhaseTooShort,
@@ -75,7 +75,7 @@ impl AnomalyEventKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum WakeTrigger {
     AttentionActionRequired,
     AttentionFailed,
@@ -105,7 +105,7 @@ impl fmt::Display for WakeTrigger {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct WakeKey {
     pub(crate) job_id: String,
     pub(crate) trigger: WakeTrigger,

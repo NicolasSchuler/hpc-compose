@@ -52,7 +52,7 @@ impl DraftCacheKey {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct ExtractLimits {
     pub(crate) max_bytes: usize,
     pub(crate) max_points: usize,

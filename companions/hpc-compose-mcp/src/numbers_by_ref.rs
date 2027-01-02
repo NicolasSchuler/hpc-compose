@@ -361,15 +361,16 @@ fn check_citation_coverage(
             "{}: partial-coverage {} must be marked as lower bound (≥)",
             citation.token, citation.json_pointer
         ));
-    } else if let Some(target) = phase_total_target(&citation.json_pointer) {
-        check_phase_total_coverage(
+    } else if !formatted_marks_lower_bound
+        && let Some(target) = phase_total_target(&citation.json_pointer)
+        && let Some(violation) = check_phase_total_coverage(
             citation,
             root,
             target,
-            ctx,
-            formatted_marks_lower_bound,
-            coverage_violations,
-        );
+            ctx.summary_lower_bound || !ctx.supports_alloc,
+        )
+    {
+        coverage_violations.push(violation);
     }
 }
 
@@ -377,47 +378,34 @@ fn check_phase_total_coverage(
     citation: &EvidenceCitation,
     root: &JsonValue,
     target: PhaseTotalTarget<'_>,
-    ctx: SummaryCoverageContext,
-    formatted_marks_lower_bound: bool,
-    coverage_violations: &mut Vec<String>,
-) {
-    if formatted_marks_lower_bound {
-        return;
-    }
+    inherited_lower_bound: bool,
+) -> Option<String> {
     match target {
         PhaseTotalTarget::PhaseRow(prefix) => {
-            if let Some(phase) = root.pointer(prefix)
-                && (ctx.summary_lower_bound
-                    || !ctx.supports_alloc
-                    || phase_row_is_lower_bound(phase))
-            {
-                coverage_violations.push(format!(
+            let phase = root.pointer(prefix)?;
+            (inherited_lower_bound || phase_row_is_lower_bound(phase)).then(|| {
+                format!(
                     "{}: partial-coverage phase total {} must be marked as lower bound (≥)",
                     citation.token, citation.json_pointer
-                ));
-            }
+                )
+            })
         }
         PhaseTotalTarget::Conservation(report_prefix) => {
-            if let Some(report) = root.pointer(report_prefix) {
-                let any_phase_lower_bound = report
-                    .get("phases")
-                    .and_then(JsonValue::as_array)
-                    .is_some_and(|rows| rows.iter().any(phase_row_is_lower_bound));
-                let has_partial_residual = report
-                    .pointer("/conservation/partial_coverage_residual_gpu_energy_wh")
-                    .and_then(JsonValue::as_f64)
-                    .is_some_and(|v| v > 0.0);
-                if ctx.summary_lower_bound
-                    || !ctx.supports_alloc
-                    || any_phase_lower_bound
-                    || has_partial_residual
-                {
-                    coverage_violations.push(format!(
-                        "{}: partial-coverage phase conservation total {} must be marked as lower bound (≥)",
-                        citation.token, citation.json_pointer
-                    ));
-                }
-            }
+            let report = root.pointer(report_prefix)?;
+            let any_phase_lower_bound = report
+                .get("phases")
+                .and_then(JsonValue::as_array)
+                .is_some_and(|rows| rows.iter().any(phase_row_is_lower_bound));
+            let has_partial_residual = report
+                .pointer("/conservation/partial_coverage_residual_gpu_energy_wh")
+                .and_then(JsonValue::as_f64)
+                .is_some_and(|v| v > 0.0);
+            (inherited_lower_bound || any_phase_lower_bound || has_partial_residual).then(|| {
+                format!(
+                    "{}: partial-coverage phase conservation total {} must be marked as lower bound (≥)",
+                    citation.token, citation.json_pointer
+                )
+            })
         }
     }
 }
