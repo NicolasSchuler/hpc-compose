@@ -1035,3 +1035,30 @@ fn hpc008_flags_only_inconsistent_task_geometry() {
     assert_eq!(findings[0].code, "HPC008");
     assert_eq!(findings[0].level, crate::findings::LintLevel::Warning);
 }
+
+#[test]
+fn conflict_scope_formats_allocation_single_node_and_node_range_cleanly() {
+    assert_eq!(
+        ConflictScope::Allocation.describe(),
+        "across the allocation"
+    );
+    assert_eq!(
+        ConflictScope::Allocation.limitation_scope(),
+        LimitationScope::Total
+    );
+    assert_eq!(
+        ConflictScope::SingleNode(0).describe(),
+        "on allocation node index 0"
+    );
+    assert_eq!(
+        ConflictScope::SingleNode(3).limitation_scope(),
+        LimitationScope::PerNode
+    );
+    assert_eq!(
+        ConflictScope::NodeRange { start: 1, end: 4 }.describe(),
+        "on each allocation node index 1-4"
+    );
+    assert!(ConflictScope::Allocation < ConflictScope::SingleNode(0));
+    assert!(ConflictScope::SingleNode(2) < ConflictScope::SingleNode(10));
+    assert!(ConflictScope::SingleNode(10) < ConflictScope::NodeRange { start: 0, end: 1 });
+}

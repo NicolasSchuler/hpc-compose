@@ -16,68 +16,257 @@ use limitations::{LimitationContext, Limitations, Reason};
 
 /// Analyze declarations only: no environment, filesystem, or scheduler reads.
 pub(crate) fn analyze(runtime: &RuntimePlan, profile: Option<&ClusterProfile>) -> StaticAnalysis {
-    let mut result = StaticAnalysis::default();
-    let mut limitations = Limitations::default();
-    let mut reported = BTreeMap::new();
-    lint_task_geometry(runtime, &mut result.findings);
-    let check_missing_gpu = any_gpu_declared(runtime);
-    let allocation = allocation_requests(runtime, check_missing_gpu, &mut limitations);
-    let requests = runtime
-        .ordered_services
-        .iter()
-        .map(|service| service_requests(runtime, service, check_missing_gpu, &mut limitations))
-        .collect::<Vec<_>>();
-    let mut active = Vec::<usize>::new();
-    for (index, service) in runtime.ordered_services.iter().enumerate() {
-        // Only a successful-completion wait proves an earlier step has stopped.
-        // A restart replaces that step; it does not add another launch here.
-        active.retain(|&previous| {
-            !service.depends_on.iter().any(|dependency| {
-                dependency.condition == DependencyCondition::ServiceCompletedSuccessfully
-                    && dependency.name == runtime.ordered_services[previous].name
-            })
-        });
-        active.push(index);
-        for resource in [Resource::Cpu, Resource::Gpu] {
-            compare_nodes(
-                runtime,
-                service,
-                &active,
-                &requests,
-                allocation.get(resource),
-                resource,
-                &mut result.findings,
-                &mut limitations,
-                &mut reported,
-            );
-            compare_total(
-                runtime,
-                service,
-                &active,
-                &requests,
-                allocation.get(resource),
-                resource,
-                &mut result.findings,
-                &mut limitations,
-                &mut reported,
-            );
-        }
-        check_openmp(
+    ResourceAnalyzer::analyze(runtime, profile)
+}
+
+struct ResourceAnalyzer<'a> {
+    runtime: &'a RuntimePlan,
+    requests: Vec<Requests>,
+    findings: Vec<LintFinding>,
+    limitations: Limitations,
+    reported: BTreeMap<ConflictKey, ReportedConflict>,
+}
+
+impl<'a> ResourceAnalyzer<'a> {
+    fn analyze(runtime: &'a RuntimePlan, profile: Option<&ClusterProfile>) -> StaticAnalysis {
+        let mut findings = Vec::new();
+        let mut limitations = Limitations::default();
+        lint_task_geometry(runtime, &mut findings);
+        let check_missing_gpu = any_gpu_declared(runtime);
+        let allocation = allocation_requests(runtime, check_missing_gpu, &mut limitations);
+        let requests = runtime
+            .ordered_services
+            .iter()
+            .map(|service| service_requests(runtime, service, check_missing_gpu, &mut limitations))
+            .collect::<Vec<_>>();
+
+        let mut analyzer = Self {
             runtime,
-            service,
-            profile,
-            &mut result.findings,
-            &mut limitations,
-        );
-        check_sleep_readiness(runtime, service, &mut result.findings);
+            requests,
+            findings,
+            limitations,
+            reported: BTreeMap::new(),
+        };
+        let mut active = Vec::<usize>::new();
+        for (index, service) in runtime.ordered_services.iter().enumerate() {
+            // Only a successful-completion wait proves an earlier step has stopped.
+            // A restart replaces that step; it does not add another launch here.
+            active.retain(|&previous| {
+                !service.depends_on.iter().any(|dependency| {
+                    dependency.condition == DependencyCondition::ServiceCompletedSuccessfully
+                        && dependency.name == runtime.ordered_services[previous].name
+                })
+            });
+            active.push(index);
+            for resource in [Resource::Cpu, Resource::Gpu] {
+                analyzer.compare_nodes(index, &active, allocation.get(resource), resource);
+                analyzer.compare_total(index, &active, allocation.get(resource), resource);
+            }
+            check_openmp(
+                runtime,
+                service,
+                profile,
+                &mut analyzer.findings,
+                &mut analyzer.limitations,
+            );
+            check_sleep_readiness(runtime, service, &mut analyzer.findings);
+        }
+
+        StaticAnalysis {
+            findings: analyzer.findings,
+            limitations: analyzer
+                .limitations
+                .summaries
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            limitation_details: analyzer.limitations.details.into_iter().collect(),
+        }
     }
-    result.limitations = limitations
-        .summaries
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-    result.limitation_details = limitations.details.into_iter().collect();
-    result
+
+    fn compare_total(
+        &mut self,
+        launching_index: usize,
+        active: &[usize],
+        capacity: &Estimate,
+        resource: Resource,
+    ) {
+        let Some(capacity) = &capacity.total else {
+            return;
+        };
+        if active
+            .iter()
+            .any(|&index| self.requests[index].get(resource).total.is_none())
+        {
+            return;
+        }
+        self.report_excess(
+            launching_index,
+            active,
+            capacity,
+            ConflictScope::Allocation,
+            resource,
+        );
+    }
+
+    fn compare_nodes(
+        &mut self,
+        launching_index: usize,
+        active: &[usize],
+        capacity: &Estimate,
+        resource: Resource,
+    ) {
+        let Some(capacity) = &capacity.per_node else {
+            return;
+        };
+        // Analyze intervals with identical membership; never enumerate every node
+        // of a potentially huge allocation.
+        let mut boundaries = BTreeSet::new();
+        for &index in active {
+            self.requests[index].nodes.add_boundaries(&mut boundaries);
+        }
+        let boundaries = boundaries.into_iter().collect::<Vec<_>>();
+        for interval in boundaries.windows(2) {
+            let node = interval[0];
+            let mut contributors = Vec::new();
+            let mut known = true;
+            for &index in active {
+                match self.requests[index].nodes.contains(node) {
+                    Some(false) => {}
+                    Some(true) => {
+                        if self.requests[index].get(resource).per_node.is_some() {
+                            contributors.push(index);
+                        } else {
+                            known = false;
+                            break;
+                        }
+                    }
+                    None => {
+                        known = false;
+                        break;
+                    }
+                }
+            }
+            if !known || contributors.is_empty() {
+                continue;
+            }
+            let scope = if interval[1] == node + 1 {
+                ConflictScope::SingleNode(node)
+            } else {
+                ConflictScope::NodeRange {
+                    start: node,
+                    end: interval[1] - 1,
+                }
+            };
+            self.report_excess(launching_index, &contributors, capacity, scope, resource);
+        }
+    }
+
+    fn report_excess(
+        &mut self,
+        launching_index: usize,
+        contributor_indices: &[usize],
+        capacity: &Amount,
+        scope: ConflictScope,
+        resource: Resource,
+    ) {
+        let launching = &self.runtime.ordered_services[launching_index];
+        let field = self.requests[launching_index].get(resource).field;
+        let amount_for = |index: usize| -> Option<&Amount> {
+            let estimate = self.requests[index].get(resource);
+            if scope.is_allocation() {
+                estimate.total.as_ref()
+            } else {
+                estimate.per_node.as_ref()
+            }
+        };
+        let Some(total) = contributor_indices.iter().try_fold(0_u64, |sum, &index| {
+            let amount = amount_for(index)?;
+            sum.checked_add(amount.count)
+        }) else {
+            self.limitations
+                .context(resource.code(), Some(&launching.name))
+                .record(Reason::Overflow, field, scope.limitation_scope());
+            return;
+        };
+        if total <= capacity.count {
+            return;
+        }
+        let key = ConflictKey {
+            code: resource.code(),
+            contributors: contributor_indices
+                .iter()
+                .filter_map(|&index| {
+                    let amount = amount_for(index)?;
+                    Some((
+                        self.runtime.ordered_services[index].name.clone(),
+                        amount.count,
+                    ))
+                })
+                .collect(),
+            capacity: capacity.count,
+        };
+        let previous = self
+            .reported
+            .entry(key)
+            .or_insert_with(|| ReportedConflict {
+                finding_index: self.findings.len(),
+                scopes: BTreeSet::new(),
+            });
+        // Keep all affected node scopes with the same arithmetic, while avoiding
+        // redundant total evidence and repeated warnings at unrelated launches.
+        if scope.is_allocation() && !previous.scopes.is_empty() {
+            return;
+        }
+        if !scope.is_allocation() {
+            previous.scopes.remove(&ConflictScope::Allocation);
+        }
+        if !previous.scopes.insert(scope) {
+            return;
+        }
+        let scope_text = previous
+            .scopes
+            .iter()
+            .map(|item| item.describe())
+            .collect::<Vec<_>>()
+            .join(" and ");
+        let contributions = contributor_indices
+            .iter()
+            .filter_map(|&index| {
+                let amount = amount_for(index)?;
+                let name = &self.runtime.ordered_services[index].name;
+                Some(format!("'{name}' ({})", amount.calculation))
+            })
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let launch_name = self
+            .findings
+            .get(previous.finding_index)
+            .and_then(|finding| finding.service.as_deref())
+            .unwrap_or(&launching.name);
+        let message = format!(
+            "Concurrent {} requests: at launch of '{launch_name}', potentially active services {contributions} request {total} {}s {scope_text}, exceeding the explicit allocation request of {} ({}). This compares declared requests; {}; actual utilization is unknown.",
+            resource.label(),
+            resource.label(),
+            capacity.count,
+            capacity.calculation,
+            resource.sharing_note()
+        );
+        if let Some(existing) = self.findings.get_mut(previous.finding_index) {
+            existing.message = message;
+            return;
+        }
+        self.findings.push(LintFinding::from_rule(
+            resource.rule(),
+            message,
+            Some(launching.name.clone()),
+            Some(format!("services.{}.slurm.{field}", launching.name)),
+            Some(
+                "Reduce simultaneous step requests, select disjoint node placements where appropriate, or increase the explicit allocation request. Use service_completed_successfully for one-shot services only when sequential execution fits the intended workflow."
+                    .to_string(),
+            ),
+        ));
+    }
 }
 
 /// HPC008: the total exceeds the declared maximum tasks across all nodes.
@@ -185,9 +374,40 @@ struct ConflictKey {
     capacity: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ConflictScope {
+    Allocation,
+    SingleNode(u64),
+    NodeRange { start: u64, end: u64 },
+}
+
+impl ConflictScope {
+    fn is_allocation(self) -> bool {
+        matches!(self, Self::Allocation)
+    }
+
+    fn limitation_scope(self) -> LimitationScope {
+        if self.is_allocation() {
+            LimitationScope::Total
+        } else {
+            LimitationScope::PerNode
+        }
+    }
+
+    fn describe(self) -> String {
+        match self {
+            Self::Allocation => "across the allocation".to_string(),
+            Self::SingleNode(node) => format!("on allocation node index {node}"),
+            Self::NodeRange { start, end } => {
+                format!("on each allocation node index {start}-{end}")
+            }
+        }
+    }
+}
+
 struct ReportedConflict {
     finding_index: usize,
-    scopes: BTreeSet<String>,
+    scopes: BTreeSet<ConflictScope>,
 }
 
 #[derive(Default)]
@@ -698,200 +918,6 @@ fn service_node_selection(runtime: &RuntimePlan, service: &RuntimeService) -> No
         return NodeSelection::All(placement.nodes);
     }
     NodeSelection::Unknown
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compare_total(
-    runtime: &RuntimePlan,
-    launching: &RuntimeService,
-    active: &[usize],
-    requests: &[Requests],
-    capacity: &Estimate,
-    resource: Resource,
-    findings: &mut Vec<LintFinding>,
-    limitations: &mut Limitations,
-    reported: &mut BTreeMap<ConflictKey, ReportedConflict>,
-) {
-    let Some(capacity) = &capacity.total else {
-        return;
-    };
-    let mut contributors = Vec::new();
-    for &index in active {
-        let Some(amount) = requests[index].get(resource).total.as_ref() else {
-            return;
-        };
-        contributors.push((&runtime.ordered_services[index], amount));
-    }
-    report_excess(
-        launching,
-        requests[active[active.len() - 1]].get(resource).field,
-        &contributors,
-        capacity,
-        "across the allocation",
-        resource,
-        findings,
-        limitations,
-        reported,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compare_nodes(
-    runtime: &RuntimePlan,
-    launching: &RuntimeService,
-    active: &[usize],
-    requests: &[Requests],
-    capacity: &Estimate,
-    resource: Resource,
-    findings: &mut Vec<LintFinding>,
-    limitations: &mut Limitations,
-    reported: &mut BTreeMap<ConflictKey, ReportedConflict>,
-) {
-    let Some(capacity) = &capacity.per_node else {
-        return;
-    };
-    // Analyze intervals with identical membership; never enumerate every node
-    // of a potentially huge allocation.
-    let mut boundaries = BTreeSet::new();
-    for &index in active {
-        requests[index].nodes.add_boundaries(&mut boundaries);
-    }
-    let boundaries = boundaries.into_iter().collect::<Vec<_>>();
-    for interval in boundaries.windows(2) {
-        let node = interval[0];
-        let mut contributors = Vec::new();
-        let mut known = true;
-        for &index in active {
-            match requests[index].nodes.contains(node) {
-                Some(false) => {}
-                Some(true) => {
-                    if let Some(amount) = requests[index].get(resource).per_node.as_ref() {
-                        contributors.push((&runtime.ordered_services[index], amount));
-                    } else {
-                        known = false;
-                        break;
-                    }
-                }
-                None => {
-                    known = false;
-                    break;
-                }
-            }
-        }
-        if !known || contributors.is_empty() {
-            continue;
-        }
-        let scope = if interval[1] == node + 1 {
-            format!("on allocation node index {node}")
-        } else {
-            format!("on each allocation node index {node}-{}", interval[1] - 1)
-        };
-        report_excess(
-            launching,
-            requests[active[active.len() - 1]].get(resource).field,
-            &contributors,
-            capacity,
-            &scope,
-            resource,
-            findings,
-            limitations,
-            reported,
-        );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn report_excess(
-    launching: &RuntimeService,
-    field: &str,
-    contributors: &[(&RuntimeService, &Amount)],
-    capacity: &Amount,
-    scope: &str,
-    resource: Resource,
-    findings: &mut Vec<LintFinding>,
-    limitations: &mut Limitations,
-    reported: &mut BTreeMap<ConflictKey, ReportedConflict>,
-) {
-    let Some(total) = contributors
-        .iter()
-        .try_fold(0_u64, |sum, (_, amount)| sum.checked_add(amount.count))
-    else {
-        limitations
-            .context(resource.code(), Some(&launching.name))
-            .record(
-                Reason::Overflow,
-                field,
-                if scope == "across the allocation" {
-                    LimitationScope::Total
-                } else {
-                    LimitationScope::PerNode
-                },
-            );
-        return;
-    };
-    if total <= capacity.count {
-        return;
-    }
-    let key = ConflictKey {
-        code: resource.code(),
-        contributors: contributors
-            .iter()
-            .map(|(service, amount)| (service.name.clone(), amount.count))
-            .collect(),
-        capacity: capacity.count,
-    };
-    let previous = reported.entry(key).or_insert_with(|| ReportedConflict {
-        finding_index: findings.len(),
-        scopes: BTreeSet::new(),
-    });
-    // Keep all affected node scopes with the same arithmetic, while avoiding
-    // redundant total evidence and repeated warnings at unrelated launches.
-    if scope == "across the allocation" && !previous.scopes.is_empty() {
-        return;
-    }
-    if scope != "across the allocation" {
-        previous.scopes.remove("across the allocation");
-    }
-    if !previous.scopes.insert(scope.to_string()) {
-        return;
-    }
-    let scope = previous
-        .scopes
-        .iter()
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(" and ");
-    let contributions = contributors
-        .iter()
-        .map(|(service, amount)| format!("'{}' ({})", service.name, amount.calculation))
-        .collect::<Vec<_>>()
-        .join(" + ");
-    let launch_name = findings
-        .get(previous.finding_index)
-        .and_then(|finding| finding.service.as_deref())
-        .unwrap_or(&launching.name);
-    let message = format!(
-        "Concurrent {} requests: at launch of '{launch_name}', potentially active services {contributions} request {total} {}s {scope}, exceeding the explicit allocation request of {} ({}). This compares declared requests; {}; actual utilization is unknown.",
-        resource.label(),
-        resource.label(),
-        capacity.count,
-        capacity.calculation,
-        resource.sharing_note()
-    );
-    if let Some(existing) = findings.get_mut(previous.finding_index) {
-        existing.message = message;
-        return;
-    }
-    findings.push(LintFinding::from_rule(
-        resource.rule(),
-        message,
-        Some(launching.name.clone()),
-        Some(format!("services.{}.slurm.{field}", launching.name)),
-        Some(
-            "Reduce simultaneous step requests, select disjoint node placements where appropriate, or increase the explicit allocation request. Use service_completed_successfully for one-shot services only when sequential execution fits the intended workflow."
-                .to_string(),
-        ),
-    ));
 }
 
 fn positive_scalar(value: &str) -> Option<u64> {
