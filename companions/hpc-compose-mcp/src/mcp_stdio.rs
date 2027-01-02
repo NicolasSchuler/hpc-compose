@@ -433,30 +433,23 @@ impl McpSession {
                 ))
             })?,
         };
+        let mut argv = vec!["jobs".into(), "list".into()];
+        let archive_mode = self.config.archive_root.is_some();
         if let Some(root) = self.config.archive_root.as_ref() {
             if remote.is_some() {
                 return Err(ToolCallError::InvalidParams(anyhow!(
                     "remote is not permitted when server is running in offline --archive-root mode"
                 )));
             }
-            let data = list_jobs_from_archive_root(root, limit, offset)
-                .map_err(ToolCallError::Execution)?;
-            return Ok(self.record_call(
-                "fleet",
-                format!(
-                    "archive_offline root={} limit={limit} cursor={offset}",
-                    root.display()
-                ),
-                false,
-                data,
-            ));
-        }
-
-        let mut argv = vec!["jobs".into(), "list".into(), "--with-status".into()];
-        if let Some(r) = remote {
-            validate_remote_host(r).map_err(ToolCallError::InvalidParams)?;
-            argv.push("--mux-only".into());
-            argv.push(format!("--remote={r}"));
+            argv.push("--archive-root".into());
+            argv.push(root.display().to_string());
+        } else {
+            argv.push("--with-status".into());
+            if let Some(r) = remote {
+                validate_remote_host(r).map_err(ToolCallError::InvalidParams)?;
+                argv.push("--mux-only".into());
+                argv.push(format!("--remote={r}"));
+            }
         }
         argv.push("--format".into());
         argv.push("json".into());
@@ -474,7 +467,7 @@ impl McpSession {
             .and_then(JsonValue::as_array)
             .cloned()
             .unwrap_or_default();
-        let scoped_jobs: Vec<JsonValue> = if remote.is_some() {
+        let scoped_jobs: Vec<JsonValue> = if remote.is_some() || archive_mode {
             raw_jobs
         } else {
             raw_jobs
@@ -499,7 +492,12 @@ impl McpSession {
             jobs.push(compact);
         }
 
-        let scan_root = if remote.is_some() {
+        let scan_root = if let Some(root) = self.config.archive_root.as_ref() {
+            raw_data
+                .get("scan_root")
+                .cloned()
+                .unwrap_or_else(|| json!(root.canonicalize().unwrap_or_else(|_| root.clone())))
+        } else if remote.is_some() {
             raw_data
                 .get("scan_root")
                 .cloned()
@@ -509,6 +507,9 @@ impl McpSession {
         };
         let mut payload = serde_json::Map::new();
         payload.insert("schema_version".into(), json!(1));
+        if archive_mode {
+            payload.insert("mode".into(), json!("archive_offline"));
+        }
         payload.insert("scan_root".into(), scan_root);
         payload.insert("total".into(), json!(total));
         payload.insert("returned".into(), json!(jobs.len()));
@@ -2018,228 +2019,6 @@ fn scrub_fleet_error_log_lines(data: &mut JsonValue) -> bool {
     included_log_text
 }
 
-fn list_jobs_from_archive_root(
-    archive_root: &Path,
-    limit: usize,
-    offset: usize,
-) -> Result<JsonValue> {
-    let canonical_root = archive_root.canonicalize().with_context(|| {
-        format!(
-            "failed to canonicalize archive_root {}",
-            archive_root.display()
-        )
-    })?;
-    if !canonical_root.is_dir() {
-        bail!(
-            "archive_root '{}' is not a directory",
-            canonical_root.display()
-        );
-    }
-
-    let mut record_paths: Vec<PathBuf> = Vec::new();
-    for jobs_dir in [
-        canonical_root.join(".hpc-compose").join("jobs"),
-        canonical_root.join("jobs"),
-    ] {
-        if let Ok(entries) = fs::read_dir(&jobs_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                    record_paths.push(path);
-                }
-            }
-        }
-    }
-    if canonical_root.join("record.json").exists() {
-        record_paths.push(canonical_root.join("record.json"));
-    }
-    if let Ok(entries) = fs::read_dir(&canonical_root) {
-        for entry in entries.flatten() {
-            let candidate = entry.path().join("record.json");
-            if candidate.exists() {
-                record_paths.push(candidate);
-            }
-        }
-    }
-
-    let mut by_job_id: BTreeMap<String, (u64, JsonValue)> = BTreeMap::new();
-    for path in record_paths {
-        let Ok(confined) = validate_confined_regular_file(&canonical_root, &path) else {
-            continue;
-        };
-        let Ok(raw) = fs::read_to_string(&confined) else {
-            continue;
-        };
-        let Ok(rec) = serde_json::from_str::<JsonValue>(&raw) else {
-            continue;
-        };
-        let Some(job_id) = rec.get("job_id").and_then(JsonValue::as_str) else {
-            continue;
-        };
-        if validate_job_id(job_id).is_err() {
-            continue;
-        }
-        let submitted_at = rec
-            .get("submitted_at")
-            .and_then(JsonValue::as_u64)
-            .unwrap_or(0);
-        let kind = rec
-            .get("kind")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("main");
-        let backend = rec
-            .get("backend")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("slurm");
-        let wall_limit_seconds = rec
-            .pointer("/requested_walltime/seconds")
-            .and_then(JsonValue::as_u64);
-        let display_name = extract_archive_display_name(&rec);
-
-        let mut scheduler_state: Option<String> = None;
-        let mut wall_elapsed_seconds: Option<u64> = None;
-        let mut runtime_present = false;
-        for runtime_dir in [
-            canonical_root.join(".hpc-compose").join(job_id),
-            canonical_root.join(job_id),
-        ] {
-            if let Ok(canon_dir) = runtime_dir.canonicalize()
-                && canon_dir.starts_with(&canonical_root)
-                && canon_dir.is_dir()
-            {
-                runtime_present = true;
-                let state_path = canon_dir.join("state.json");
-                if let Ok(confined_state) =
-                    validate_confined_regular_file(&canonical_root, &state_path)
-                    && let Ok(state_raw) = fs::read_to_string(&confined_state)
-                    && let Ok(state_json) = serde_json::from_str::<JsonValue>(&state_raw)
-                {
-                    scheduler_state = state_json
-                        .get("job_status")
-                        .and_then(JsonValue::as_str)
-                        .map(|s| s.to_ascii_uppercase());
-                    if let (Some(start), Some(end)) = (
-                        state_json.get("job_started_at").and_then(JsonValue::as_u64),
-                        state_json
-                            .get("job_finished_at")
-                            .and_then(JsonValue::as_u64),
-                    ) {
-                        wall_elapsed_seconds = Some(end.saturating_sub(start));
-                    }
-                }
-                break;
-            }
-        }
-
-        let mut entry = serde_json::Map::new();
-        entry.insert("job_id".into(), json!(job_id));
-        if let Some(name) = display_name {
-            entry.insert("display_name".into(), json!(name));
-        }
-        entry.insert("kind".into(), json!(kind));
-        entry.insert("backend".into(), json!(backend));
-        entry.insert("submitted_at".into(), json!(submitted_at));
-        if let Some(state) = scheduler_state {
-            entry.insert("scheduler_state".into(), json!(state));
-        }
-        if let Some(elapsed) = wall_elapsed_seconds {
-            entry.insert("wall_elapsed_seconds".into(), json!(elapsed));
-        }
-        if let Some(limit_s) = wall_limit_seconds {
-            entry.insert("wall_limit_seconds".into(), json!(limit_s));
-        }
-        entry.insert("runtime_job_root_present".into(), json!(runtime_present));
-        by_job_id
-            .entry(job_id.to_string())
-            .or_insert((submitted_at, JsonValue::Object(entry)));
-    }
-
-    let mut sorted: Vec<(String, u64, JsonValue)> = by_job_id
-        .into_iter()
-        .map(|(id, (ts, entry))| (id, ts, entry))
-        .collect();
-    sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
-    let total = sorted.len();
-    let start = offset.min(total);
-    let end = start.saturating_add(limit).min(total);
-    let truncated = end < total;
-    let next_cursor = truncated.then(|| end.to_string());
-
-    let jobs: Vec<JsonValue> = sorted
-        .into_iter()
-        .enumerate()
-        .skip(start)
-        .take(end.saturating_sub(start))
-        .map(|(idx, (_, _, mut entry))| {
-            if let Some(obj) = entry.as_object_mut() {
-                obj.insert("is_latest".to_string(), json!(idx == 0));
-            }
-            entry
-        })
-        .collect();
-
-    let mut payload = serde_json::Map::new();
-    payload.insert("schema_version".into(), json!(1));
-    payload.insert("mode".into(), json!("archive_offline"));
-    payload.insert("scan_root".into(), json!(canonical_root));
-    payload.insert("total".into(), json!(total));
-    payload.insert("returned".into(), json!(jobs.len()));
-    payload.insert("limit".into(), json!(limit));
-    payload.insert("truncated".into(), json!(truncated));
-    if let Some(cursor) = next_cursor {
-        payload.insert("next_cursor".into(), json!(cursor));
-    }
-    payload.insert("jobs".into(), JsonValue::Array(jobs));
-    Ok(JsonValue::Object(payload))
-}
-
-fn extract_archive_display_name(rec: &JsonValue) -> Option<String> {
-    if let Some(yaml) = rec.get("config_snapshot_yaml").and_then(JsonValue::as_str) {
-        let mut top_name: Option<String> = None;
-        let mut in_slurm = false;
-        let mut slurm_indent: Option<usize> = None;
-        for line in yaml.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            let indent = line.len() - line.trim_start_matches(' ').len();
-            if indent == 0 {
-                in_slurm = trimmed == "slurm:" || trimmed.starts_with("slurm: ");
-                slurm_indent = None;
-                if let Some(rest) = trimmed.strip_prefix("name:") {
-                    let val = rest.trim().trim_matches('"').trim_matches('\'').trim();
-                    if !val.is_empty() && val != "null" {
-                        top_name = Some(val.to_string());
-                    }
-                }
-                continue;
-            }
-            if in_slurm {
-                match slurm_indent {
-                    None => slurm_indent = Some(indent),
-                    Some(expected) if indent < expected => {
-                        in_slurm = false;
-                        continue;
-                    }
-                    Some(expected) if indent > expected => continue,
-                    Some(_) => {}
-                }
-                if let Some(rest) = trimmed.strip_prefix("job_name:") {
-                    let val = rest.trim().trim_matches('"').trim_matches('\'').trim();
-                    if !val.is_empty() && val != "null" {
-                        return Some(val.to_string());
-                    }
-                }
-            }
-        }
-        if top_name.is_some() {
-            return top_name;
-        }
-    }
-    short_name_from_job(rec)
-}
-
 struct LogWindow {
     lines: Vec<String>,
     bytes_read: u64,
@@ -3216,34 +2995,10 @@ mod tests {
     }
 
     #[test]
-    fn fleet_offline_archive_isolation_and_error_log_line_stripping() {
+    fn fleet_offline_archive_rejects_remote_and_strips_error_log_lines() {
         let tmp = tempfile::tempdir().unwrap();
         let archive = tmp.path().join("archive");
-        let jobs_dir = archive.join(".hpc-compose/jobs");
-        let job_dir = archive.join(".hpc-compose/5001");
-        fs::create_dir_all(&jobs_dir).unwrap();
-        fs::create_dir_all(&job_dir).unwrap();
-        fs::write(
-            jobs_dir.join("5001.json"),
-            serde_json::to_string(&json!({
-                "job_id": "5001",
-                "kind": "main",
-                "backend": "slurm",
-                "submitted_at": 1_700_000_000u64
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        fs::write(
-            jobs_dir.join("local-1730000000-26501.json"),
-            json!({"job_id": "local-1730000000-26501", "backend": "local"}).to_string(),
-        )
-        .unwrap();
-        fs::write(
-            job_dir.join("state.json"),
-            serde_json::to_string(&json!({ "job_status": "COMPLETED" })).unwrap(),
-        )
-        .unwrap();
+        fs::create_dir_all(&archive).unwrap();
 
         let mut sess = McpSession::new(McpServerConfig {
             hpc_compose_bin: "/nonexistent/must-not-run".into(),
@@ -3252,21 +3007,11 @@ mod tests {
             compose_files: Vec::new(),
             allow_log_windows: false,
         });
-        // Rejects `remote` in archive mode.
+        // Rejects `remote` in archive mode before spawning `hpc-compose`.
         assert!(
             sess.call_tool("fleet", &json!({"remote": "login01"}))
                 .is_err()
         );
-
-        // Lists jobs offline without spawning `hpc-compose`.
-        let fleet = sess.call_tool("fleet", &json!({})).unwrap();
-        assert_eq!(fleet["data"]["mode"], "archive_offline");
-        let jobs = fleet["data"]["jobs"].as_array().unwrap();
-        assert_eq!(jobs.len(), 2);
-        assert_eq!(jobs[1]["job_id"], "local-1730000000-26501");
-        assert_eq!(jobs[1]["backend"], "local");
-        assert_eq!(jobs[0]["job_id"], "5001");
-        assert_eq!(jobs[0]["scheduler_state"], "COMPLETED");
 
         // `strip_fleet_error_log_lines` removes `failure.error_log_line` in telemetry-only mode.
         let mut live_payload = json!({
@@ -3288,6 +3033,91 @@ mod tests {
             live_payload["jobs"][0]["failure"]["scheduler_state"],
             "FAILED"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fleet_archive_root_routes_through_cli_json_and_preserves_external_archive_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("local-project");
+        let archive = tmp.path().join("exported-archive");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&archive).unwrap();
+
+        let argv_log = tmp.path().join("fleet-archive-argv.txt");
+        let fake_cli = tmp.path().join("fake-archive-fleet.sh");
+        let payload = json!({
+            "schema_version": 1,
+            "scan_root": archive,
+            "jobs": [
+                {
+                    "job_id": "5001",
+                    "display_name": "train-run",
+                    "kind": "main",
+                    "is_latest": true,
+                    "submitted_at": 1_700_000_000u64,
+                    "compose_file": "/remote/cluster/exp/compose.yaml",
+                    "submit_dir": "/remote/cluster/exp",
+                    "scheduler_state": "COMPLETED",
+                    "wall_elapsed_seconds": 60u64,
+                    "wall_limit_seconds": 3600u64,
+                    "services": [{"name": "trainer", "blob": "stripped"}]
+                },
+                {
+                    "job_id": "local-1730000000-26501",
+                    "kind": "main",
+                    "is_latest": false,
+                    "submitted_at": 1_699_000_000u64,
+                    "compose_file": "/remote/cluster/demo-proj/compose.yaml",
+                    "submit_dir": "/remote/cluster/demo-proj"
+                }
+            ]
+        });
+        write_test_script(
+            &fake_cli,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat <<'EOF'\n{}\nEOF\n",
+                argv_log.display(),
+                payload
+            ),
+        );
+
+        let mut sess = McpSession::new(McpServerConfig {
+            hpc_compose_bin: fake_cli.to_str().unwrap().to_string(),
+            project_root: project,
+            archive_root: Some(archive.clone()),
+            compose_files: Vec::new(),
+            allow_log_windows: false,
+        });
+
+        let fleet = sess.call_tool("fleet", &json!({})).unwrap();
+        let recorded = fs::read_to_string(&argv_log).unwrap();
+        let recorded_args: Vec<&str> = recorded.lines().collect();
+        assert_eq!(
+            recorded_args,
+            vec![
+                "jobs",
+                "list",
+                "--archive-root",
+                &archive.display().to_string(),
+                "--format",
+                "json",
+            ]
+        );
+        assert_eq!(fleet["data"]["mode"], "archive_offline");
+        assert_eq!(fleet["data"]["scan_root"], json!(archive));
+        assert_eq!(fleet["data"]["total"], 2);
+        assert_eq!(fleet["data"]["returned"], 2);
+        let jobs = fleet["data"]["jobs"].as_array().unwrap();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0]["job_id"], "5001");
+        assert_eq!(jobs[0]["display_name"], "train-run");
+        assert_eq!(jobs[0]["scheduler_state"], "COMPLETED");
+        assert_eq!(jobs[0]["wall_elapsed_seconds"], 60);
+        assert_eq!(jobs[0]["wall_limit_seconds"], 3600);
+        assert!(jobs[0].get("services").is_none());
+        assert_eq!(jobs[1]["job_id"], "local-1730000000-26501");
+        assert_eq!(jobs[1]["display_name"], "demo-proj");
     }
 
     #[cfg(unix)]
@@ -3995,26 +3825,32 @@ echo '{"schema_version":1,"jobs":[{"job_id":"78","failure":{"scheduler_state":"F
                 .is_none()
         );
 
-        // Archive mode pagination also respects limit and cursor.
+        // Archive mode pagination also routes via CLI JSON and respects limit and cursor.
         let arch_dir = tmp.path().join("arch-pages");
-        let arch_jobs = arch_dir.join(".hpc-compose/jobs");
-        fs::create_dir_all(&arch_jobs).unwrap();
-        for (id, ts) in [("5001", 10u64), ("5002", 20u64), ("5003", 30u64)] {
-            fs::write(
-                arch_jobs.join(format!("{id}.json")),
-                json!({"job_id": id, "kind": "main", "backend": "slurm", "submitted_at": ts})
-                    .to_string(),
-            )
-            .unwrap();
-        }
+        fs::create_dir_all(&arch_dir).unwrap();
+        let fake_arch_cli = tmp.path().join("fake-fleet-arch-pages.sh");
+        let arch_payload = json!({
+            "schema_version": 1,
+            "scan_root": arch_dir,
+            "jobs": [
+                {"job_id": "5003", "kind": "main", "submitted_at": 30u64, "is_latest": true},
+                {"job_id": "5002", "kind": "main", "submitted_at": 20u64, "is_latest": false},
+                {"job_id": "5001", "kind": "main", "submitted_at": 10u64, "is_latest": false}
+            ]
+        });
+        write_test_script(
+            &fake_arch_cli,
+            &format!("#!/bin/sh\ncat <<'EOF'\n{}\nEOF\n", arch_payload),
+        );
         let mut arch_sess = McpSession::new(McpServerConfig {
-            hpc_compose_bin: "/nonexistent/must-not-run".into(),
+            hpc_compose_bin: fake_arch_cli.to_str().unwrap().to_string(),
             project_root: tmp.path().to_path_buf(),
             archive_root: Some(arch_dir),
             compose_files: Vec::new(),
             allow_log_windows: false,
         });
         let a1 = arch_sess.call_tool("fleet", &json!({"limit": 2})).unwrap();
+        assert_eq!(a1["data"]["mode"], "archive_offline");
         assert_eq!(a1["data"]["total"], 3);
         assert_eq!(a1["data"]["returned"], 2);
         assert_eq!(a1["data"]["truncated"], true);
@@ -4025,6 +3861,7 @@ echo '{"schema_version":1,"jobs":[{"job_id":"78","failure":{"scheduler_state":"F
         let a2 = arch_sess
             .call_tool("fleet", &json!({"limit": 2, "cursor": "2"}))
             .unwrap();
+        assert_eq!(a2["data"]["mode"], "archive_offline");
         assert_eq!(a2["data"]["total"], 3);
         assert_eq!(a2["data"]["returned"], 1);
         assert_eq!(a2["data"]["truncated"], false);
@@ -5130,35 +4967,12 @@ esac
     }
 
     #[test]
-    fn archive_listing_display_name_and_service_log_resolution_cover_all_layouts() {
+    fn service_log_resolution_and_confined_paths_cover_all_layouts() {
         let tmp = tempfile::tempdir().unwrap();
-
-        // Missing archive_root and non-directory archive_root return errors.
-        assert!(list_jobs_from_archive_root(&tmp.path().join("nope"), 10, 0).is_err());
-        let plain_file = tmp.path().join("not_a_dir");
-        fs::write(&plain_file, "x").unwrap();
-        assert!(list_jobs_from_archive_root(&plain_file, 10, 0).is_err());
-
-        // Build an archive with:
-        // - root `record.json` (job 100) with `config_snapshot_yaml` containing `slurm.job_name`
-        // - `<job>/record.json` (job 200) with `state.json` elapsed time & `requested_walltime`
-        // - `.hpc-compose/jobs/` containing invalid JSON, missing job_id, invalid job_id, and valid job 300
         let archive = tmp.path().join("arch");
         fs::create_dir_all(archive.join(".hpc-compose/jobs")).unwrap();
         fs::create_dir_all(archive.join("200/logs")).unwrap();
-        fs::create_dir_all(archive.join("300/logs")).unwrap();
 
-        fs::write(
-            archive.join("record.json"),
-            serde_json::to_string(&json!({
-                "job_id": "100",
-                "submitted_at": 1000,
-                "config_snapshot_yaml": "# comment\n\nname: top-fallback\nslurm:\n  nested:\n    deep: 1\n  job_name: 'slurm-name'\n",
-                "service_logs": { "web": "200/logs/from_rel.log" }
-            }))
-            .unwrap(),
-        )
-        .unwrap();
         fs::write(
             archive.join("200/record.json"),
             serde_json::to_string(&json!({
@@ -5174,63 +4988,9 @@ esac
             .unwrap(),
         )
         .unwrap();
-        fs::write(
-            archive.join("200/state.json"),
-            serde_json::to_string(&json!({
-                "job_status": "completed",
-                "job_started_at": 2010,
-                "job_finished_at": 2070
-            }))
-            .unwrap(),
-        )
-        .unwrap();
         fs::write(archive.join("200/logs/custom_api.log"), "ok\n").unwrap();
         fs::write(archive.join("200/logs/moved_svc.log"), "moved\n").unwrap();
         fs::write(archive.join("200/logs/from_rel.log"), "rel\n").unwrap();
-
-        fs::write(archive.join(".hpc-compose/jobs/bad.json"), "{broken").unwrap();
-        fs::write(
-            archive.join(".hpc-compose/jobs/noid.json"),
-            r#"{"submitted_at": 1}"#,
-        )
-        .unwrap();
-        fs::write(
-            archive.join(".hpc-compose/jobs/badid.json"),
-            r#"{"job_id": "../escape"}"#,
-        )
-        .unwrap();
-        fs::write(
-            archive.join(".hpc-compose/jobs/300.json"),
-            serde_json::to_string(&json!({
-                "job_id": "300",
-                "submitted_at": 3000,
-                "compose_file": "/work/demo-proj/compose.yaml"
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-
-        let listed = list_jobs_from_archive_root(&archive, 10, 0).unwrap();
-        let jobs = listed["jobs"].as_array().unwrap();
-        assert_eq!(jobs.len(), 3);
-        assert_eq!(jobs[0]["job_id"], "300");
-        assert_eq!(jobs[0]["is_latest"], true);
-        assert_eq!(jobs[0]["display_name"], "demo-proj");
-        assert_eq!(jobs[1]["job_id"], "200");
-        assert_eq!(jobs[1]["display_name"], "train-v1");
-        assert_eq!(jobs[1]["wall_elapsed_seconds"], 60);
-        assert_eq!(jobs[1]["wall_limit_seconds"], 3600);
-        assert_eq!(jobs[2]["job_id"], "100");
-        assert_eq!(jobs[2]["display_name"], "slurm-name");
-
-        // `extract_archive_display_name` fallback to top-level `name:` when `slurm` block has no `job_name`.
-        let top_only = json!({
-            "config_snapshot_yaml": "name: \"fallback-top\"\nslurm:\n  partition: gpu\nother:\n  x: 1\n"
-        });
-        assert_eq!(
-            extract_archive_display_name(&top_only).as_deref(),
-            Some("fallback-top")
-        );
 
         // `resolve_service_log_path` resolves recorded absolute path, recorded remote basename
         // in archive_root, and recorded relative path.

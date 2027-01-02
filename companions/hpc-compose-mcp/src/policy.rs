@@ -407,6 +407,27 @@ mod tests {
         verify_embedded_policy_tiers().expect("embedded policy tiers valid");
         assert!(verify_compiled_argv(&["status".into(), "--format".into(), "json".into()]).is_ok());
         assert!(verify_compiled_argv(&["jobs".into(), "list".into()]).is_ok());
+        assert!(
+            verify_compiled_argv(&[
+                "jobs".into(),
+                "list".into(),
+                "--archive-root".into(),
+                "/tmp/archive".into(),
+                "--format".into(),
+                "json".into(),
+            ])
+            .is_ok()
+        );
+        assert!(
+            verify_compiled_argv(&[
+                "jobs".into(),
+                "list".into(),
+                "--archive-root=/tmp/archive".into(),
+                "--format".into(),
+                "json".into(),
+            ])
+            .is_ok()
+        );
         let doctor_argv: Vec<String> = vec![
             "doctor".into(),
             "phases".into(),
