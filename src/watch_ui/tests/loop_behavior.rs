@@ -835,3 +835,337 @@ fn restart_writes_a_request_for_local_and_slurm_jobs() {
         1
     );
 }
+
+#[test]
+fn run_watch_archive_ui_rejects_unknown_service_after_guard_entry_as_post_entry_error() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let record = write_local_watch_job(tmpdir.path(), "COMPLETED", None);
+    let mut prefs = test_prefs();
+    prefs.archive_root = Some(tmpdir.path().to_path_buf());
+
+    let err =
+        crate::watch_ui::app::run_watch_archive_ui(record, Some("nonexistent-service"), 20, prefs)
+            .expect_err("unknown service fails archive watch");
+    assert!(
+        is_post_entry_watch_error(&err),
+        "failure after TerminalGuard::enter must be marked post-entry: {err:#}"
+    );
+    assert!(err.to_string().contains("nonexistent-service"), "{err:#}");
+    assert!(
+        !TERMINAL_RESTORE_ARMED.load(Ordering::SeqCst),
+        "TerminalGuard must disarm on error exit"
+    );
+}
+
+#[test]
+fn exit_target_lines_formats_unswitched_command_hint_without_job_qualifier() {
+    let state = WatchHarness::new(sample_snapshot()).run([]).result.state;
+    let result = WatchLoopResult {
+        outcome: WatchOutcome::Completed(completed(sample_snapshot()).scheduler),
+        command_hint: Some("hpc-compose stats --job-id 12345".into()),
+        hint_job: None,
+        exit_tail: None,
+        targets: None,
+        state,
+    };
+    assert_eq!(
+        exit_target_lines(&result),
+        vec!["next command: hpc-compose stats --job-id 12345"]
+    );
+}
+
+#[test]
+fn watch_loop_keeps_current_session_when_job_switch_fails() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let first = write_local_watch_job_as(tmpdir.path(), "local-ok", "COMPLETED", None);
+    let options = missing_scheduler_options();
+    let snapshot =
+        build_ps_snapshot_with_status(&first.compose_file, Some(&first.job_id), &options, None)
+            .expect("snapshot");
+
+    // A second tracked Slurm job whose record cannot be loaded because its
+    // compose file does not exist and Slurm binaries are missing.
+    let mut broken_record = first.clone();
+    broken_record.job_id = "slurm-broken".into();
+    broken_record.backend = SubmissionBackend::Slurm;
+    broken_record.compose_file = tmpdir.path().join("missing-compose.yaml");
+
+    // Archive mode without `archive_root` causes `switch_config`'s observation
+    // load to return an error, exercising the failed-switch recovery path.
+    let mut harness = WatchHarness::new(snapshot);
+    harness.prefs.archive_mode = true;
+    harness.prefs.archive_root = None;
+    harness.jobs = vec![
+        listed(&first, "local-ok", "demo", ListedJobState::Completed),
+        ListedJob {
+            record: broken_record,
+            name: "broken".into(),
+            state: ListedJobState::Running,
+            state_at_unix: None,
+        },
+    ];
+    let run = harness.run([normal(WatchKey::NextJob)]);
+    assert_eq!(run.result.state.job_id, "local-ok");
+    assert!(
+        run.result
+            .state
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.starts_with("switch to job slurm-broken failed:")),
+        "{:?}",
+        run.result.state.notice
+    );
+}
+
+#[test]
+fn watch_loop_advances_archive_replay_timer_and_handles_live_pager_and_pre_key_resize() {
+    // 1. Archive replay loop advances the DVR cursor when REPLAY_TICK_INTERVAL elapses
+    //    and handles Ctrl-L as InputEffect::Redraw.
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let record = finished_job_with_telemetry(tmpdir.path());
+    let options = missing_scheduler_options();
+    let mut archive_prefs = test_prefs();
+    archive_prefs.archive_root = Some(tmpdir.path().to_path_buf());
+    archive_prefs.archive_replay = true;
+    let config = crate::watch_ui::app::prepare_archive_watch_config(
+        &record,
+        None,
+        50,
+        archive_prefs,
+        &options,
+    )
+    .expect("archive config");
+
+    struct TimedReplayEvents {
+        step: usize,
+    }
+    impl WatchEventSource for TimedReplayEvents {
+        fn poll_event(
+            &mut self,
+            _timeout: Duration,
+            _mode: InputMode,
+        ) -> Result<Option<WatchInput>> {
+            self.step += 1;
+            match self.step {
+                1 => Ok(Some(normal(WatchKey::TogglePause))),
+                2 => {
+                    std::thread::sleep(Duration::from_millis(95));
+                    Ok(None)
+                }
+                3 => Ok(Some(normal(WatchKey::Redraw))),
+                _ => Ok(Some(normal(WatchKey::Quit))),
+            }
+        }
+    }
+
+    let mut events = TimedReplayEvents { step: 0 };
+    let (archive_res, archive_frames) = with_watch_test_display((120, 30), || {
+        run_watch_ui_loop(&record, &options, config, &mut events)
+    });
+    let archive_res = archive_res.expect("archive replay loop");
+    assert!(archive_frames.len() >= 2, "expected multiple replay frames");
+    assert!(
+        archive_frames.iter().any(|f| f.contains("REPLAY")),
+        "archive replay header rendered"
+    );
+    assert!(
+        matches!(archive_res.outcome, WatchOutcome::Interrupted(_)),
+        "quitting mid-replay exits cleanly: {:?}",
+        archive_res.outcome
+    );
+
+    // 2. Live running job (with background WatchWorker): OpenPager pauses & resumes
+    //    the worker, resize occurring before a key triggers pre-key redraw, and
+    //    all-ready services exercise notifier seeding & loop notifications.
+    let live_dir = tempfile::tempdir().expect("live tmpdir");
+    let mut live_snap = local_snapshot(live_dir.path());
+    live_snap.services[0].readiness_configured = Some(true);
+    live_snap.services[0].healthy = Some(true);
+    let log_file = write_log(&live_snap, "api", "ready\n");
+    take_pager_requests();
+
+    struct ResizeAndPagerEvents {
+        step: usize,
+    }
+    impl WatchEventSource for ResizeAndPagerEvents {
+        fn poll_event(
+            &mut self,
+            _timeout: Duration,
+            _mode: InputMode,
+        ) -> Result<Option<WatchInput>> {
+            self.step += 1;
+            match self.step {
+                1 => Ok(Some(normal(WatchKey::OpenPager))),
+                2 => {
+                    // Simulate terminal resize arriving before the next key press.
+                    set_watch_test_terminal_size(Some((100, 26)));
+                    Ok(Some(normal(WatchKey::ToggleMouse)))
+                }
+                _ => Ok(Some(normal(WatchKey::Quit))),
+            }
+        }
+    }
+
+    let live_record = live_snap.record.clone();
+    let mut live_events = ResizeAndPagerEvents { step: 0 };
+    let (live_res, _live_frames) = with_watch_test_display((120, 30), || {
+        run_watch_ui_loop(
+            &live_record,
+            &options,
+            WatchLoopConfig {
+                initial: WatchObservation::live(live_snap),
+                initial_service: None,
+                lines: 50,
+                hold_on_exit: HoldOnExit::Always,
+                prefs: test_prefs(),
+                style: plain_style(),
+                service_graph: None,
+                jobs: Vec::new(),
+                jobs_total: 0,
+            },
+            &mut live_events,
+        )
+    });
+    let live_res = live_res.expect("live watch loop");
+    assert_eq!(take_pager_requests(), vec![log_file]);
+    assert!(live_res.state.mouse_enabled);
+}
+
+#[test]
+fn watch_loop_adopts_finished_run_when_live_job_reaches_terminal_state() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let record = finished_job_with_telemetry(tmpdir.path());
+    let options = missing_scheduler_options();
+    // Start with a non-terminal snapshot while disk state is COMPLETED with telemetry,
+    // so the worker's first tick transitions the session to terminal and loads the finished run.
+    let mut initial_snap =
+        build_ps_snapshot_with_status(&record.compose_file, Some(&record.job_id), &options, None)
+            .expect("snapshot");
+    initial_snap.scheduler.state = "RUNNING".into();
+    initial_snap.scheduler.terminal = false;
+
+    struct WaitForTerminalEvents {
+        ticks: usize,
+    }
+    impl WatchEventSource for WaitForTerminalEvents {
+        fn poll_event(
+            &mut self,
+            _timeout: Duration,
+            _mode: InputMode,
+        ) -> Result<Option<WatchInput>> {
+            self.ticks += 1;
+            if self.ticks <= 8 {
+                std::thread::sleep(Duration::from_millis(35));
+                Ok(None)
+            } else {
+                Ok(Some(normal(WatchKey::Quit)))
+            }
+        }
+    }
+
+    let mut prefs = test_prefs();
+    prefs.data_refresh = Some(Duration::from_millis(30));
+    let mut events = WaitForTerminalEvents { ticks: 0 };
+    let (res, _frames) = with_watch_test_display((120, 30), || {
+        run_watch_ui_loop(
+            &record,
+            &options,
+            WatchLoopConfig {
+                initial: WatchObservation::live(initial_snap),
+                initial_service: None,
+                lines: 50,
+                hold_on_exit: HoldOnExit::Always,
+                prefs,
+                style: plain_style(),
+                service_graph: None,
+                jobs: Vec::new(),
+                jobs_total: 0,
+            },
+            &mut events,
+        )
+    });
+    let res = res.expect("terminal transition loop");
+    assert!(
+        matches!(res.outcome, WatchOutcome::Completed(_)),
+        "{:?}",
+        res.outcome
+    );
+}
+
+#[test]
+fn watch_loop_recovers_from_initial_state_error_and_exits_on_terminal_with_hold_never() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let record = write_local_watch_job(tmpdir.path(), "RUNNING", Some(std::process::id()));
+    let state_path = state_path_for_record(&record);
+    // Start with a corrupt state.json so initial WatchObservation records status_error.
+    fs::write(&state_path, "{ corrupt json").expect("corrupt state");
+    let options = missing_scheduler_options();
+    let initial = WatchObservation::load(&record, &test_prefs(), &options).expect("load obs");
+    assert!(initial.state_error.is_some());
+
+    struct RecoverThenFinishEvents {
+        state_path: PathBuf,
+        ticks: usize,
+    }
+    impl WatchEventSource for RecoverThenFinishEvents {
+        fn poll_event(
+            &mut self,
+            _timeout: Duration,
+            _mode: InputMode,
+        ) -> Result<Option<WatchInput>> {
+            self.ticks += 1;
+            if self.ticks == 1 {
+                // Repair state.json to COMPLETED so the worker recovers, clears status_error
+                // (invalidating the renderer), and HoldOnExit::Never exits automatically.
+                fs::write(
+                    &self.state_path,
+                    serde_json::json!({
+                        "backend": SubmissionBackend::Local,
+                        "job_status": "COMPLETED",
+                        "job_exit_code": 0,
+                        "services": []
+                    })
+                    .to_string(),
+                )
+                .expect("write recovered state");
+            }
+            if self.ticks <= 12 {
+                std::thread::sleep(Duration::from_millis(30));
+                Ok(None)
+            } else {
+                Ok(Some(normal(WatchKey::Quit)))
+            }
+        }
+    }
+
+    let mut prefs = test_prefs();
+    prefs.data_refresh = Some(Duration::from_millis(25));
+    let mut events = RecoverThenFinishEvents {
+        state_path,
+        ticks: 0,
+    };
+    let (res, _frames) = with_watch_test_display((120, 30), || {
+        run_watch_ui_loop(
+            &record,
+            &options,
+            WatchLoopConfig {
+                initial,
+                initial_service: None,
+                lines: 20,
+                hold_on_exit: HoldOnExit::Never,
+                prefs,
+                style: plain_style(),
+                service_graph: None,
+                jobs: Vec::new(),
+                jobs_total: 0,
+            },
+            &mut events,
+        )
+    });
+    let res = res.expect("recovery loop");
+    assert!(
+        matches!(res.outcome, WatchOutcome::Completed(_)),
+        "{:?}",
+        res.outcome
+    );
+}

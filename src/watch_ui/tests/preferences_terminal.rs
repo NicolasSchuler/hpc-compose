@@ -714,3 +714,112 @@ fn phase_strip_fits_80_columns_by_dropping_completed_limits_first() {
         "{narrower}"
     );
 }
+
+#[test]
+fn post_entry_error_preserves_cause_chain_and_passes_through_ok_and_signal_results() {
+    assert_eq!(
+        finish_post_entry_result(Ok::<usize, anyhow::Error>(42)).expect("ok passthrough"),
+        42
+    );
+
+    let signal_err =
+        finish_post_entry_result::<()>(Err(anyhow::Error::new(WatchTerminatedBySignal {
+            signum: 2,
+        })))
+        .expect_err("signal passthrough");
+    assert_eq!(
+        signal_err.downcast_ref::<WatchTerminatedBySignal>(),
+        Some(&WatchTerminatedBySignal { signum: 2 })
+    );
+    assert_eq!(signal_err.chain().count(), 1);
+
+    let root = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe closed");
+    let chained = anyhow::Error::new(root).context("while flushing watch frame");
+    let wrapped = finish_post_entry_result::<()>(Err(chained)).expect_err("wrapped post-entry");
+    assert!(is_post_entry_watch_error(&wrapped));
+    let messages: Vec<String> = wrapped.chain().map(ToString::to_string).collect();
+    assert_eq!(messages, ["while flushing watch frame", "pipe closed"]);
+
+    // Wrapping an already-wrapped post-entry error must not nest another layer.
+    let unwrapped_again =
+        finish_post_entry_result::<()>(Err(wrapped)).expect_err("single post-entry layer");
+    let again_messages: Vec<String> = unwrapped_again.chain().map(ToString::to_string).collect();
+    assert_eq!(
+        again_messages,
+        ["while flushing watch frame", "pipe closed"]
+    );
+}
+
+#[test]
+fn watch_ui_availability_and_terminal_size_honor_env_overrides_and_fallbacks() {
+    struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            for (key, value) in self.0.drain(..) {
+                // SAFETY: caller holds `crate::test_support::env_lock()`.
+                unsafe {
+                    match value {
+                        Some(val) => std::env::set_var(key, val),
+                        None => std::env::remove_var(key),
+                    }
+                }
+            }
+        }
+    }
+
+    let _lock = crate::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _restore = EnvRestore(vec![
+        (
+            "HPC_COMPOSE_FORCE_WATCH_UI",
+            std::env::var_os("HPC_COMPOSE_FORCE_WATCH_UI"),
+        ),
+        (
+            crate::watch_ui::terminal::DISABLE_WATCH_UI_ENV,
+            std::env::var_os(crate::watch_ui::terminal::DISABLE_WATCH_UI_ENV),
+        ),
+        ("TERM", std::env::var_os("TERM")),
+        ("COLUMNS", std::env::var_os("COLUMNS")),
+        ("LINES", std::env::var_os("LINES")),
+    ]);
+
+    // SAFETY: serialized via `env_lock()`.
+    unsafe {
+        std::env::set_var("HPC_COMPOSE_FORCE_WATCH_UI", "1");
+        std::env::set_var(crate::watch_ui::terminal::DISABLE_WATCH_UI_ENV, "0");
+        std::env::set_var("TERM", "dumb");
+    }
+    assert!(!crate::watch_ui::terminal::watch_ui_disabled());
+    assert!(
+        crate::watch_ui::terminal::can_use_watch_ui(),
+        "force override enables watch UI even without a TTY or with TERM=dumb"
+    );
+
+    // SAFETY: serialized via `env_lock()`.
+    unsafe {
+        std::env::set_var(crate::watch_ui::terminal::DISABLE_WATCH_UI_ENV, "1");
+    }
+    assert!(crate::watch_ui::terminal::watch_ui_disabled());
+    assert!(
+        !crate::watch_ui::terminal::can_use_watch_ui(),
+        "disable override wins over force"
+    );
+
+    // SAFETY: serialized via `env_lock()`.
+    unsafe {
+        std::env::remove_var("HPC_COMPOSE_FORCE_WATCH_UI");
+        std::env::remove_var(crate::watch_ui::terminal::DISABLE_WATCH_UI_ENV);
+        std::env::set_var("TERM", "dumb");
+        std::env::set_var("COLUMNS", "132");
+        std::env::set_var("LINES", "41");
+    }
+    assert!(!crate::watch_ui::terminal::can_use_watch_ui());
+
+    set_watch_test_terminal_size(None);
+    let (cols, rows) = crate::watch_ui::terminal::terminal_size();
+    assert!(cols > 0 && rows > 0, "terminal_size={cols}x{rows}");
+    assert_eq!(crate::watch_ui::terminal::pending_terminal_signal(), None);
+    crate::watch_ui::terminal::set_mouse_capture(true).expect("enable mouse hook");
+    crate::watch_ui::terminal::set_mouse_capture(false).expect("disable mouse hook");
+}

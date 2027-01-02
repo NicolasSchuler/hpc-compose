@@ -360,3 +360,262 @@ fn paused_view_stays_anchored_and_counts_new_lines() {
     assert!(session.logs.follow);
     assert_eq!(session.logs.unseen_while_paused, 0);
 }
+
+#[test]
+fn compact_pending_discards_invisible_segments_when_nothing_visible_precedes_cr() {
+    let compact = |bytes: &[u8]| {
+        let mut pending = bytes.to_vec();
+        compact_pending(&mut pending);
+        String::from_utf8(pending).expect("utf8")
+    };
+    // When every segment before the final `\r` is blank or an erase sequence,
+    // compaction walks to the start and retains only the trailing live segment.
+    assert_eq!(compact(b"   \r\x1b[K"), "\x1b[K");
+    assert_eq!(compact(b"\r\r\x1b[K"), "\x1b[K");
+    assert_eq!(compact(b"\x1b[2K\r   \r"), "");
+}
+
+#[test]
+fn log_tail_and_seed_report_permission_errors_and_handle_empty_path_and_head_growth() {
+    let mut empty = LogTail::new(PathBuf::new());
+    assert_eq!(empty.poll().expect("empty path"), TailRead::default());
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let log_path = tmpdir.path().join("grow.log");
+    // Start shorter than LOG_HEAD_BYTES (64), then grow past it so head tracking refreshes.
+    fs::write(&log_path, "ab\n").expect("short write");
+    let mut tail = LogTail::new(log_path.clone());
+    assert_eq!(tail.poll().expect("initial poll").lines, vec!["ab"]);
+    append_log(&log_path, &"c".repeat(80));
+    append_log(&log_path, "\n");
+    let read = tail.poll().expect("growth poll");
+    assert_eq!(read.restarted, None);
+    assert_eq!(read.lines, vec!["c".repeat(80)]);
+
+    // Atomic replacement with an equal-length file reports Replaced via inode change.
+    #[cfg(unix)]
+    {
+        let replacement = tmpdir.path().join("grow.log.new");
+        let existing_len = fs::metadata(&log_path).expect("meta").len() as usize;
+        fs::write(&replacement, format!("{}\n", "x".repeat(existing_len - 1)))
+            .expect("write replacement");
+        fs::rename(&replacement, &log_path).expect("atomic rename");
+        let replaced = tail.poll().expect("replaced poll");
+        assert_eq!(replaced.restarted, Some(LogRestart::Replaced));
+        assert_eq!(replaced.lines, vec!["x".repeat(existing_len - 1)]);
+    }
+
+    // Root bypasses mode bits, so only test permission-denied paths as a regular user.
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } != 0 {
+        use std::os::unix::fs::PermissionsExt;
+
+        let sealed_dir = tmpdir.path().join("sealed");
+        fs::create_dir(&sealed_dir).expect("create sealed dir");
+        let hidden = sealed_dir.join("hidden.log");
+        fs::write(&hidden, "secret\n").expect("write hidden");
+        fs::set_permissions(&sealed_dir, fs::Permissions::from_mode(0o000)).expect("chmod dir");
+
+        let mut meta_tail = LogTail::new(hidden.clone());
+        let tail_meta_err = meta_tail
+            .poll()
+            .expect_err("unsearchable dir fails metadata");
+        assert!(
+            tail_meta_err
+                .to_string()
+                .contains("failed to read metadata"),
+            "{tail_meta_err:#}"
+        );
+        let seed_meta_err = seed_log_tail(&hidden, 10).expect_err("seed metadata error");
+        assert!(
+            seed_meta_err
+                .to_string()
+                .contains("failed to read metadata"),
+            "{seed_meta_err:#}"
+        );
+        fs::set_permissions(&sealed_dir, fs::Permissions::from_mode(0o755)).expect("restore dir");
+
+        let unreadable = tmpdir.path().join("unreadable.log");
+        fs::write(&unreadable, "line\n").expect("write unreadable");
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).expect("chmod file");
+
+        let mut open_tail = LogTail::new(unreadable.clone());
+        let open_err = open_tail.poll().expect_err("0o000 file fails open");
+        assert!(
+            open_err.to_string().contains("failed to open"),
+            "{open_err:#}"
+        );
+        let seed_open_err = seed_log_tail(&unreadable, 10).expect_err("seed open error");
+        assert!(
+            seed_open_err.to_string().contains("failed to open"),
+            "{seed_open_err:#}"
+        );
+        assert_eq!(read_log_suffix(&unreadable, 5), None);
+
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o644)).expect("restore file");
+    }
+}
+
+#[test]
+fn seed_log_tail_bounds_multibyte_utf8_partial_on_character_boundary() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let path = tmpdir.path().join("utf8.log");
+    // 30,000 three-byte characters = 90,000 bytes (> MAX_PENDING_LOG_BYTES = 65,536).
+    // The raw cut index (90_000 - 65_536 = 24_464) lands mid-character (24_464 % 3 == 2),
+    // exercising the UTF-8 continuation-byte advance loop.
+    fs::write(&path, "漢".repeat(30_000)).expect("write utf8 log");
+    let (lines, tail) = seed_log_tail(&path, 50).expect("seed utf8");
+    assert!(lines.is_empty(), "single unterminated line stays pending");
+    assert!(tail.pending.len() <= MAX_PENDING_LOG_BYTES);
+    let pending_text = std::str::from_utf8(&tail.pending).expect("valid utf8 boundary");
+    assert!(pending_text.starts_with('漢'));
+    assert!(pending_text.ends_with('漢'));
+
+    // Seeding with max_lines = 0 returns no completed lines while still seeking to EOF.
+    let lines_path = tmpdir.path().join("zero-seed.log");
+    fs::write(&lines_path, "one\ntwo\npartial").expect("write zero-seed");
+    let (zero_lines, mut zero_tail) = seed_log_tail(&lines_path, 0).expect("seed 0");
+    assert!(zero_lines.is_empty());
+    assert_eq!(
+        zero_tail
+            .poll()
+            .expect("partial after zero seed")
+            .partial
+            .as_deref(),
+        Some("partial")
+    );
+
+    // A single poll tick reads at most MAX_LOG_READ_BYTES (4 MiB) and continues on the next poll.
+    let big_path = tmpdir.path().join("bounded-chunk.log");
+    let chunk_cap = 4 * 1024 * 1024usize;
+    let mut payload = vec![b'a'; chunk_cap];
+    payload.extend_from_slice(b"\ntail-after-cap\n");
+    fs::write(&big_path, &payload).expect("write >4MiB log");
+    let mut big_tail = LogTail::new(big_path);
+    let first = big_tail.poll().expect("first bounded poll");
+    assert_eq!(big_tail.offset, chunk_cap as u64);
+    assert_eq!(
+        first.lines.len(),
+        1,
+        "oversized unterminated chunk commits once"
+    );
+    let second = big_tail.poll().expect("second bounded poll");
+    assert_eq!(second.lines, vec!["", "tail-after-cap"]);
+}
+
+#[test]
+fn service_log_handles_none_selection_reseed_truncation_marker_and_poll_errors() {
+    use crate::watch_ui::logs::ServiceLog;
+
+    let mut empty = ServiceLog::seed(None, 50);
+    assert!(empty.service_name.is_empty());
+    assert!(!empty.reseed_if_needed(None, 50));
+    assert!(empty.last_lines(10).is_empty());
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = local_snapshot(tmpdir.path());
+    let api_log = write_log(&snapshot, "api", "first-1\nfirst-2\n");
+    assert!(empty.reseed_if_needed(Some(&snapshot.services[0]), 50));
+    assert_eq!(empty.service_name, "api");
+    assert!(!empty.reseed_if_needed(Some(&snapshot.services[0]), 50));
+
+    // In-place truncation emits the Truncated restart marker followed by new lines.
+    fs::write(&api_log, "short\nlive").expect("truncate log");
+    let update = empty.poll();
+    assert!(update.changed());
+    assert_eq!(update.error, None);
+    assert!(
+        empty
+            .ring
+            .lines()
+            .contains(&LogRestart::Truncated.marker().to_string()),
+        "{:?}",
+        empty.ring.lines()
+    );
+    assert_eq!(empty.last_lines(2), vec!["short", "live"]);
+
+    // Switching back to no selected service clears the log view.
+    assert!(empty.reseed_if_needed(None, 50));
+    assert!(empty.service_name.is_empty());
+
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } != 0 {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut log = ServiceLog::seed(Some(&snapshot.services[0]), 50);
+        fs::set_permissions(&api_log, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let err_update = log.poll();
+        fs::set_permissions(&api_log, fs::Permissions::from_mode(0o644)).expect("restore");
+        assert!(!err_update.changed());
+        assert!(
+            err_update
+                .error
+                .as_deref()
+                .is_some_and(|msg| msg.contains("failed to open")),
+            "{err_update:?}"
+        );
+    }
+}
+
+#[test]
+fn all_logs_handles_empty_services_restart_markers_unreadable_files_and_line_indexing() {
+    use crate::watch_ui::logs::log_line_at;
+
+    let style = plain_style();
+    let empty_all = AllLogs::build(&[], 50, &style);
+    assert!(empty_all.ring.lines().is_empty());
+    assert!(empty_all.tracks(&[]));
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let snapshot = local_snapshot(tmpdir.path());
+    let api_log = write_log(&snapshot, "api", "a-long-initial-line\n");
+    let worker_log = write_log(&snapshot, "worker", "w-initial\n");
+    let mut all = AllLogs::build(&snapshot.services, 50, &style);
+
+    // Length and service-name mismatches invalidate tracking.
+    assert!(!all.tracks(&snapshot.services[..1]));
+    let mut renamed = snapshot.services.clone();
+    renamed[0].service_name = "gateway".into();
+    assert!(!all.tracks(&renamed));
+
+    // Truncating one service log appends its restart marker with the padded prefix.
+    fs::write(&api_log, "a-reset\n").expect("truncate api");
+    let update = all.poll(&style);
+    assert!(update.changed());
+    assert_eq!(update.new_lines, 2);
+    assert!(
+        all.ring
+            .lines()
+            .iter()
+            .any(|line| line.contains("[api]") && line.contains(LogRestart::Truncated.marker())),
+        "{:?}",
+        all.ring.lines()
+    );
+
+    // log_line_at indexes lines, then partials, then returns empty string out of bounds.
+    let lines = vec!["one".to_string(), "two".to_string()];
+    let partials = vec!["three".to_string()];
+    assert_eq!(log_line_at(&lines, &partials, 0), "one");
+    assert_eq!(log_line_at(&lines, &partials, 2), "three");
+    assert_eq!(log_line_at(&lines, &partials, 5), "");
+
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } != 0 {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::set_permissions(&api_log, fs::Permissions::from_mode(0o000)).expect("chmod api");
+        fs::set_permissions(&worker_log, fs::Permissions::from_mode(0o000)).expect("chmod worker");
+        let err_update = all.poll(&style);
+        fs::set_permissions(&api_log, fs::Permissions::from_mode(0o644)).expect("restore api");
+        fs::set_permissions(&worker_log, fs::Permissions::from_mode(0o644))
+            .expect("restore worker");
+        // Retains the first failing service's sanitized error message.
+        assert!(
+            err_update
+                .error
+                .as_deref()
+                .is_some_and(|msg| msg.starts_with("api: ") && msg.contains("failed to open")),
+            "{err_update:?}"
+        );
+    }
+}

@@ -12,6 +12,7 @@ mod preferences_terminal;
 mod regressions;
 mod regressions_data;
 mod services_dag;
+mod session_input;
 mod telemetry;
 mod visuals;
 mod visuals_coverage;
