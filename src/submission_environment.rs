@@ -4,41 +4,116 @@
 //! sbatch environment options override batch-script directives. This module
 //! deliberately does not enumerate the process environment or read secrets.
 
-use crate::findings::LintFinding;
+use crate::findings::{LintFinding, RULE_HPC014};
 use crate::spec::SlurmConfig;
+
+struct SbatchResourceVar {
+    env: &'static str,
+    binding: SlurmBinding,
+}
+
+enum SlurmBinding {
+    /// First-class `SlurmConfig` field.
+    Field {
+        name: &'static str,
+        read: fn(&SlurmConfig) -> Option<String>,
+        equivalent: fn(&str, &str) -> bool,
+    },
+    /// `sbatch` flag without a dedicated `SlurmConfig` field (mapped to `slurm.submit_args`).
+    SubmitArg { flag: &'static str },
+}
+
+fn exact_match(configured: &str, value: &str) -> bool {
+    configured == value
+}
+
+fn time_limit_match(configured: &str, value: &str) -> bool {
+    configured == value || same_time_limit(configured, value)
+}
+
+impl SbatchResourceVar {
+    const fn field(
+        env: &'static str,
+        name: &'static str,
+        read: fn(&SlurmConfig) -> Option<String>,
+    ) -> Self {
+        Self {
+            env,
+            binding: SlurmBinding::Field {
+                name,
+                read,
+                equivalent: exact_match,
+            },
+        }
+    }
+
+    const fn time_field(
+        env: &'static str,
+        name: &'static str,
+        read: fn(&SlurmConfig) -> Option<String>,
+    ) -> Self {
+        Self {
+            env,
+            binding: SlurmBinding::Field {
+                name,
+                read,
+                equivalent: time_limit_match,
+            },
+        }
+    }
+
+    const fn submit_arg(env: &'static str, flag: &'static str) -> Self {
+        Self {
+            env,
+            binding: SlurmBinding::SubmitArg { flag },
+        }
+    }
+}
 
 // Documented input names: https://slurm.schedmd.com/sbatch.html#SECTION_INPUT-ENVIRONMENT-VARIABLES
 // In particular, SBATCH_NTASKS and SBATCH_CPUS_PER_TASK are not documented inputs.
-const RESOURCE_VARIABLES: &[(&str, &str)] = &[
-    ("SBATCH_GPUS", "gpus"),
-    ("SBATCH_GPUS_PER_NODE", "gpus_per_node"),
-    ("SBATCH_GPUS_PER_TASK", "gpus_per_task"),
-    ("SBATCH_GRES", "gres"),
-    ("SBATCH_CPUS_PER_GPU", "cpus_per_gpu"),
-    ("SBATCH_MEM_PER_NODE", "mem"),
-    ("SBATCH_MEM_PER_GPU", "mem_per_gpu"),
-    ("SBATCH_MEM_PER_CPU", "mem-per-cpu"),
-    ("SBATCH_DISTRIBUTION", "distribution"),
-    ("SBATCH_HINT", "hint"),
-    ("SBATCH_GPU_BIND", "gpu_bind"),
-    ("SBATCH_MEM_BIND", "mem_bind"),
-    ("SBATCH_CONSTRAINT", "constraint"),
-    ("SBATCH_THREADS_PER_CORE", "threads-per-core"),
-    ("SBATCH_CORE_SPEC", "core-spec"),
-    ("SBATCH_THREAD_SPEC", "thread-spec"),
-    ("SBATCH_TRES_PER_TASK", "tres-per-task"),
-    ("SBATCH_GRES_FLAGS", "gres-flags"),
-    ("SBATCH_OVERCOMMIT", "overcommit"),
-    ("SBATCH_EXCLUSIVE", "exclusive"),
-    ("SBATCH_USE_MIN_NODES", "use-min-nodes"),
-    ("SBATCH_SPREAD_JOB", "spread-job"),
+const RESOURCE_VARIABLES: &[SbatchResourceVar] = &[
+    SbatchResourceVar::field("SBATCH_GPUS", "gpus", |s| s.gpus.map(|v| v.to_string())),
+    SbatchResourceVar::field("SBATCH_GPUS_PER_NODE", "gpus_per_node", |s| {
+        s.gpus_per_node.map(|v| v.to_string())
+    }),
+    SbatchResourceVar::field("SBATCH_GPUS_PER_TASK", "gpus_per_task", |s| {
+        s.gpus_per_task.map(|v| v.to_string())
+    }),
+    SbatchResourceVar::field("SBATCH_GRES", "gres", |s| s.gres.clone()),
+    SbatchResourceVar::field("SBATCH_CPUS_PER_GPU", "cpus_per_gpu", |s| {
+        s.cpus_per_gpu.map(|v| v.to_string())
+    }),
+    SbatchResourceVar::field("SBATCH_MEM_PER_NODE", "mem", |s| s.mem.clone()),
+    SbatchResourceVar::field("SBATCH_MEM_PER_GPU", "mem_per_gpu", |s| {
+        s.mem_per_gpu.clone()
+    }),
+    SbatchResourceVar::submit_arg("SBATCH_MEM_PER_CPU", "mem-per-cpu"),
+    SbatchResourceVar::field("SBATCH_DISTRIBUTION", "distribution", |s| {
+        s.distribution.clone()
+    }),
+    SbatchResourceVar::field("SBATCH_HINT", "hint", |s| s.hint.clone()),
+    SbatchResourceVar::field("SBATCH_GPU_BIND", "gpu_bind", |s| s.gpu_bind.clone()),
+    SbatchResourceVar::field("SBATCH_MEM_BIND", "mem_bind", |s| s.mem_bind.clone()),
+    SbatchResourceVar::field("SBATCH_CONSTRAINT", "constraint", |s| s.constraint.clone()),
+    SbatchResourceVar::submit_arg("SBATCH_THREADS_PER_CORE", "threads-per-core"),
+    SbatchResourceVar::submit_arg("SBATCH_CORE_SPEC", "core-spec"),
+    SbatchResourceVar::submit_arg("SBATCH_THREAD_SPEC", "thread-spec"),
+    SbatchResourceVar::submit_arg("SBATCH_TRES_PER_TASK", "tres-per-task"),
+    SbatchResourceVar::submit_arg("SBATCH_GRES_FLAGS", "gres-flags"),
+    SbatchResourceVar::submit_arg("SBATCH_OVERCOMMIT", "overcommit"),
+    SbatchResourceVar::submit_arg("SBATCH_EXCLUSIVE", "exclusive"),
+    SbatchResourceVar::submit_arg("SBATCH_USE_MIN_NODES", "use-min-nodes"),
+    SbatchResourceVar::submit_arg("SBATCH_SPREAD_JOB", "spread-job"),
     // Regression: a SBATCH_ACCOUNT exported in ~/.bashrc silently replaced
     // slurm.account.
-    ("SBATCH_ACCOUNT", "account"),
-    ("SBATCH_PARTITION", "partition"),
-    ("SBATCH_QOS", "qos"),
-    ("SBATCH_TIMELIMIT", "time"),
-    ("SBATCH_RESERVATION", "reservation"),
+    SbatchResourceVar::field("SBATCH_ACCOUNT", "account", |s| s.account.clone()),
+    SbatchResourceVar::field("SBATCH_PARTITION", "partition", |s| s.partition.clone()),
+    SbatchResourceVar::field("SBATCH_QOS", "qos", |s| s.qos.clone()),
+    SbatchResourceVar::time_field("SBATCH_TIMELIMIT", "time", |s| s.time.clone()),
+    SbatchResourceVar::field("SBATCH_RESERVATION", "reservation", |s| {
+        s.reservation.clone()
+    }),
 ];
 
 /// Reads only the allowlisted submission inputs. Offline static lint never calls this.
@@ -51,46 +126,52 @@ pub(crate) fn current_findings(slurm: &SlurmConfig) -> Vec<LintFinding> {
 fn findings(slurm: &SlurmConfig, mut read: impl FnMut(&str) -> Option<String>) -> Vec<LintFinding> {
     RESOURCE_VARIABLES
         .iter()
-        .filter_map(|(name, field)| {
-            let value = read(name)?;
-            let configured = match *field {
-                "gpus" => slurm.gpus.map(|value| value.to_string()),
-                "gpus_per_node" => slurm.gpus_per_node.map(|value| value.to_string()),
-                "gpus_per_task" => slurm.gpus_per_task.map(|value| value.to_string()),
-                "cpus_per_gpu" => slurm.cpus_per_gpu.map(|value| value.to_string()),
-                "gres" => slurm.gres.clone(),
-                "mem" => slurm.mem.clone(),
-                "mem_per_gpu" => slurm.mem_per_gpu.clone(),
-                "distribution" => slurm.distribution.clone(),
-                "hint" => slurm.hint.clone(),
-                "gpu_bind" => slurm.gpu_bind.clone(),
-                "mem_bind" => slurm.mem_bind.clone(),
-                "constraint" => slurm.constraint.clone(),
-                "account" => slurm.account.clone(),
-                "partition" => slurm.partition.clone(),
-                "qos" => slurm.qos.clone(),
-                "time" => slurm.time.clone(),
-                "reservation" => slurm.reservation.clone(),
-                _ => None,
+        .filter_map(|var| {
+            let value = read(var.env)?;
+            let (effect, field_path) = match var.binding {
+                SlurmBinding::Field {
+                    name,
+                    read: read_field,
+                    equivalent,
+                } => {
+                    let configured = read_field(slurm);
+                    if configured
+                        .as_deref()
+                        .is_some_and(|configured| equivalent(configured, &value))
+                    {
+                        return None;
+                    }
+                    let effect = configured.map_or_else(
+                        || {
+                            format!(
+                                "supplies --{} outside the declared resource budget",
+                                name.replace('_', "-")
+                            )
+                        },
+                        |configured| {
+                            format!("overrides slurm.{name}={}", display_value(&configured))
+                        },
+                    );
+                    (effect, format!("slurm.{name}"))
+                }
+                SlurmBinding::SubmitArg { flag } => (
+                    format!("supplies --{flag} outside the declared resource budget"),
+                    "slurm.submit_args".to_string(),
+                ),
             };
-            if configured.as_deref() == Some(value.as_str())
-                || (*field == "time" && configured.as_deref().is_some_and(|time| same_time_limit(time, &value)))
-            {
-                return None;
-            }
-            let effect = configured.map_or_else(
-                || format!("supplies --{} outside the declared resource budget", field.replace('_', "-")),
-                |configured| format!("overrides slurm.{field}={}", display_value(&configured)),
-            );
-            Some(LintFinding::warning(
-                "HPC014",
+            Some(LintFinding::from_rule(
+                RULE_HPC014,
                 format!(
-                    "Submission resource override: {name}={} {effect}. Static resource comparisons describe the configured requests; the submitted allocation can differ.",
+                    "Submission resource override: {}={} {effect}. Static resource comparisons describe the configured requests; the submitted allocation can differ.",
+                    var.env,
                     display_value(&value)
                 ),
                 None,
-                Some(if field.contains('-') { "slurm.submit_args".to_string() } else { format!("slurm.{field}") }),
-                format!("Keep {name} if this override is intentional; otherwise unset it before submission and use the supported slurm fields. sbatch environment options take precedence over script directives."),
+                Some(field_path),
+                Some(format!(
+                    "Keep {} if this override is intentional; otherwise unset it before submission and use the supported slurm fields. sbatch environment options take precedence over script directives.",
+                    var.env
+                )),
             ))
         })
         .collect()
@@ -218,6 +299,32 @@ mod tests {
             report
                 .iter()
                 .all(|f| f.message.contains("overrides slurm."))
+        );
+    }
+
+    #[test]
+    fn submit_arg_only_variables_including_hyphenless_flags_map_to_submit_args() {
+        let report = findings(&SlurmConfig::default(), |name| match name {
+            "SBATCH_OVERCOMMIT" => Some("1".into()),
+            "SBATCH_EXCLUSIVE" => Some("1".into()),
+            "SBATCH_MEM_PER_CPU" => Some("4G".into()),
+            "SBATCH_SPREAD_JOB" => Some("1".into()),
+            _ => None,
+        });
+        assert_eq!(report.len(), 4);
+        for finding in &report {
+            assert_eq!(finding.code, RULE_HPC014.code);
+            assert_eq!(finding.field.as_deref(), Some("slurm.submit_args"));
+        }
+        assert!(
+            report
+                .iter()
+                .any(|f| f.message.contains("supplies --overcommit"))
+        );
+        assert!(
+            report
+                .iter()
+                .any(|f| f.message.contains("supplies --exclusive"))
         );
     }
 }
