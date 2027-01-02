@@ -416,3 +416,556 @@ fn resolve_doctor_cache_dir_matches_default_cache_dir_and_never_uses_xdg_or_tmp(
         &fallback.to_string_lossy()
     ));
 }
+
+struct TestEnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+impl Drop for TestEnvRestore {
+    fn drop(&mut self) {
+        for (key, value) in self.0.drain(..) {
+            // SAFETY: caller holds `crate::test_support::env_lock()`.
+            unsafe {
+                match value {
+                    Some(val) => env::set_var(key, val),
+                    None => env::remove_var(key),
+                }
+            }
+        }
+    }
+}
+
+fn write_fake_bin(dir: &Path, name: &str, body: &str) -> String {
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write fake bin");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod fake bin");
+    path.display().to_string()
+}
+
+fn resolved_binaries_from(make: impl Fn(&str) -> ResolvedValue<String>) -> ResolvedBinaries {
+    ResolvedBinaries {
+        enroot: make("enroot"),
+        apptainer: make("apptainer"),
+        singularity: make("singularity"),
+        salloc: make("salloc"),
+        sbatch: make("sbatch"),
+        srun: make("srun"),
+        scontrol: make("scontrol"),
+        sinfo: make("sinfo"),
+        squeue: make("squeue"),
+        sacct: make("sacct"),
+        sstat: make("sstat"),
+        scancel: make("scancel"),
+        ssh: make("ssh"),
+        rsync: make("rsync"),
+        ssh_keygen: make("ssh-keygen"),
+        cosign: make("cosign"),
+    }
+}
+
+#[test]
+fn doctor_command_reports_json_and_text_outputs_and_maps_blocker_counts_to_environment_error() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let bin_dir = tmpdir.path().join("bin");
+    let cache_dir = tmpdir.path().join("cache");
+    let home = tmpdir.path().join("home");
+    fs::create_dir_all(&bin_dir).expect("bin dir");
+    fs::create_dir_all(&cache_dir).expect("cache dir");
+    fs::create_dir_all(&home).expect("home dir");
+
+    let sbatch = write_fake_bin(&bin_dir, "sbatch", "echo 'slurm 24.05.1'");
+    let srun = write_fake_bin(
+        &bin_dir,
+        "srun",
+        "if [ \"$1\" = '--help' ]; then echo '  --container-image=IMAGE'; else echo 'slurm 24.05.1'; fi",
+    );
+    let squeue = write_fake_bin(&bin_dir, "squeue", "echo 'slurm 24.05.1'");
+    let sacct = write_fake_bin(&bin_dir, "sacct", "echo 'slurm 24.05.1'");
+    let scancel = write_fake_bin(&bin_dir, "scancel", "echo 'slurm 24.05.1'");
+    let enroot = write_fake_bin(&bin_dir, "enroot", "echo '3.5.0'");
+
+    let healthy_binaries = resolved_binaries_from(|name| {
+        let value = match name {
+            "sbatch" => sbatch.clone(),
+            "srun" => srun.clone(),
+            "squeue" => squeue.clone(),
+            "sacct" => sacct.clone(),
+            "scancel" => scancel.clone(),
+            "enroot" => enroot.clone(),
+            other => format!("/definitely/missing-{other}"),
+        };
+        ResolvedValue {
+            value,
+            source: ValueSource::Builtin,
+        }
+    });
+
+    let _lock = crate::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _restore = TestEnvRestore(vec![
+        ("HOME", env::var_os("HOME")),
+        ("XDG_CONFIG_HOME", env::var_os("XDG_CONFIG_HOME")),
+        ("XDG_DATA_HOME", env::var_os("XDG_DATA_HOME")),
+        ("FPATH", env::var_os("FPATH")),
+        ("SHELL", env::var_os("SHELL")),
+    ]);
+    // SAFETY: serialized via `env_lock()`.
+    unsafe {
+        env::set_var("HOME", &home);
+        env::remove_var("XDG_CONFIG_HOME");
+        env::remove_var("XDG_DATA_HOME");
+        env::remove_var("FPATH");
+        env::set_var("SHELL", "/bin/zsh");
+    }
+
+    // Healthy environment succeeds in quiet text, verbose text (with completion tip),
+    // and JSON modes, and covers `DoctorTarget::binaries_only`.
+    let binaries_only = DoctorTarget::binaries_only(&healthy_binaries);
+    doctor(
+        Some(OutputFormat::Json),
+        binaries_only,
+        DoctorOptions {
+            quiet: true,
+            verbose: false,
+        },
+    )
+    .expect("healthy binaries_only json doctor");
+
+    doctor(
+        Some(OutputFormat::Text),
+        DoctorTarget {
+            binaries: &healthy_binaries,
+            cache_dir: Some(&cache_dir),
+            backend: Some(RuntimeBackend::Pyxis),
+            command_context: Some(" -f compose.yaml".into()),
+        },
+        DoctorOptions {
+            quiet: false,
+            verbose: true,
+        },
+    )
+    .expect("healthy verbose text doctor with completion tip");
+
+    // Installing completions flips `run_doctor_for_platform` into the ok-item branch.
+    let zfunc = home.join(".zfunc");
+    fs::create_dir_all(&zfunc).expect("zfunc");
+    fs::write(zfunc.join("_hpc-compose"), "#compdef hpc-compose\n").expect("comp");
+    let with_comp = run_doctor_for_platform(
+        &DoctorTarget {
+            binaries: &healthy_binaries,
+            cache_dir: Some(&cache_dir),
+            backend: Some(RuntimeBackend::Pyxis),
+            command_context: None,
+        },
+        false,
+        false,
+    );
+    assert_eq!(with_comp.completion_tip, None);
+    assert!(
+        with_comp
+            .report
+            .items
+            .iter()
+            .any(|item| item.level == Level::Ok
+                && item.message.starts_with("shell completions: installed"))
+    );
+
+    doctor(
+        Some(OutputFormat::Text),
+        DoctorTarget {
+            binaries: &healthy_binaries,
+            cache_dir: Some(&cache_dir),
+            backend: None,
+            command_context: None,
+        },
+        DoctorOptions {
+            quiet: true,
+            verbose: false,
+        },
+    )
+    .expect("quiet text doctor returns early cleanly");
+
+    // Single blocker (explicitly overridden missing `sbatch`) reports singular count.
+    let mut one_blocker = healthy_binaries.clone();
+    one_blocker.sbatch = ResolvedValue {
+        value: "/definitely/missing-sbatch".into(),
+        source: ValueSource::Cli,
+    };
+    let err_one = doctor(
+        Some(OutputFormat::Json),
+        DoctorTarget {
+            binaries: &one_blocker,
+            cache_dir: Some(&cache_dir),
+            backend: Some(RuntimeBackend::Host),
+            command_context: None,
+        },
+        DoctorOptions {
+            quiet: true,
+            verbose: false,
+        },
+    )
+    .expect_err("single blocker errors");
+    assert!(
+        err_one.to_string().contains("doctor found 1 blocker"),
+        "{err_one:#}"
+    );
+
+    // Two blockers (missing `sbatch` + non-directory cache path) report plural count.
+    let not_a_dir = tmpdir.path().join("cache-file");
+    fs::write(&not_a_dir, "file").expect("cache file");
+    let err_two = doctor(
+        Some(OutputFormat::Text),
+        DoctorTarget {
+            binaries: &one_blocker,
+            cache_dir: Some(&not_a_dir),
+            backend: Some(RuntimeBackend::Host),
+            command_context: None,
+        },
+        DoctorOptions {
+            quiet: false,
+            verbose: false,
+        },
+    )
+    .expect_err("two blockers error");
+    assert!(
+        err_two.to_string().contains("doctor found 2 blockers"),
+        "{err_two:#}"
+    );
+}
+
+#[test]
+fn run_capture_runtime_version_pyxis_and_service_not_found_handle_edge_cases() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let ok_bin = write_fake_bin(tmpdir.path(), "ok-bin", "printf '  version 1.2.3  \\n'");
+    let empty_bin = write_fake_bin(tmpdir.path(), "empty-bin", "printf '   \\n'");
+    let fail_bin = write_fake_bin(tmpdir.path(), "fail-bin", "exit 1");
+    assert_eq!(
+        run_capture(&ok_bin, &["--version"]).as_deref(),
+        Some("version 1.2.3")
+    );
+    assert_eq!(run_capture(&empty_bin, &["--version"]), None);
+    assert_eq!(run_capture(&fail_bin, &["--version"]), None);
+
+    // `runtime_version` falls back from `--version` to `version` subcommand.
+    let fallback_bin = write_fake_bin(
+        tmpdir.path(),
+        "singularity-like",
+        "if [ \"$1\" = 'version' ]; then echo 'singularity version 3.11.4'; else exit 1; fi",
+    );
+    assert_eq!(
+        runtime_version(&fallback_bin).as_deref(),
+        Some("singularity version 3.11.4")
+    );
+
+    // `pyxis_available` recognizes `--container-image` on stdout or stderr and rejects absence.
+    let pyxis_stdout = write_fake_bin(
+        tmpdir.path(),
+        "srun-stdout",
+        "echo 'Usage: srun --container-image=IMG'",
+    );
+    let pyxis_stderr = write_fake_bin(
+        tmpdir.path(),
+        "srun-stderr",
+        "echo 'Usage: srun --container-image=IMG' >&2",
+    );
+    let no_pyxis = write_fake_bin(tmpdir.path(), "srun-plain", "echo 'Usage: srun [OPTIONS]'");
+    assert!(pyxis_available(&pyxis_stdout));
+    assert!(pyxis_available(&pyxis_stderr));
+    assert!(!pyxis_available(&no_pyxis));
+
+    // `service_not_found_message` lists available services and suggests nearest match.
+    let sqsh = tmpdir.path().join("app.sqsh");
+    fs::write(&sqsh, "sqsh").expect("sqsh");
+    let compose = tmpdir.path().join("compose.yaml");
+    fs::write(
+        &compose,
+        format!(
+            "name: demo\nservices:\n  api:\n    image: {}\n    command: /bin/true\n  worker:\n    image: {}\n    command: /bin/true\nslurm:\n  cache_dir: {}\n",
+            sqsh.display(),
+            sqsh.display(),
+            tmpdir.path().join("cache").display()
+        ),
+    )
+    .expect("compose");
+    let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
+    let msg = service_not_found_message(&plan, "ap", "compose.yaml");
+    assert!(msg.contains("api"), "{msg}");
+    assert!(msg.contains("worker"), "{msg}");
+}
+
+#[test]
+fn check_gpu_detects_nvidia_amd_smi_rocm_smi_and_contextual_absence() {
+    let _lock = crate::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _restore = TestEnvRestore(vec![("PATH", env::var_os("PATH"))]);
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let bin_dir = tmpdir.path().join("gpu-bins");
+    fs::create_dir_all(&bin_dir).expect("mkdir");
+    // Prepend `bin_dir` ahead of existing PATH so standard system utilities
+    // (`/bin`, `/usr/bin`) stay reachable for any concurrent tests while our
+    // stubs deterministically control GPU tool discovery.
+    let orig_path = env::var_os("PATH").unwrap_or_default();
+    let mut paths = vec![bin_dir.clone()];
+    paths.extend(env::split_paths(&orig_path));
+    let joined_path = env::join_paths(paths).expect("join PATH");
+    // SAFETY: serialized via `env_lock()`.
+    unsafe {
+        env::set_var("PATH", &joined_path);
+    }
+
+    // 1. All GPU tools absent/failing -> contextual login-node message.
+    write_fake_bin(&bin_dir, "nvidia-smi", "exit 1");
+    write_fake_bin(&bin_dir, "amd-smi", "exit 1");
+    write_fake_bin(&bin_dir, "rocm-smi", "exit 1");
+    let mut absent = Vec::new();
+    check_gpu(&mut absent);
+    assert_eq!(absent.len(), 1);
+    assert!(absent[0].contextual);
+    assert!(absent[0].message.contains("no GPU tool"));
+
+    // 2. nvidia-smi detected.
+    write_fake_bin(
+        &bin_dir,
+        "nvidia-smi",
+        "printf 'GPU 0: NVIDIA A100\\nGPU 1: NVIDIA A100\\n'",
+    );
+    let mut nvidia = Vec::new();
+    check_gpu(&mut nvidia);
+    assert_eq!(nvidia.len(), 1);
+    assert_eq!(nvidia[0].level, Level::Ok);
+    assert_eq!(nvidia[0].message, "GPU: 2 NVIDIA device(s) detected");
+
+    // 3. Failing nvidia-smi falls through to amd-smi.
+    write_fake_bin(&bin_dir, "nvidia-smi", "exit 1");
+    write_fake_bin(
+        &bin_dir,
+        "amd-smi",
+        "printf 'GPU: 0\\n    MODEL: MI300X\\nGPU: 1\\n'",
+    );
+    let mut amd = Vec::new();
+    check_gpu(&mut amd);
+    assert_eq!(amd.len(), 1);
+    assert_eq!(amd[0].level, Level::Ok);
+    assert_eq!(
+        amd[0].message,
+        "GPU: 2 AMD ROCm device(s) detected via amd-smi"
+    );
+
+    // 4. Failing amd-smi falls through to rocm-smi and deduplicates GPU indices.
+    write_fake_bin(&bin_dir, "amd-smi", "exit 1");
+    write_fake_bin(
+        &bin_dir,
+        "rocm-smi",
+        "printf 'GPU[0] : GPU ID: 0x740c\\nGPU[0] : Rev: 1\\nGPU[1] : GPU ID: 0x740c\\nGPU[] : ignored\\n'",
+    );
+    let mut rocm = Vec::new();
+    check_gpu(&mut rocm);
+    assert_eq!(rocm.len(), 1);
+    assert_eq!(rocm[0].level, Level::Ok);
+    assert_eq!(
+        rocm[0].message,
+        "GPU: 2 AMD ROCm device(s) detected via rocm-smi"
+    );
+}
+
+#[test]
+fn container_runtime_checks_cover_all_backends_overrides_and_partial_pyxis() {
+    let overrides = ContainerBinaryOverrides {
+        enroot: false,
+        srun: true,
+        apptainer: false,
+        singularity: true,
+    };
+    assert!(overrides.for_backend(RuntimeBackend::Pyxis));
+    assert!(!overrides.for_backend(RuntimeBackend::Apptainer));
+    assert!(overrides.for_backend(RuntimeBackend::Singularity));
+    assert!(!overrides.for_backend(RuntimeBackend::Host));
+    assert!(overrides.any_runtime());
+    assert_eq!(backend_module_hint(RuntimeBackend::Host), "");
+
+    let full = ContainerRuntimes {
+        enroot: Some("3.5.0".into()),
+        pyxis: Some(true),
+        apptainer: Some("1.3.0".into()),
+        singularity: Some("3.11.0".into()),
+    };
+    for backend in [
+        RuntimeBackend::Pyxis,
+        RuntimeBackend::Apptainer,
+        RuntimeBackend::Singularity,
+        RuntimeBackend::Host,
+    ] {
+        assert!(full.usable(backend), "{backend:?}");
+    }
+    let mut full_items = Vec::new();
+    check_container_runtimes(&mut full_items, &full, None);
+    assert!(full_items.iter().all(|item| item.level == Level::Ok));
+
+    // Requested Apptainer and Singularity missing without alternatives name each module hint.
+    let empty = ContainerRuntimes {
+        enroot: None,
+        pyxis: None,
+        apptainer: None,
+        singularity: None,
+    };
+    for (backend, expected_hint) in [
+        (RuntimeBackend::Apptainer, "module load apptainer"),
+        (RuntimeBackend::Singularity, "module load singularity"),
+    ] {
+        let items = runtime_items(&empty, Some(backend));
+        let blocker = items
+            .iter()
+            .find(|item| item.level == Level::Error)
+            .expect("requested backend blocker");
+        assert!(
+            blocker
+                .remediation
+                .as_deref()
+                .is_some_and(|rem| rem.contains(expected_hint)),
+            "{blocker:?}"
+        );
+    }
+
+    // Authoring-only platform with an explicit runtime override still flags unusable runtimes.
+    let mut override_items = Vec::new();
+    check_container_runtimes_for_platform(
+        &mut override_items,
+        &empty,
+        None,
+        true,
+        ContainerBinaryOverrides {
+            apptainer: true,
+            ..ContainerBinaryOverrides::default()
+        },
+    );
+    assert!(
+        errors(&override_items)
+            .iter()
+            .any(|msg| msg.contains("no container runtime is usable")),
+        "{override_items:?}"
+    );
+}
+
+#[test]
+fn cache_dir_check_handles_readonly_dir_empty_path_relative_path_and_nul_byte() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+
+    // Empty path has no existing parent directory.
+    let mut empty_items = Vec::new();
+    check_cache_dir(&mut empty_items, Path::new(""));
+    assert_eq!(empty_items.len(), 1);
+    assert_eq!(empty_items[0].level, Level::Error);
+    assert!(
+        empty_items[0]
+            .message
+            .contains("has no existing parent directory"),
+        "{:?}",
+        empty_items[0]
+    );
+
+    // Single-component relative missing path climbs to `.`.
+    let mut rel_items = Vec::new();
+    check_cache_dir(
+        &mut rel_items,
+        Path::new("hpc-compose-doctor-nonexistent-relative-cache"),
+    );
+    assert_eq!(rel_items.len(), 1);
+    assert_eq!(rel_items[0].level, Level::Ok);
+    assert!(
+        rel_items[0]
+            .message
+            .contains("would create it (. is writable)"),
+        "{:?}",
+        rel_items[0]
+    );
+
+    // Embedded NUL byte is rejected cleanly by `dir_is_writable`.
+    assert!(!dir_is_writable(Path::new("bad\0dir")));
+
+    if unsafe { libc::geteuid() } != 0 {
+        // Existing directory that is read-only itself reports not writable.
+        let ro_dir = tmpdir.path().join("readonly-cache");
+        fs::create_dir(&ro_dir).expect("create ro_dir");
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).expect("chmod ro_dir");
+        let mut ro_items = Vec::new();
+        check_cache_dir(&mut ro_items, &ro_dir);
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755)).expect("restore ro_dir");
+        assert_eq!(ro_items.len(), 1);
+        assert_eq!(ro_items[0].level, Level::Error);
+        assert!(ro_items[0].message.ends_with("is not writable"));
+
+        // Direct child of an unsearchable `0o000` directory fails initial inspection.
+        let sealed = tmpdir.path().join("sealed-direct");
+        fs::create_dir(&sealed).expect("create sealed");
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o000)).expect("chmod sealed");
+        let mut direct_denied = Vec::new();
+        check_cache_dir(&mut direct_denied, &sealed.join("cache"));
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o755)).expect("restore sealed");
+        assert_eq!(direct_denied.len(), 1);
+        assert_eq!(direct_denied[0].level, Level::Error);
+        assert!(
+            direct_denied[0].message.contains("cannot be inspected"),
+            "{:?}",
+            direct_denied[0]
+        );
+    }
+}
+
+#[test]
+fn doctor_next_step_and_installed_completions_handle_errors_missing_home_and_zshrc() {
+    assert_eq!(
+        doctor_next_step(true, false, " -f prod.yaml"),
+        "hpc-compose doctor -f prod.yaml   # after fixing the blockers above"
+    );
+
+    let _lock = crate::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _restore = TestEnvRestore(vec![
+        ("HOME", env::var_os("HOME")),
+        ("XDG_CONFIG_HOME", env::var_os("XDG_CONFIG_HOME")),
+        ("XDG_DATA_HOME", env::var_os("XDG_DATA_HOME")),
+        ("FPATH", env::var_os("FPATH")),
+    ]);
+
+    // SAFETY: serialized via `env_lock()`.
+    unsafe {
+        env::remove_var("HOME");
+    }
+    assert_eq!(installed_completions(), None);
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let home = tmpdir.path().join("home");
+    fs::create_dir_all(&home).expect("home");
+    // SAFETY: serialized via `env_lock()`.
+    unsafe {
+        env::set_var("HOME", &home);
+        env::remove_var("XDG_CONFIG_HOME");
+        env::remove_var("XDG_DATA_HOME");
+        env::remove_var("FPATH");
+    }
+    fs::write(
+        home.join(".zshrc"),
+        "eval \"$(hpc-compose completions zsh)\"\n",
+    )
+    .expect("zshrc");
+    assert_eq!(
+        installed_completions(),
+        Some(home.join(".zshrc").display().to_string())
+    );
+
+    // Explicit XDG_DATA_HOME overrides the default ~/.local/share bash-completion path.
+    let xdg_data = tmpdir.path().join("xdg-data");
+    let bash_comp = xdg_data.join("bash-completion/completions/hpc-compose");
+    fs::create_dir_all(bash_comp.parent().expect("bash comp parent")).expect("mkdir");
+    fs::write(&bash_comp, "# bash completion\n").expect("write bash comp");
+    // SAFETY: serialized via `env_lock()`.
+    unsafe {
+        env::set_var("XDG_DATA_HOME", &xdg_data);
+    }
+    assert_eq!(
+        installed_completions(),
+        Some(bash_comp.display().to_string())
+    );
+}
