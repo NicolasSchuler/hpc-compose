@@ -12,7 +12,6 @@ use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::observations::{SchedulerOptions, build_status_snapshot};
 
 use super::common::{resolve_tracked_record, tracked_job_hint};
-use super::exec::current_hostname;
 use crate::commands::load;
 use crate::output::runtime::ReachOutput;
 use crate::readiness_analysis::readiness_endpoint;
@@ -324,7 +323,10 @@ pub(crate) fn reach_with_options(context: ResolvedContext, options: ReachOptions
                 .find(|token| !token.is_empty())
                 .map(str::to_string)
         });
-    let login_host = context.login_host.clone().or_else(current_hostname);
+    let login_host = context
+        .login_host
+        .clone()
+        .or_else(crate::platform::current_fqdn_hostname);
 
     if matches!(mode, ReachMode::Open | ReachMode::SshConfig) && login_host.is_none() {
         let flag = match mode {

@@ -1,35 +1,60 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use super::clean::clean;
 use super::common::{
-    allocation_bootstrap_script, image_refs_from_plan, purge_record, resolve_tracked_record,
+    allocation_bootstrap_script, attach_submit_source_snapshot, diff_lines, image_refs_from_plan,
+    maybe_check_resume_diff, purge_record, requested_walltime, resolve_tracked_record,
+    tracked_cached_artifacts, watch_with_fallback,
 };
 use super::dev::{
     DevWatchTarget, canonical_dev_path, collect_dev_snapshot, detect_dev_changes,
     infer_dev_watch_targets, write_dev_restart_request,
 };
-use super::lifecycle::{clean, jobs_list};
+use super::jobs::jobs_list;
 #[cfg(not(target_os = "linux"))]
 use super::local::ensure_local_host_supported;
-use super::local::{active_local_supervisor, ensure_local_plan_supported, kill_pid};
+use super::local::{
+    active_local_supervisor, ensure_local_plan_supported, generate_local_job_id, kill_pid,
+    print_tracked_submission, rollback_local_tracking, spawn_local_supervisor,
+    warn_local_ignored_scheduler_settings, write_local_runtime_state_stub,
+};
 use super::smoke_test::{
     evaluate_preemption_snapshot, evaluate_smoke_snapshot, validate_preemption_contract,
 };
 use super::submission::enrich_sbatch_failure;
 use super::tmux::tmux_tail_command;
+use super::up::{
+    DuplicateGuardOptions, LaunchOptions, guard_against_active_duplicate_submission_with_prompt,
+    launch_with_options,
+};
 use super::*;
+use crate::commands::load;
 use crate::domain::service_step_name;
 use crate::job::lifecycle::{
+    CleanupMode, acquire_up_invocation_lock, build_cleanup_report,
     reclaim_stale_up_invocation_lock, up_invocation_lock_is_stale, up_invocation_lock_path,
     up_invocation_reclaim_lock_path,
 };
 use crate::job::repository::{jobs_dir_for, load_submission_record};
 use crate::platform::current_hostname_normalized as current_up_invocation_host;
-use hpc_compose::cli::StatsOutputFormat;
-use hpc_compose::context::{ResolvedBinaries, ResolvedValue, ValueSource};
+use crate::watch_ui;
+use hpc_compose::cli::{HoldOnExit, OutputFormat, StatsOutputFormat, WatchMode};
+use hpc_compose::context::{
+    ResolveRequest, ResolvedBinaries, ResolvedContext, ResolvedValue, ValueSource, resolve,
+};
+use hpc_compose::job::{
+    observations::SchedulerOptions,
+    repository::{
+        SubmissionBackend, SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
+        build_submission_record_with_backend, build_submission_record_with_options,
+        state_path_for_record, write_submission_record,
+    },
+};
 use hpc_compose::planner::{ImageSource, ServicePlacementMode};
 use hpc_compose::spec::ServiceFailureMode;
 use std::process::{Command, Stdio};
@@ -2147,7 +2172,7 @@ fn collect_publish_secrets_harvests_context_name_matched_and_tracked_secrets() {
     };
 
     let live_secrets =
-        super::lifecycle::collect_publish_secrets(Some(&ctx), std::slice::from_ref(&record), false);
+        super::secrets::collect_publish_secrets(Some(&ctx), std::slice::from_ref(&record), false);
     assert!(live_secrets.contains("pin"), "{live_secrets:?}");
     assert!(
         live_secrets.contains("live_token_value_12345"),
@@ -2160,7 +2185,7 @@ fn collect_publish_secrets_harvests_context_name_matched_and_tracked_secrets() {
     );
 
     let archive_secrets =
-        super::lifecycle::collect_publish_secrets(Some(&ctx), std::slice::from_ref(&record), true);
+        super::secrets::collect_publish_secrets(Some(&ctx), std::slice::from_ref(&record), true);
     assert!(archive_secrets.contains("pin"));
     assert!(archive_secrets.contains("live_token_value_12345"));
     assert!(
@@ -2199,11 +2224,11 @@ fn jobs_export_verify_error_mentions_include_annotations_and_job_list_quoting_is
     );
 
     assert_eq!(
-        super::inspect::quote_job_list_for_display("101,102,103"),
+        super::common::quote_job_list_for_display("101,102,103"),
         "101,102,103"
     );
     assert_eq!(
-        super::inspect::quote_job_list_for_display("101;rm -rf /,102"),
+        super::common::quote_job_list_for_display("101;rm -rf /,102"),
         "'101;rm -rf /,102'"
     );
 }
@@ -2459,5 +2484,490 @@ fn duplicate_submission_guard_runs_before_prepare_and_script_write_and_up_releas
     assert!(
         !lock_path.exists(),
         "invocation lock must be dropped after submission persistence"
+    );
+}
+
+#[test]
+fn cancel_and_clean_confirmation_details_describe_untracked_stop_teardown_and_deep_clean() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let root = tmp.path();
+    let img = root.join("app.sqsh");
+    fs::write(&img, b"sqsh").expect("img");
+    let compose = root.join("compose.yaml");
+    fs::write(
+        &compose,
+        format!(
+            "name: confirm-demo\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: [sleep, '10']\n",
+            root.join("cache").display(),
+            img.display()
+        ),
+    )
+    .expect("compose");
+    let plan = crate::commands::load::load_runtime_plan_from_path(&compose).expect("plan");
+
+    // Untracked cancel target.
+    assert_eq!(
+        cancel_confirmation_action(CancelMode::StopOnly, Some("999"), false, false),
+        "cancel untracked job 999"
+    );
+    assert_eq!(
+        cancel_confirmation_action(CancelMode::Teardown, None, true, true),
+        "tear down the latest tracked job and purge tracked cache artifacts"
+    );
+    let untracked = CancelTarget {
+        record: None,
+        job_id: "999".to_string(),
+        purge: None,
+    };
+    let untracked_details =
+        cancel_confirmation_details(&untracked, CancelMode::StopOnly, TeardownOptions::default());
+    assert!(
+        untracked_details
+            .iter()
+            .any(|l| l.contains("tracked metadata: not found")),
+        "{untracked_details:?}"
+    );
+
+    // Tracked Slurm StopOnly + graceful + Teardown (with/without export).
+    let mut slurm_rec = hpc_compose::job::repository::build_submission_record_with_backend(
+        &compose,
+        root,
+        &root.join("job.sbatch"),
+        &plan,
+        "91234",
+        SubmissionBackend::Slurm,
+    )
+    .expect("slurm rec");
+    slurm_rec.artifact_export_dir = Some(root.join("exports").display().to_string());
+    slurm_rec.batch_log_managed = true;
+
+    let target = CancelTarget {
+        record: Some(slurm_rec.clone()),
+        job_id: "91234".to_string(),
+        purge: None,
+    };
+    let stop_details = cancel_confirmation_details(
+        &target,
+        CancelMode::StopOnly,
+        TeardownOptions {
+            graceful: true,
+            ..TeardownOptions::default()
+        },
+    );
+    assert!(
+        stop_details
+            .iter()
+            .any(|l| l.contains("graceful stop via shared control file for job 91234")),
+        "{stop_details:?}"
+    );
+    assert!(
+        stop_details
+            .iter()
+            .any(|l| l.starts_with("kept: tracked metadata")),
+        "{stop_details:?}"
+    );
+
+    let teardown_auto =
+        cancel_confirmation_details(&target, CancelMode::Teardown, TeardownOptions::default());
+    assert!(
+        teardown_auto
+            .iter()
+            .any(|l| l.contains("auto-export collected artifacts")),
+        "{teardown_auto:?}"
+    );
+    assert!(
+        teardown_auto
+            .iter()
+            .any(|l| l.starts_with("will delete: batch log")),
+        "{teardown_auto:?}"
+    );
+
+    let teardown_no_export = cancel_confirmation_details(
+        &target,
+        CancelMode::Teardown,
+        TeardownOptions {
+            no_export: true,
+            ..TeardownOptions::default()
+        },
+    );
+    assert!(
+        teardown_no_export
+            .iter()
+            .any(|l| l.contains("skipped by --no-export")),
+        "{teardown_no_export:?}"
+    );
+
+    // Local record already terminal in Teardown mode reports no scheduler action.
+    let local_rec = hpc_compose::job::repository::build_submission_record_with_backend(
+        &compose,
+        root,
+        &root.join("local.sh"),
+        &plan,
+        "local-91235",
+        SubmissionBackend::Local,
+    )
+    .expect("local rec");
+    let local_state_path = hpc_compose::job::repository::state_path_for_record(&local_rec);
+    fs::create_dir_all(local_state_path.parent().expect("state dir")).expect("mkdir");
+    fs::write(&local_state_path, r#"{"job_status":"COMPLETED"}"#).expect("write state");
+    let local_target = CancelTarget {
+        record: Some(local_rec),
+        job_id: "local-91235".to_string(),
+        purge: None,
+    };
+    let local_details = cancel_confirmation_details(
+        &local_target,
+        CancelMode::Teardown,
+        TeardownOptions::default(),
+    );
+    assert!(
+        local_details
+            .iter()
+            .any(|l| l.contains("none (job local-91235 already finished)")),
+        "{local_details:?}"
+    );
+
+    // clean_confirmation_details with kept/removed jobs, disk_usage, and deep orphan dirs.
+    hpc_compose::job::repository::write_submission_record(&slurm_rec).expect("write slurm rec");
+    let mut newer_rec = hpc_compose::job::repository::build_submission_record_with_backend(
+        &compose,
+        root,
+        &root.join("job2.sbatch"),
+        &plan,
+        "91236",
+        SubmissionBackend::Slurm,
+    )
+    .expect("newer rec");
+    newer_rec.submitted_at = slurm_rec.submitted_at + 100;
+    hpc_compose::job::repository::write_submission_record(&newer_rec).expect("write newer rec");
+    let mut report = build_cleanup_report(&compose, CleanupMode::AllExceptLatest, true, true)
+        .expect("cleanup report");
+    report.total_bytes_reclaimed = Some(4096);
+    report.deep = Some(hpc_compose::job::lifecycle::DeepCleanupDetails {
+        cache_dir: root.join("cache"),
+        orphan_runtime_dirs: vec![hpc_compose::job::lifecycle::OrphanRuntimeDirReport {
+            job_id: "orphan-1".to_string(),
+            path: root.join("cache/runtime/orphan-1"),
+            selected: true,
+            reason: "orphan".to_string(),
+            modified_at: Some(1_700_000_000),
+            bytes_reclaimed: Some(512),
+        }],
+    });
+    let clean_details = clean_confirmation_details(&report, true, true);
+    assert!(
+        clean_details.iter().any(|l| l == "selected job ids: 91234"),
+        "{clean_details:?}"
+    );
+    assert!(
+        clean_details.iter().any(|l| l == "kept job ids: 91236"),
+        "{clean_details:?}"
+    );
+    assert!(
+        clean_details.iter().any(|l| l == "estimated bytes: 4096"),
+        "{clean_details:?}"
+    );
+    assert!(
+        clean_details
+            .iter()
+            .any(|l| l.starts_with("selected tracked paths: ")),
+        "{clean_details:?}"
+    );
+    assert!(
+        clean_details.iter().any(|l| l == "orphan runtime dirs: 1"),
+        "{clean_details:?}"
+    );
+}
+
+#[test]
+fn inspect_commands_cover_missing_records_diff_matrix_validation_archive_watch_and_artifacts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let cache_dir = root.join("cache");
+    fs::create_dir_all(&cache_dir).unwrap();
+    let compose = root.join("compose.yaml");
+    fs::write(
+        &compose,
+        format!(
+            "name: inspect-demo\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: alpine:3.20\n    command: [echo, hi]\n",
+            cache_dir.display()
+        ),
+    )
+    .unwrap();
+
+    let context = resolve(&ResolveRequest {
+        cwd: root.to_path_buf(),
+        compose_file_override: Some(compose.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+
+    // Missing tracked jobs across diff, diff_matrix, diff_against_spec, ps, watch, events
+    assert!(
+        diff(
+            context.clone(),
+            DiffOptions {
+                job_id_1: Some("missing1".into()),
+                job_id_2: Some("missing2".into()),
+                ..Default::default()
+            },
+        )
+        .expect_err("missing diff job")
+        .to_string()
+        .contains("was not found")
+    );
+    assert!(
+        diff_matrix(
+            context.clone(),
+            DiffMatrixOptions {
+                jobs: vec![" 123 ".into(), "".into()],
+                ..Default::default()
+            },
+        )
+        .expect_err("missing job after trimming trailing empty")
+        .to_string()
+        .contains("was not found")
+    );
+    assert!(
+        diff_matrix(
+            context.clone(),
+            DiffMatrixOptions {
+                jobs: vec!["123".into(), "".into(), "456".into()],
+                ..Default::default()
+            },
+        )
+        .expect_err("empty middle job")
+        .to_string()
+        .contains("empty job id")
+    );
+    assert!(
+        diff_against_spec(context.clone(), Some("999".into()), None, false, None)
+            .expect_err("missing job")
+            .to_string()
+            .contains("no tracked job '999'")
+    );
+    assert!(
+        ps(context.clone(), Some("999".into()), None, None, false)
+            .expect_err("missing ps job")
+            .to_string()
+            .contains("no tracked job '999'")
+    );
+    assert!(
+        watch(
+            context.clone(),
+            Some("999".into()),
+            None,
+            20,
+            WatchMode::Line,
+            HoldOnExit::Never,
+            WatchCommandOptions::default()
+        )
+        .expect_err("missing watch job")
+        .to_string()
+        .contains("no tracked job '999'")
+    );
+    assert!(
+        events(
+            context.clone(),
+            EventsOptions {
+                job_id: Some("999".into()),
+                ..Default::default()
+            },
+        )
+        .expect_err("missing events job")
+        .to_string()
+        .contains("no tracked job '999'")
+    );
+
+    // Non-existent archive_root for watch and events
+    let missing_archive = root.join("no-such-archive");
+    assert!(
+        watch(
+            context.clone(),
+            None,
+            None,
+            20,
+            WatchMode::Line,
+            HoldOnExit::Never,
+            WatchCommandOptions {
+                archive_root: Some(missing_archive.clone()),
+                ..Default::default()
+            }
+        )
+        .expect_err("missing archive watch")
+        .to_string()
+        .contains("failed to canonicalize archive root")
+    );
+    assert!(
+        events(
+            context.clone(),
+            EventsOptions {
+                archive_root: Some(missing_archive),
+                ..Default::default()
+            },
+        )
+        .expect_err("missing archive events")
+        .to_string()
+        .contains("failed to canonicalize archive root")
+    );
+
+    // Seed a tracked record to test single-job diff_matrix error, archive watch TUI/Auto & ps, and offline status
+    let loaded = load::load_submission_inputs(load::LoadRequest::from_context(&context)).unwrap();
+    let mut record = build_submission_record_with_options(
+        &compose,
+        root,
+        &root.join("job.sbatch"),
+        &loaded.runtime_plan,
+        "8101",
+        &SubmissionRecordBuildOptions::default(),
+    )
+    .unwrap();
+    record.artifact_export_dir = Some(root.join("exports").display().to_string());
+    write_submission_record(&record).unwrap();
+
+    // Offline status with artifact_export_dir configured
+    status_with_offline(
+        context.clone(),
+        StatusOptions {
+            job_id: Some("8101".into()),
+            format: Some(OutputFormat::Text),
+            offline: true,
+            ..Default::default()
+        },
+    )
+    .expect("offline status");
+
+    // diff_matrix with only 1 resolvable run fails with >= 2 runs error
+    assert!(
+        diff_matrix(
+            context.clone(),
+            DiffMatrixOptions {
+                jobs: vec!["8101".into()],
+                ..Default::default()
+            },
+        )
+        .expect_err("single run matrix")
+        .to_string()
+        .contains("at least two resolvable runs")
+    );
+
+    // diff with first job found and second job missing
+    assert!(
+        diff(
+            context.clone(),
+            DiffOptions {
+                job_id_1: Some("8101".into()),
+                job_id_2: Some("8999".into()),
+                ..Default::default()
+            },
+        )
+        .expect_err("second job missing")
+        .to_string()
+        .contains("tracked job '8999' was not found")
+    );
+
+    // Create an unpacked archive directory and exercise archive ps + archive watch (Auto + Tui) + archive artifacts guard
+    let archive_dir = root.join("archive");
+    let archive_jobs = archive_dir.join(".hpc-compose/jobs");
+    fs::create_dir_all(&archive_jobs).unwrap();
+    fs::write(archive_dir.join("manifest.json"), "{}").unwrap();
+    let mut archive_record = record.clone();
+    archive_record.runtime_root = Some(PathBuf::from(".hpc-compose/8101"));
+    let archive_rec_json = serde_json::to_string_pretty(&archive_record).unwrap();
+    fs::write(archive_jobs.join("8101.json"), &archive_rec_json).unwrap();
+    fs::write(
+        archive_dir.join(".hpc-compose/latest.json"),
+        &archive_rec_json,
+    )
+    .unwrap();
+
+    ps(
+        context.clone(),
+        Some("8101".into()),
+        Some(archive_dir.clone()),
+        Some(OutputFormat::Text),
+        false,
+    )
+    .expect("archive ps text");
+
+    // Archive watch in Auto mode (non-TTY falls through to line summary)
+    watch(
+        context.clone(),
+        Some("8101".into()),
+        None,
+        10,
+        WatchMode::Auto,
+        HoldOnExit::Never,
+        WatchCommandOptions {
+            archive_root: Some(archive_dir.clone()),
+            ..Default::default()
+        },
+    )
+    .expect("archive watch auto");
+
+    // Archive watch forced to Tui when the watch UI is disabled returns an error cleanly
+    // (under `#[cfg(test)]`, `TerminalGuard::enter` is stubbed, so without disabling the
+    // watch UI the event loop reads EOF and exits the process with SIGHUP / 129).
+    {
+        struct DisableWatchUiGuard(Option<std::ffi::OsString>);
+        impl Drop for DisableWatchUiGuard {
+            fn drop(&mut self) {
+                // SAFETY: caller holds `env_lock()`.
+                unsafe {
+                    match self.0.take() {
+                        Some(val) => std::env::set_var("HPC_COMPOSE_DISABLE_WATCH_UI", val),
+                        None => std::env::remove_var("HPC_COMPOSE_DISABLE_WATCH_UI"),
+                    }
+                }
+            }
+        }
+        let _lock = crate::test_support::env_lock().lock().expect("env lock");
+        let _restore = DisableWatchUiGuard(std::env::var_os("HPC_COMPOSE_DISABLE_WATCH_UI"));
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            std::env::set_var("HPC_COMPOSE_DISABLE_WATCH_UI", "1");
+        }
+        let tui_err = watch(
+            context.clone(),
+            Some("8101".into()),
+            None,
+            10,
+            WatchMode::Tui,
+            HoldOnExit::Never,
+            WatchCommandOptions {
+                archive_root: Some(archive_dir.clone()),
+                ..Default::default()
+            },
+        )
+        .expect_err("archive watch Tui when disabled must fail");
+        assert!(
+            tui_err
+                .to_string()
+                .contains("watch UI disabled by HPC_COMPOSE_DISABLE_WATCH_UI"),
+            "{tui_err:#}"
+        );
+    }
+
+    // Running `artifacts` inside an unpacked archive directory produces clear archive-specific UsageError
+    let archive_ctx = resolve(&ResolveRequest {
+        cwd: archive_dir.clone(),
+        compose_file_override: Some(archive_dir.join("compose.yaml")),
+        ..Default::default()
+    })
+    .unwrap();
+    let art_err = artifacts(
+        archive_ctx,
+        ArtifactsOptions {
+            job_id: Some("8101".into()),
+            format: Some(OutputFormat::Text),
+            quiet: true,
+            ..Default::default()
+        },
+    )
+    .expect_err("artifacts inside unpacked archive");
+    assert_eq!(crate::exit::exit_code_for(&art_err), 2);
+    assert!(
+        art_err.to_string().contains("unpacked read-only archives"),
+        "{art_err:#}"
     );
 }

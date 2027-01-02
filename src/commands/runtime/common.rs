@@ -15,7 +15,7 @@ use hpc_compose::job::{
     repository::{
         SubmissionKind, SubmissionRecord, find_submission_record_by_id,
         latest_notebook_record_path_for, latest_record_path_for, latest_run_record_path_for,
-        load_latest_submission_record,
+        load_latest_submission_record, load_submission_record,
     },
 };
 use hpc_compose::runtime_plan::RuntimePlan;
@@ -571,4 +571,259 @@ pub(super) fn collect_submit_provenance_with_progress(
     let provenance = collect_submit_provenance(cwd, plan, script_path);
     step.finish();
     provenance
+}
+
+/// Live status, ps and stats default to the primary file's latest main
+/// submission. An explicit ID may select a one-off run or notebook too.
+pub(super) fn observation_record(
+    context: &ResolvedContext,
+    job_id: Option<&str>,
+) -> Result<Option<SubmissionRecord>> {
+    match job_id {
+        Some(_) => resolve_tracked_record(context, job_id),
+        None => load_submission_record(&context.compose_file.value, None).map(Some),
+    }
+}
+
+/// Environment override for launching an offline HTML report in tests or custom
+/// environments (`stats --open`, `diff --open`).
+const BROWSER_BIN_ENV: &str = "HPC_COMPOSE_BROWSER_BIN";
+
+pub(super) fn private_open_html_path(kind: &str, tag: &str) -> Result<PathBuf> {
+    // Unique owner-only (0o700 on Unix) directory avoids multi-user collisions
+    // and pre-created symlink attacks in shared `/tmp`.
+    let dir = crate::secure_io::create_private_temp_dir("hpc-compose-open-")
+        .context("failed to create private browser preview directory")?;
+    let safe_tag: String = tag
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .take(48)
+        .collect();
+    let pid = std::process::id();
+    let ts = crate::time_util::unix_timestamp_millis();
+    Ok(dir.join(format!("hpc-compose-{kind}-{safe_tag}-{pid}-{ts}.html")))
+}
+
+pub(super) fn open_html_in_browser(path: &std::path::Path) -> Result<()> {
+    // Resolve to an absolute path so filenames starting with `-` can never be
+    // parsed as options by `open`, `xdg-open`, or `HPC_COMPOSE_BROWSER_BIN`.
+    let abs_path = hpc_compose::path_util::absolute_path_cwd(path)?;
+    if let Some(bin) = std::env::var_os(BROWSER_BIN_ENV).filter(|v| !v.is_empty()) {
+        let status = std::process::Command::new(&bin)
+            .arg(&abs_path)
+            .status()
+            .with_context(|| {
+                format!(
+                    "failed to launch {BROWSER_BIN_ENV} ({}) for {}",
+                    std::path::Path::new(&bin).display(),
+                    abs_path.display()
+                )
+            })?;
+        if !status.success() {
+            bail!(
+                "{BROWSER_BIN_ENV} exited with status {status} while opening {}",
+                abs_path.display()
+            );
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(&abs_path);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler").arg(&abs_path);
+        c
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(&abs_path);
+        c
+    };
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .with_context(|| {
+            format!(
+                "failed to open {} in the default browser (open the file directly or set {BROWSER_BIN_ENV})",
+                abs_path.display()
+            )
+        })?;
+    Ok(())
+}
+
+pub(super) fn quote_job_list_for_display(joined: &str) -> String {
+    if !joined.is_empty()
+        && joined
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '/' | '.' | '_' | '-' | ':' | ','))
+    {
+        joined.to_string()
+    } else {
+        crate::shell_quote::quote_if_needed_for_display(joined)
+    }
+}
+
+pub(super) fn resolve_verify_trust_inputs(
+    cli_verify_key: Option<String>,
+    cli_allowed_signers: Option<PathBuf>,
+    context: Option<&ResolvedContext>,
+) -> (Option<String>, Option<PathBuf>) {
+    if cli_verify_key.is_some() || cli_allowed_signers.is_some() {
+        return (cli_verify_key, cli_allowed_signers);
+    }
+    let Some(ctx) = context else {
+        let env_signers = std::env::var(hpc_compose::context::ALLOWED_SIGNERS_ENV)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        return (None, env_signers);
+    };
+    if let Some(key) = ctx.trust.verify_key.clone() {
+        return (Some(key), None);
+    }
+    (None, ctx.trust.allowed_signers.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn open_html_in_browser_exercises_override_and_default_command_paths_without_gui() {
+        let _lock = crate::test_support::env_lock().lock().expect("env lock");
+        let prev_browser = std::env::var_os(BROWSER_BIN_ENV);
+        let prev_path = std::env::var_os("PATH");
+        struct Restore(Option<std::ffi::OsString>, Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                // SAFETY: caller holds `env_lock()`.
+                unsafe {
+                    match &self.0 {
+                        Some(v) => std::env::set_var(BROWSER_BIN_ENV, v),
+                        None => std::env::remove_var(BROWSER_BIN_ENV),
+                    }
+                    match &self.1 {
+                        Some(v) => std::env::set_var("PATH", v),
+                        None => std::env::remove_var("PATH"),
+                    }
+                }
+            }
+        }
+        let _restore = Restore(prev_browser, prev_path);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let html = tmp.path().join("report.html");
+        fs::write(&html, "<html></html>").unwrap();
+
+        // Missing BROWSER_BIN_ENV binary
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            std::env::set_var(BROWSER_BIN_ENV, tmp.path().join("no-such-browser"));
+        }
+        assert!(
+            open_html_in_browser(&html)
+                .expect_err("missing browser")
+                .to_string()
+                .contains("failed to launch")
+        );
+
+        // Failing BROWSER_BIN_ENV binary
+        let bad_browser = tmp.path().join("bad-browser");
+        crate::platform::write_test_script(&bad_browser, "#!/bin/sh\nexit 7\n");
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            std::env::set_var(BROWSER_BIN_ENV, &bad_browser);
+        }
+        assert!(
+            open_html_in_browser(&html)
+                .expect_err("failing browser")
+                .to_string()
+                .contains("exited with status")
+        );
+
+        // Default browser path with fake `open` / `xdg-open` on isolated PATH
+        let fake_bin = tmp.path().join("bin");
+        fs::create_dir_all(&fake_bin).unwrap();
+        let open_name = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        crate::platform::write_test_script(&fake_bin.join(open_name), "#!/bin/sh\nexit 0\n");
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            std::env::remove_var(BROWSER_BIN_ENV);
+            std::env::set_var("PATH", &fake_bin);
+        }
+        open_html_in_browser(&html).expect("fake default browser succeeds");
+
+        // Empty PATH triggers default browser spawn error with remediation message
+        let empty_bin = tmp.path().join("empty-bin");
+        fs::create_dir_all(&empty_bin).unwrap();
+        // SAFETY: serialized via `env_lock()`.
+        unsafe {
+            std::env::set_var("PATH", &empty_bin);
+        }
+        assert!(
+            open_html_in_browser(&html)
+                .expect_err("no browser on PATH")
+                .to_string()
+                .contains("failed to open")
+        );
+    }
+
+    #[test]
+    fn verify_trust_inputs_respect_env_and_context_fallbacks() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let root = tmp.path();
+        let compose = root.join("compose.yaml");
+        std::fs::write(
+            &compose,
+            "version: \"2\"\nname: demo\nservices:\n  app:\n    image: alpine:3.20\n",
+        )
+        .expect("compose");
+        {
+            let _lock = crate::test_support::env_lock().lock().expect("env lock");
+            let prev = std::env::var_os(hpc_compose::context::ALLOWED_SIGNERS_ENV);
+            unsafe {
+                std::env::set_var(hpc_compose::context::ALLOWED_SIGNERS_ENV, "/tmp/signers");
+            }
+            let (k, s) = resolve_verify_trust_inputs(None, None, None);
+            match prev {
+                Some(v) => unsafe {
+                    std::env::set_var(hpc_compose::context::ALLOWED_SIGNERS_ENV, v)
+                },
+                None => unsafe { std::env::remove_var(hpc_compose::context::ALLOWED_SIGNERS_ENV) },
+            }
+            assert_eq!(k, None);
+            assert_eq!(s, Some(PathBuf::from("/tmp/signers")));
+        }
+        let mut ctx = hpc_compose::context::resolve(&hpc_compose::context::ResolveRequest {
+            cwd: root.to_path_buf(),
+            compose_file_override: Some(compose),
+            ..Default::default()
+        })
+        .expect("ctx");
+        ctx.trust.verify_key = Some("cosign.pub".into());
+        assert_eq!(
+            resolve_verify_trust_inputs(None, None, Some(&ctx)),
+            (Some("cosign.pub".into()), None)
+        );
+    }
 }

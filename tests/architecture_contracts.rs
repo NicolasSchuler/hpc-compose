@@ -1842,7 +1842,21 @@ fn runtime_submodules_form_strict_acyclic_dag() {
         "`commands::runtime::submission` may depend only on `common` and `pipeline`, found {submission_deps:?}"
     );
 
-    assert_no_edges(&graph, "remote", &["lifecycle", "inspect"]);
+    assert_no_edges(
+        &graph,
+        "remote",
+        &[
+            "artifacts",
+            "cancel",
+            "clean",
+            "diff",
+            "jobs",
+            "logs_events",
+            "restart",
+            "stats",
+            "status",
+        ],
+    );
 }
 
 #[test]
