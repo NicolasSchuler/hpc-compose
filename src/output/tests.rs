@@ -2707,84 +2707,90 @@ fn run_command_covers_success_and_error_arms() {
     );
 
     run_command_with_file(
-        Commands::Authoring(AuthoringCommand::Prepare {
-            enroot_bin: enroot.display().to_string(),
-            apptainer_bin: "apptainer".into(),
-            singularity_bin: "singularity".into(),
-            huggingface_cli_bin: "huggingface-cli".into(),
-            keep_failed_prep: false,
-            force_rebuild: true,
-            format: None,
-        }),
+        Commands::Authoring(AuthoringCommand::Prepare(Box::new(
+            hpc_compose::cli::PrepareArgs {
+                container_bins: hpc_compose::cli::ContainerBinArgs {
+                    enroot_bin: Some(enroot.display().to_string()),
+                    ..Default::default()
+                },
+                force_rebuild: true,
+                ..Default::default()
+            },
+        ))),
         Some(compose.clone()),
     )
     .expect("prepare");
 
     let err = run_command_with_file(
-        Commands::Authoring(AuthoringCommand::Preflight {
-            strict: true,
-            fs_probes: false,
-            format: None,
-            enroot_bin: enroot.display().to_string(),
-            apptainer_bin: "apptainer".into(),
-            singularity_bin: "singularity".into(),
-            sbatch_bin: sbatch_ok.display().to_string(),
-            scancel_bin: "scancel".into(),
-            srun_bin: srun.display().to_string(),
-            scontrol_bin: "scontrol".into(),
-        }),
+        Commands::Authoring(AuthoringCommand::Preflight(Box::new(
+            hpc_compose::cli::PreflightArgs {
+                strict: true,
+                container_bins: hpc_compose::cli::ContainerBinArgs {
+                    enroot_bin: Some(enroot.display().to_string()),
+                    ..Default::default()
+                },
+                submit_bins: hpc_compose::cli::SlurmSubmitBinArgs {
+                    sbatch_bin: Some(sbatch_ok.display().to_string()),
+                    srun_bin: Some(srun.display().to_string()),
+                },
+                ..Default::default()
+            },
+        ))),
         Some(compose.clone()),
     )
     .expect_err("strict warnings");
     assert!(err.to_string().contains("preflight reported warnings"));
     run_command_with_file(
-        Commands::Authoring(AuthoringCommand::Preflight {
-            strict: false,
-            fs_probes: false,
-            format: None,
-            enroot_bin: enroot.display().to_string(),
-            apptainer_bin: "apptainer".into(),
-            singularity_bin: "singularity".into(),
-            sbatch_bin: sbatch_ok.display().to_string(),
-            scancel_bin: "scancel".into(),
-            srun_bin: srun.display().to_string(),
-            scontrol_bin: "scontrol".into(),
-        }),
+        Commands::Authoring(AuthoringCommand::Preflight(Box::new(
+            hpc_compose::cli::PreflightArgs {
+                container_bins: hpc_compose::cli::ContainerBinArgs {
+                    enroot_bin: Some(enroot.display().to_string()),
+                    ..Default::default()
+                },
+                submit_bins: hpc_compose::cli::SlurmSubmitBinArgs {
+                    sbatch_bin: Some(sbatch_ok.display().to_string()),
+                    srun_bin: Some(srun.display().to_string()),
+                },
+                ..Default::default()
+            },
+        ))),
         Some(compose.clone()),
     )
     .expect("non-strict preflight");
 
     run_command_with_file(
-        Commands::Authoring(AuthoringCommand::Inspect {
-            tree: false,
-            dependencies: false,
-            dependencies_format: hpc_compose::cli::DependencyOutputFormat::Text,
-            wrap: Vec::new(),
-            format: None,
-        }),
+        Commands::Authoring(AuthoringCommand::Inspect(Box::new(
+            hpc_compose::cli::InspectArgs {
+                tree: false,
+                dependencies: false,
+                dependencies_format: hpc_compose::cli::DependencyOutputFormat::Text,
+                wrap: Vec::new(),
+                format: None,
+            },
+        ))),
         Some(compose.clone()),
     )
     .expect("inspect");
 
-    let err = run_command_with_file(
-        Commands::Submission(SubmissionCommand::Up {
+    let make_up = |sbatch: &Path, no_preflight: bool, script_out: Option<PathBuf>| {
+        Commands::Submission(SubmissionCommand::Up(Box::new(hpc_compose::cli::UpArgs {
             launch: RuntimeLaunchArgs {
-                enroot_bin: enroot.display().to_string(),
-                apptainer_bin: "apptainer".into(),
-                singularity_bin: "singularity".into(),
-                huggingface_cli_bin: "huggingface-cli".into(),
-                keep_failed_prep: false,
+                container_bins: hpc_compose::cli::ContainerBinArgs {
+                    enroot_bin: Some(enroot.display().to_string()),
+                    ..Default::default()
+                },
                 skip_prepare: true,
-                force_rebuild: false,
-                no_preflight: true,
+                no_preflight,
+                ..Default::default()
             },
             prepare_verbose: false,
-            script_out: None,
+            script_out,
             wrap: Vec::new(),
-            sbatch_bin: sbatch_fail.display().to_string(),
-            srun_bin: srun.display().to_string(),
-            squeue_bin: "squeue".into(),
-            sacct_bin: "sacct".into(),
+            submit_bins: hpc_compose::cli::SlurmSubmitBinArgs {
+                sbatch_bin: Some(sbatch.display().to_string()),
+                srun_bin: Some(srun.display().to_string()),
+            },
+            query_bins: Default::default(),
             local: false,
             allow_resume_changes: false,
             resume_diff_only: false,
@@ -2805,95 +2811,24 @@ fn run_command_covers_success_and_error_arms() {
             yes: false,
             remote: None,
             remote_install: RemoteInstallMode::Auto,
-        }),
-        Some(compose.clone()),
-    )
-    .expect_err("sbatch fail");
+        })))
+    };
+
+    let err = run_command_with_file(make_up(&sbatch_fail, true, None), Some(compose.clone()))
+        .expect_err("sbatch fail");
     assert!(err.to_string().contains("sbatch failed"));
 
     run_command_with_file(
-        Commands::Submission(SubmissionCommand::Up {
-            launch: RuntimeLaunchArgs {
-                enroot_bin: enroot.display().to_string(),
-                apptainer_bin: "apptainer".into(),
-                singularity_bin: "singularity".into(),
-                huggingface_cli_bin: "huggingface-cli".into(),
-                keep_failed_prep: false,
-                skip_prepare: true,
-                force_rebuild: false,
-                no_preflight: false,
-            },
-            prepare_verbose: false,
-            script_out: Some(tmpdir.path().join("submit.sbatch")),
-            wrap: Vec::new(),
-            sbatch_bin: sbatch_ok.display().to_string(),
-            srun_bin: srun.display().to_string(),
-            squeue_bin: "squeue".into(),
-            sacct_bin: "sacct".into(),
-            local: false,
-            allow_resume_changes: false,
-            resume_diff_only: false,
-            dry_run: false,
-            detach: true,
-            watch_queue: false,
-            queue_warn_after: None,
-            watch_mode: WatchMode::Auto,
-            hold_on_exit: HoldOnExit::Failure,
-            notify: None,
-            no_receipt: false,
-            format: None,
-            print_endpoints: false,
-            metrics_interval: None,
-            no_metrics: false,
-            parent_job: None,
-            relation: crate::cli::LineageRelationArg::Rerun,
-            yes: false,
-            remote: None,
-            remote_install: RemoteInstallMode::Auto,
-        }),
+        make_up(&sbatch_ok, false, Some(tmpdir.path().join("submit.sbatch"))),
         Some(compose.clone()),
     )
     .expect("submit");
     run_command_with_file(
-        Commands::Submission(SubmissionCommand::Up {
-            launch: RuntimeLaunchArgs {
-                enroot_bin: enroot.display().to_string(),
-                apptainer_bin: "apptainer".into(),
-                singularity_bin: "singularity".into(),
-                huggingface_cli_bin: "huggingface-cli".into(),
-                keep_failed_prep: false,
-                skip_prepare: true,
-                force_rebuild: false,
-                no_preflight: true,
-            },
-            prepare_verbose: false,
-            script_out: Some(tmpdir.path().join("submit-no-id.sbatch")),
-            wrap: Vec::new(),
-            sbatch_bin: no_id_sbatch.display().to_string(),
-            srun_bin: srun.display().to_string(),
-            squeue_bin: "squeue".into(),
-            sacct_bin: "sacct".into(),
-            local: false,
-            allow_resume_changes: false,
-            resume_diff_only: false,
-            dry_run: false,
-            detach: true,
-            watch_queue: false,
-            queue_warn_after: None,
-            watch_mode: WatchMode::Auto,
-            hold_on_exit: HoldOnExit::Failure,
-            notify: None,
-            no_receipt: false,
-            format: None,
-            print_endpoints: false,
-            metrics_interval: None,
-            no_metrics: false,
-            parent_job: None,
-            relation: crate::cli::LineageRelationArg::Rerun,
-            yes: false,
-            remote: None,
-            remote_install: RemoteInstallMode::Auto,
-        }),
+        make_up(
+            &no_id_sbatch,
+            true,
+            Some(tmpdir.path().join("submit-no-id.sbatch")),
+        ),
         Some(compose.clone()),
     )
     .expect("submit without id");
@@ -2988,43 +2923,39 @@ fn run_command_covers_success_and_error_arms() {
     // needs explicit confirmation (a typo would otherwise scancel a stranger's
     // job); without a terminal that is a usage error.
     let untracked = run_command_with_file(
-        Commands::Lifecycle(LifecycleCommand::Cancel {
-            job_id: Some("12345".into()),
-            scancel_bin: scancel_ok.display().to_string(),
-            remote: hpc_compose::cli::RemoteArgs { remote: None },
-            graceful: false,
-            timeout: None,
-            yes: false,
-            format: None,
-        }),
+        Commands::Lifecycle(LifecycleCommand::Cancel(Box::new(
+            hpc_compose::cli::CancelArgs {
+                job_id: Some("12345".into()),
+                scancel_bin: Some(scancel_ok.display().to_string()),
+                ..Default::default()
+            },
+        ))),
         Some(compose.clone()),
     )
     .expect_err("untracked cancel requires --yes");
     assert!(untracked.to_string().contains("requires --yes"));
     assert_eq!(hpc_compose::exit::exit_code_for(&untracked), 2);
     run_command_with_file(
-        Commands::Lifecycle(LifecycleCommand::Cancel {
-            job_id: Some("12345".into()),
-            scancel_bin: scancel_ok.display().to_string(),
-            remote: hpc_compose::cli::RemoteArgs { remote: None },
-            graceful: false,
-            timeout: None,
-            yes: true,
-            format: None,
-        }),
+        Commands::Lifecycle(LifecycleCommand::Cancel(Box::new(
+            hpc_compose::cli::CancelArgs {
+                job_id: Some("12345".into()),
+                scancel_bin: Some(scancel_ok.display().to_string()),
+                yes: true,
+                ..Default::default()
+            },
+        ))),
         Some(compose.clone()),
     )
     .expect("cancel ok");
     let cancel_err = run_command_with_file(
-        Commands::Lifecycle(LifecycleCommand::Cancel {
-            job_id: Some("12345".into()),
-            scancel_bin: scancel_fail.display().to_string(),
-            remote: hpc_compose::cli::RemoteArgs { remote: None },
-            graceful: false,
-            timeout: None,
-            yes: true,
-            format: None,
-        }),
+        Commands::Lifecycle(LifecycleCommand::Cancel(Box::new(
+            hpc_compose::cli::CancelArgs {
+                job_id: Some("12345".into()),
+                scancel_bin: Some(scancel_fail.display().to_string()),
+                yes: true,
+                ..Default::default()
+            },
+        ))),
         Some(compose.clone()),
     )
     .expect_err("cancel fail");

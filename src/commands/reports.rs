@@ -1,7 +1,6 @@
 use super::{
     BinaryOverrides, CsvOutputFormat, GlobalCommandOptions, JobsCommands, ReportsCommand, Result,
-    detail_enabled, resolve_binary_overrides, resolve_command_binaries, resolve_command_context,
-    resolve_ctx, runtime, usage_error,
+    detail_enabled, resolve_command_binaries, resolve_command_context, runtime, usage_error,
 };
 
 use hpc_compose::cli::{StatsReceiptBackdrop, StatsReceiptLayout};
@@ -9,42 +8,15 @@ use hpc_compose::cli::{StatsReceiptBackdrop, StatsReceiptLayout};
 pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Result<()> {
     let file = options.files.clone();
     match command {
-        ReportsCommand::Stats {
-            job_id,
-            archive_root,
-            remote,
-            format,
-            accounting,
-            summary,
-            by_phase,
-            window,
-            html,
-            svg,
-            open,
-            receipt,
-            receipt_svg,
-            receipt_layout,
-            receipt_backdrop,
-            co2_g_per_kwh,
-            badge,
-            include_annotations,
-            sstat_bin,
-            squeue_bin,
-            sacct_bin,
-        } => {
-            let context = resolve_ctx(
-                options,
-                file,
-                &[
-                    ("--sstat-bin", &sstat_bin),
-                    ("--squeue-bin", &squeue_bin),
-                    ("--sacct-bin", &sacct_bin),
-                ],
-            )?;
+        ReportsCommand::Stats(args) => {
+            let args = *args;
+            let mut binary_overrides = args.query_bins.into_binary_overrides();
+            binary_overrides.sstat = args.sstat_bin;
+            let context = resolve_command_context(options, file, binary_overrides, None)?;
             if let Some(result) = runtime::maybe_remote_followup(
                 &options.invocation,
                 &context,
-                remote.remote.as_deref(),
+                args.remote.remote.as_deref(),
                 runtime::FollowupAdjustments::default(),
                 options.quiet,
             ) {
@@ -52,28 +24,28 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
             } else {
                 runtime::stats(
                     context,
-                    job_id,
-                    archive_root,
-                    format,
-                    accounting,
-                    summary,
-                    by_phase,
-                    window,
+                    args.target.job_id,
+                    args.target.archive_root,
+                    args.format,
+                    args.accounting,
+                    args.summary,
+                    args.by_phase,
+                    args.window,
                     runtime::StatsRenderOptions {
-                        html_out: html,
-                        svg_out: svg,
-                        open,
-                        receipt,
-                        receipt_svg_out: receipt_svg,
+                        html_out: args.html,
+                        svg_out: args.svg,
+                        open: args.open,
+                        receipt: args.receipt,
+                        receipt_svg_out: args.receipt_svg,
                         receipt_options: crate::report::ReceiptOptions {
-                            co2_g_per_kwh,
-                            layout: match receipt_layout {
+                            co2_g_per_kwh: args.co2_g_per_kwh,
+                            layout: match args.receipt_layout {
                                 StatsReceiptLayout::Full => crate::report::ReceiptLayout::Full,
                                 StatsReceiptLayout::Summary => {
                                     crate::report::ReceiptLayout::Summary
                                 }
                             },
-                            backdrop: match receipt_backdrop {
+                            backdrop: match args.receipt_backdrop {
                                 StatsReceiptBackdrop::Tinted => {
                                     crate::report::ReceiptBackdrop::Tinted
                                 }
@@ -82,48 +54,32 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                                 }
                             },
                         },
-                        badge_out: badge,
-                        include_annotations,
+                        badge_out: args.badge,
+                        include_annotations: args.include_annotations,
                         offline: options.offline,
                         details: detail_enabled(options),
                     },
                 )
             }
         }
-        ReportsCommand::Diff {
-            job_id_1,
-            job_id_2,
-            jobs,
-            by_phase,
-            factor,
-            html,
-            svg,
-            open,
-            against_spec,
-            job_id,
-            archive_root,
-            remote,
-            fail_on_change,
-            format,
-            matrix_format,
-            squeue_bin,
-            sacct_bin,
-        } => {
-            let context = resolve_ctx(
+        ReportsCommand::Diff(args) => {
+            let args = *args;
+            let context = resolve_command_context(
                 options,
                 file,
-                &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
+                args.query_bins.into_binary_overrides(),
+                None,
             )?;
-            let format = format.or(matrix_format);
-            let jobs = normalize_jobs_flag(jobs)?;
-            if let Some(remote_flag) = remote.remote.as_deref() {
-                if against_spec {
+            let format = args.format.or(args.matrix_format);
+            let jobs = normalize_jobs_flag(args.jobs)?;
+            if let Some(remote_flag) = args.remote.remote.as_deref() {
+                if args.against_spec {
                     let format = pairwise_diff_format(format, true)?;
                     return runtime::remote_diff_against_spec(
                         &context,
                         remote_flag,
-                        job_id,
-                        fail_on_change,
+                        args.job_id,
+                        args.fail_on_change,
                         format,
                         options.quiet,
                     );
@@ -143,291 +99,207 @@ pub(super) fn run(command: ReportsCommand, options: &GlobalCommandOptions) -> Re
                 return runtime::diff_matrix(
                     context,
                     jobs,
-                    archive_root,
-                    by_phase,
-                    factor,
-                    html,
-                    svg,
-                    open,
+                    args.archive_root,
+                    args.by_phase,
+                    args.factor,
+                    args.html,
+                    args.svg,
+                    args.open,
                     format,
                 );
             }
-            let format = pairwise_diff_format(format, against_spec)?;
-            if against_spec {
-                runtime::diff_against_spec(context, job_id, archive_root, fail_on_change, format)
+            let format = pairwise_diff_format(format, args.against_spec)?;
+            if args.against_spec {
+                runtime::diff_against_spec(
+                    context,
+                    args.job_id,
+                    args.archive_root,
+                    args.fail_on_change,
+                    format,
+                )
             } else {
                 runtime::diff(
                     context,
-                    job_id_1,
-                    job_id_2,
-                    archive_root,
-                    factor,
-                    html,
-                    svg,
-                    open,
+                    args.job_id_1,
+                    args.job_id_2,
+                    args.archive_root,
+                    args.factor,
+                    args.html,
+                    args.svg,
+                    args.open,
                     format,
                 )
             }
         }
-        ReportsCommand::Jobs { command } => match command.unwrap_or(JobsCommands::List {
-            disk_usage: false,
-            lineage: false,
-            archive_root: None,
-            limit: None,
-            all: false,
-            active: false,
-            all_profiles: false,
-            with_status: false,
-            mux_only: false,
-            remote: hpc_compose::cli::RemoteArgs::default(),
-            format: None,
-            squeue_bin: "squeue".to_string(),
-            sacct_bin: "sacct".to_string(),
-        }) {
-            JobsCommands::List {
-                disk_usage,
-                lineage,
-                archive_root,
-                limit,
-                all,
-                active,
-                all_profiles,
-                with_status,
-                mux_only,
-                remote,
-                format,
-                squeue_bin,
-                sacct_bin,
-            } => {
-                if all_profiles && remote.remote.is_some() {
-                    return usage_error("jobs list cannot combine --all-profiles with --remote");
-                }
-                if limit == Some(0) {
-                    return usage_error("jobs list --limit must be at least 1");
-                }
-                let binary_overrides = resolve_binary_overrides(
-                    options,
-                    &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
-                );
-                if remote.remote.is_some() {
-                    let context = resolve_command_context(options, file, binary_overrides, None)?;
-                    runtime::maybe_remote_followup(
-                        &options.invocation,
-                        &context,
-                        remote.remote.as_deref(),
-                        runtime::FollowupAdjustments {
-                            mux_only,
-                            ..runtime::FollowupAdjustments::default()
-                        },
-                        options.quiet,
-                    )
-                    .expect("remote is Some")
-                } else {
-                    let resolved_binaries = resolve_command_binaries(options, binary_overrides)?;
-                    let scheduler_options = hpc_compose::job::observations::SchedulerOptions {
-                        squeue_bin: resolved_binaries.squeue.value,
-                        sacct_bin: resolved_binaries.sacct.value,
-                    };
-                    if all_profiles {
-                        runtime::jobs_list_all_profiles(
-                            options.settings_file.clone(),
-                            runtime::JobsListOptions {
-                                disk_usage,
-                                lineage,
-                                with_status,
-                                archive_root: None,
-                                limit,
-                                all,
-                                active,
-                                format,
-                            },
-                            mux_only,
-                            &scheduler_options,
-                        )
-                    } else {
-                        runtime::jobs_list_with_options(
-                            runtime::JobsListOptions {
-                                disk_usage,
-                                lineage,
-                                with_status,
-                                archive_root,
-                                limit,
-                                all,
-                                active,
-                                format,
-                            },
-                            &scheduler_options,
-                        )
-                    }
-                }
-            }
-            JobsCommands::Export {
-                job_id,
-                jobs,
-                out,
-                tarball,
-                include_logs,
-                include_artifacts,
-                include_annotations,
-                ro_crate,
-                report,
-                badge,
-                sign,
-                sign_key,
-                verify,
-                verify_key,
-                allowed_signers,
-                archive_root,
-                remote,
-                format,
-            } => {
-                let jobs = normalize_jobs_flag(jobs)?;
-                if verify.is_some() {
-                    if remote.remote.is_some() {
+        ReportsCommand::Jobs { command } => {
+            match command.unwrap_or_else(|| JobsCommands::List(Box::default())) {
+                JobsCommands::List(args) => {
+                    let args = *args;
+                    if args.all_profiles && args.remote.remote.is_some() {
                         return usage_error(
-                            "jobs export --verify cannot be combined with --remote",
+                            "jobs list cannot combine --all-profiles with --remote",
                         );
                     }
-                    // Best-effort settings lookup so `[defaults.trust]` /
-                    // `HPC_COMPOSE_ALLOWED_SIGNERS` applies when CLI flags are omitted.
-                    let maybe_ctx =
+                    if args.limit == Some(0) {
+                        return usage_error("jobs list --limit must be at least 1");
+                    }
+                    let binary_overrides = args.query_bins.into_binary_overrides();
+                    if args.remote.remote.is_some() {
+                        let context =
+                            resolve_command_context(options, file, binary_overrides, None)?;
+                        runtime::maybe_remote_followup(
+                            &options.invocation,
+                            &context,
+                            args.remote.remote.as_deref(),
+                            runtime::FollowupAdjustments {
+                                mux_only: args.mux_only,
+                                ..runtime::FollowupAdjustments::default()
+                            },
+                            options.quiet,
+                        )
+                        .expect("remote is Some")
+                    } else {
+                        let resolved_binaries =
+                            resolve_command_binaries(options, binary_overrides)?;
+                        let scheduler_options = hpc_compose::job::observations::SchedulerOptions {
+                            squeue_bin: resolved_binaries.squeue.value,
+                            sacct_bin: resolved_binaries.sacct.value,
+                        };
+                        if args.all_profiles {
+                            runtime::jobs_list_all_profiles(
+                                options.settings_file.clone(),
+                                runtime::JobsListOptions {
+                                    disk_usage: args.disk_usage,
+                                    lineage: args.lineage,
+                                    with_status: args.with_status,
+                                    archive_root: None,
+                                    limit: args.limit,
+                                    all: args.all,
+                                    active: args.active,
+                                    format: args.format,
+                                },
+                                args.mux_only,
+                                &scheduler_options,
+                            )
+                        } else {
+                            runtime::jobs_list_with_options(
+                                runtime::JobsListOptions {
+                                    disk_usage: args.disk_usage,
+                                    lineage: args.lineage,
+                                    with_status: args.with_status,
+                                    archive_root: args.archive_root,
+                                    limit: args.limit,
+                                    all: args.all,
+                                    active: args.active,
+                                    format: args.format,
+                                },
+                                &scheduler_options,
+                            )
+                        }
+                    }
+                }
+                JobsCommands::Export(args) => {
+                    let args = *args;
+                    let jobs = normalize_jobs_flag(args.jobs)?;
+                    let export_options = runtime::JobsExportCliOptions {
+                        job_id: args.job_id,
+                        jobs,
+                        out: args.out,
+                        tarball: args.tarball,
+                        include_logs: args.include_logs,
+                        include_artifacts: args.include_artifacts,
+                        include_annotations: args.include_annotations,
+                        ro_crate: args.ro_crate,
+                        report: args.report,
+                        badge: args.badge,
+                        sign: args.signing.sign,
+                        sign_key: args.signing.sign_key,
+                        verify: args.verify,
+                        verify_key: args.signing.verify_key,
+                        allowed_signers: args.signing.allowed_signers,
+                        archive_root: args.archive_root,
+                        format: args.format,
+                    };
+                    if export_options.verify.is_some() {
+                        if args.remote.remote.is_some() {
+                            return usage_error(
+                                "jobs export --verify cannot be combined with --remote",
+                            );
+                        }
+                        // Best-effort settings lookup so `[defaults.trust]` /
+                        // `HPC_COMPOSE_ALLOWED_SIGNERS` applies when CLI flags are omitted.
+                        let maybe_ctx = resolve_command_context(
+                            options,
+                            file,
+                            BinaryOverrides::default(),
+                            None,
+                        )
+                        .ok();
+                        return runtime::jobs_export(maybe_ctx, export_options);
+                    }
+                    if export_options.archive_root.is_some() && args.remote.remote.is_some() {
+                        return usage_error(
+                            "jobs export --archive-root cannot be combined with --remote",
+                        );
+                    }
+                    let context = if export_options.archive_root.is_some() {
                         resolve_command_context(options, file, BinaryOverrides::default(), None)
-                            .ok();
-                    return runtime::jobs_export(
-                        maybe_ctx,
-                        runtime::JobsExportCliOptions {
-                            job_id,
-                            jobs,
-                            out,
-                            tarball,
-                            include_logs,
-                            include_artifacts,
-                            include_annotations,
-                            ro_crate,
-                            report,
-                            badge,
-                            sign,
-                            sign_key,
-                            verify,
-                            verify_key,
-                            allowed_signers,
-                            archive_root,
-                            format,
-                        },
-                    );
+                            .ok()
+                    } else {
+                        Some(resolve_command_context(
+                            options,
+                            file,
+                            BinaryOverrides::default(),
+                            None,
+                        )?)
+                    };
+                    if let Some(ctx) = context.as_ref()
+                        && let Some(remote_flag) = args.remote.remote.as_deref()
+                    {
+                        runtime::remote_jobs_export(ctx, remote_flag, export_options, options.quiet)
+                    } else {
+                        runtime::jobs_export(context, export_options)
+                    }
                 }
-                if archive_root.is_some() && remote.remote.is_some() {
-                    return usage_error(
-                        "jobs export --archive-root cannot be combined with --remote",
-                    );
-                }
-                let context = if archive_root.is_some() {
-                    resolve_command_context(options, file, BinaryOverrides::default(), None).ok()
-                } else {
-                    Some(resolve_command_context(
-                        options,
-                        file,
-                        BinaryOverrides::default(),
-                        None,
-                    )?)
-                };
-                if let Some(ctx) = context.as_ref()
-                    && let Some(remote_flag) = remote.remote.as_deref()
-                {
-                    runtime::remote_jobs_export(
-                        ctx,
-                        remote_flag,
-                        runtime::JobsExportCliOptions {
-                            job_id,
-                            jobs,
-                            out,
-                            tarball,
-                            include_logs,
-                            include_artifacts,
-                            include_annotations,
-                            ro_crate,
-                            report,
-                            badge,
-                            sign,
-                            sign_key,
-                            verify,
-                            verify_key,
-                            allowed_signers,
-                            archive_root,
-                            format,
-                        },
-                        options.quiet,
-                    )
-                } else {
-                    runtime::jobs_export(
+                JobsCommands::Trends(args) => {
+                    let args = *args;
+                    if !(1..=hpc_compose::job::diagnosis::MAX_TREND_RUNS).contains(&args.limit) {
+                        return usage_error(format!(
+                            "jobs trends --limit must be between 1 and {}",
+                            hpc_compose::job::diagnosis::MAX_TREND_RUNS
+                        ));
+                    }
+                    let context = if args.archive_root.is_some() {
+                        None
+                    } else {
+                        Some(resolve_command_context(
+                            options,
+                            file,
+                            BinaryOverrides::default(),
+                            None,
+                        )?)
+                    };
+                    runtime::jobs_trends(
                         context,
-                        runtime::JobsExportCliOptions {
-                            job_id,
-                            jobs,
-                            out,
-                            tarball,
-                            include_logs,
-                            include_artifacts,
-                            include_annotations,
-                            ro_crate,
-                            report,
-                            badge,
-                            sign,
-                            sign_key,
-                            verify,
-                            verify_key,
-                            allowed_signers,
-                            archive_root,
-                            format,
+                        runtime::JobsTrendsCliOptions {
+                            limit: args.limit,
+                            metrics: args.metrics,
+                            include_all_kinds: args.all_kinds,
+                            since: args.since,
+                            totals: args.totals,
+                            archive_root: args.archive_root,
+                            format: args.format,
                         },
                     )
                 }
             }
-            JobsCommands::Trends {
-                limit,
-                metrics,
-                all_kinds,
-                since,
-                totals,
-                archive_root,
-                format,
-            } => {
-                if !(1..=hpc_compose::job::diagnosis::MAX_TREND_RUNS).contains(&limit) {
-                    return usage_error(format!(
-                        "jobs trends --limit must be between 1 and {}",
-                        hpc_compose::job::diagnosis::MAX_TREND_RUNS
-                    ));
-                }
-                let context = if archive_root.is_some() {
-                    None
-                } else {
-                    Some(resolve_command_context(
-                        options,
-                        file,
-                        BinaryOverrides::default(),
-                        None,
-                    )?)
-                };
-                runtime::jobs_trends(
-                    context,
-                    runtime::JobsTrendsCliOptions {
-                        limit,
-                        metrics,
-                        include_all_kinds: all_kinds,
-                        since,
-                        totals,
-                        archive_root,
-                        format,
-                    },
-                )
-            }
-        },
+        }
     }
 }
 
-/// Normalizes comma-delimited `--jobs` lists (`VIS-25`): trims whitespace and
-/// trailing empty segments (matching BSD `seq -s,` output like `201,204,`),
-/// while rejecting empty lists such as `--jobs ","` or interior empties like
+/// Normalizes comma-delimited `--jobs` lists: trims whitespace and trailing
+/// empty segments (matching BSD `seq -s,` output like `201,204,`), while
+/// rejecting empty lists such as `--jobs ","` or interior empties like
 /// `--jobs "201,,204"` as a usage error (exit code 2).
 pub(super) fn normalize_jobs_flag(mut jobs: Vec<String>) -> Result<Vec<String>> {
     if jobs.is_empty() {

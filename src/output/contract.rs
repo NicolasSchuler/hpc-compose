@@ -871,18 +871,9 @@ mod tests {
             }
         }
 
-        // Building the full Clap tree needs the same debug stack as CLI help.
-        let expected = std::thread::Builder::new()
-            .stack_size(16 * 1024 * 1024)
-            .spawn(|| {
-                // NDJSON diagnostics are shared across commands.
-                let mut expected = BTreeSet::from(["diagnostic-notice".to_string()]);
-                discover(&crate::cli::build_cli_command(), "", &mut expected);
-                expected
-            })
-            .unwrap()
-            .join()
-            .unwrap();
+        // NDJSON diagnostics are shared across commands.
+        let mut expected = BTreeSet::from(["diagnostic-notice".to_string()]);
+        discover(&crate::cli::build_cli_command(), "", &mut expected);
         let commands = output_schema_commands();
         let actual: BTreeSet<_> = commands.iter().map(|name| name.to_string()).collect();
         assert_eq!(

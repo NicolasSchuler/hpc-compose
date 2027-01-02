@@ -70,7 +70,7 @@ Slurm GPU count.
 Slurm partition.
 .TP
 \fB--env\fR \fIKEY=VALUE\fR
-Environment variable to pass into the notebook container.
+Environment variable to pass into the container.
 .TP
 \fB--local\fR
 Run on the current Linux host through the local launcher.
@@ -94,28 +94,28 @@ Refresh imported and prepared artifacts before running.
 Skip host and cluster preflight checks; up still reports static findings.
 .TP
 \fB--enroot\-bin\fR \fIPATH\fR
-Path to the enroot executable. Default: enroot.
+Path to the enroot executable (default: enroot).
 .TP
 \fB--apptainer\-bin\fR \fIPATH\fR
-Path to the apptainer executable. Default: apptainer.
+Path to the apptainer executable (default: apptainer).
 .TP
 \fB--singularity\-bin\fR \fIPATH\fR
-Path to the singularity executable. Default: singularity.
+Path to the singularity executable (default: singularity).
 .TP
 \fB--huggingface\-cli\-bin\fR \fIPATH\fR
-Path to the huggingface\-cli used by hf:// stage_in inside the job (default: huggingface\-cli). Default: huggingface\-cli.
+Path to the huggingface\-cli used by hf:// stage_in inside the job (default: huggingface\-cli).
 .TP
 \fB--sbatch\-bin\fR \fIPATH\fR
-Path to the sbatch executable. Default: sbatch.
+Path to the sbatch executable (default: sbatch).
 .TP
 \fB--srun\-bin\fR \fIPATH\fR
-Path to the srun executable. Default: srun.
+Path to the srun executable (default: srun).
 .TP
 \fB--squeue\-bin\fR \fIPATH\fR
-Path to the squeue executable. Default: squeue.
+Path to the squeue executable (default: squeue).
 .TP
 \fB--sacct\-bin\fR \fIPATH\fR
-Path to the sacct executable. Default: sacct.
+Path to the sacct executable (default: sacct).
 .TP
 \fB--color\fR \fIWHEN\fR
 Controls colored output. Default: auto. Possible values: auto, always, never.

@@ -1,26 +1,16 @@
 use super::{
     BinaryOverrides, CacheCommands, Context, GlobalCommandOptions, LifecycleCommand, PathBuf,
-    ResolvedContext, Result, cache, confirm, explicit_file_flag, resolve_binary_overrides,
-    resolve_command_context, resolve_ctx, runtime, usage_error, workspace,
+    ResolvedContext, Result, cache, confirm, explicit_file_flag, resolve_command_context, runtime,
+    usage_error, workspace,
 };
 
 pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> Result<()> {
     let file = options.files.clone();
     match command {
-        LifecycleCommand::Artifacts {
-            job_id,
-            remote,
-            format,
-            bundles,
-            tarball,
-            sign,
-            sign_key,
-            verify,
-            verify_key,
-            allowed_signers,
-        } => {
-            if let Some(verify_dir) = verify {
-                if remote.remote.is_some() {
+        LifecycleCommand::Artifacts(args) => {
+            let args = *args;
+            if let Some(verify_dir) = args.verify {
+                if args.remote.remote.is_some() {
                     return usage_error("artifacts --verify cannot be combined with --remote");
                 }
                 let maybe_ctx =
@@ -28,17 +18,17 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
                 return runtime::artifacts_verify(
                     maybe_ctx.as_ref(),
                     verify_dir,
-                    bundles,
-                    verify_key,
-                    allowed_signers,
-                    format,
+                    args.bundles,
+                    args.signing.verify_key,
+                    args.signing.allowed_signers,
+                    args.format,
                 );
             }
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             if let Some(result) = runtime::maybe_remote_followup(
                 &options.invocation,
                 &context,
-                remote.remote.as_deref(),
+                args.remote.remote.as_deref(),
                 runtime::FollowupAdjustments::default(),
                 options.quiet,
             ) {
@@ -46,36 +36,28 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
             } else {
                 runtime::artifacts(
                     context,
-                    job_id,
-                    format,
-                    bundles,
-                    tarball,
-                    sign,
-                    sign_key,
+                    args.job_id,
+                    args.format,
+                    args.bundles,
+                    args.tarball,
+                    args.signing.sign,
+                    args.signing.sign_key,
                     options.quiet,
                 )
             }
         }
-        LifecycleCommand::Restart {
-            services,
-            all,
-            job_id,
-            wait,
-            timeout,
-            remote,
-            format,
-            squeue_bin,
-            sacct_bin,
-        } => {
-            let context = resolve_ctx(
+        LifecycleCommand::Restart(args) => {
+            let args = *args;
+            let context = resolve_command_context(
                 options,
                 file,
-                &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
+                args.query_bins.into_binary_overrides(),
+                None,
             )?;
             if let Some(result) = runtime::maybe_remote_followup(
                 &options.invocation,
                 &context,
-                remote.remote.as_deref(),
+                args.remote.remote.as_deref(),
                 runtime::FollowupAdjustments::default(),
                 options.quiet,
             ) {
@@ -84,28 +66,22 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
                 runtime::restart(
                     context,
                     runtime::RestartCliOptions {
-                        services,
-                        all,
-                        job_id,
-                        wait,
-                        timeout,
-                        format,
+                        services: args.services,
+                        all: args.all,
+                        job_id: args.job_id,
+                        wait: args.wait,
+                        timeout: args.timeout,
+                        format: args.format,
                     },
                 )
             }
         }
-        command @ (LifecycleCommand::Cancel { .. } | LifecycleCommand::Down { .. }) => {
+        command @ (LifecycleCommand::Cancel(_) | LifecycleCommand::Down(_)) => {
             let (mode, job_id, scancel_bin, remote, teardown, yes, format) = match command {
-                LifecycleCommand::Cancel {
-                    job_id,
-                    scancel_bin,
-                    remote,
-                    graceful,
-                    timeout,
-                    yes,
-                    format,
-                } => {
-                    let graceful_timeout = timeout
+                LifecycleCommand::Cancel(args) => {
+                    let args = *args;
+                    let graceful_timeout = args
+                        .timeout
                         .as_deref()
                         .map(|raw| {
                             hpc_compose::job::observations::parse_compact_duration_for_flag(
@@ -117,30 +93,22 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
                         .transpose()?;
                     (
                         runtime::CancelMode::StopOnly,
-                        job_id,
-                        scancel_bin,
-                        remote,
+                        args.job_id,
+                        args.scancel_bin,
+                        args.remote,
                         runtime::TeardownOptions {
-                            graceful,
+                            graceful: args.graceful,
                             graceful_timeout,
                             ..runtime::TeardownOptions::default()
                         },
-                        yes,
-                        format,
+                        args.yes,
+                        args.format,
                     )
                 }
-                LifecycleCommand::Down {
-                    job_id,
-                    scancel_bin,
-                    remote,
-                    purge_cache,
-                    no_export,
-                    graceful,
-                    timeout,
-                    yes,
-                    format,
-                } => {
-                    let graceful_timeout = timeout
+                LifecycleCommand::Down(args) => {
+                    let args = *args;
+                    let graceful_timeout = args
+                        .timeout
                         .as_deref()
                         .map(|raw| {
                             hpc_compose::job::observations::parse_compact_duration_for_flag(
@@ -152,23 +120,25 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
                         .transpose()?;
                     (
                         runtime::CancelMode::Teardown,
-                        job_id,
-                        scancel_bin,
-                        remote,
+                        args.job_id,
+                        args.scancel_bin,
+                        args.remote,
                         runtime::TeardownOptions {
-                            purge_cache,
-                            no_export,
-                            graceful,
+                            purge_cache: args.purge_cache,
+                            no_export: args.no_export,
+                            graceful: args.graceful,
                             graceful_timeout,
                         },
-                        yes,
-                        format,
+                        args.yes,
+                        args.format,
                     )
                 }
                 _ => unreachable!(),
             };
-            let binary_overrides =
-                resolve_binary_overrides(options, &[("--scancel-bin", &scancel_bin)]);
+            let binary_overrides = BinaryOverrides {
+                scancel: scancel_bin,
+                ..BinaryOverrides::default()
+            };
             let context = resolve_command_context(options, file, binary_overrides, None)?;
             if let Some(remote_flag) = remote.remote.as_deref() {
                 // Tracking lives on the login node, so the laptop cannot tell
@@ -326,40 +296,46 @@ pub(super) fn run(command: LifecycleCommand, options: &GlobalCommandOptions) -> 
                 cache::sign(&context, image, sign_key, format)
             }
         },
-        LifecycleCommand::Clean {
-            age,
-            all,
-            dry_run,
-            deep,
-            yes,
-            disk_usage,
-            format,
-        } => {
-            if age.is_none() && !all {
+        LifecycleCommand::Clean(args) => {
+            let args = *args;
+            if args.age.is_none() && !args.all {
                 return usage_error(
                     "clean requires either --age DAYS or --all (for example: `hpc-compose clean --age 30 --dry-run` or `hpc-compose clean --all --dry-run`)",
                 );
             }
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
-            let prompt_disk_usage = disk_usage || !dry_run;
-            let report =
-                runtime::build_clean_report(&context, age, all, deep, prompt_disk_usage, dry_run)?;
-            if !dry_run {
-                let action = if deep {
-                    if all {
+            let prompt_disk_usage = args.disk_usage || !args.dry_run;
+            let report = runtime::build_clean_report(
+                &context,
+                args.age,
+                args.all,
+                args.deep,
+                prompt_disk_usage,
+                args.dry_run,
+            )?;
+            if !args.dry_run {
+                let action = if args.deep {
+                    if args.all {
                         "remove tracked job residue except the latest run and orphaned per-job runtime cache dirs"
                     } else {
                         "remove tracked job residue by age and orphaned per-job runtime cache dirs"
                     }
-                } else if all {
+                } else if args.all {
                     "remove tracked job directories except the latest one"
                 } else {
                     "remove tracked job directories by age"
                 };
-                let details = runtime::clean_confirmation_details(&report, deep, prompt_disk_usage);
-                confirm::confirm_destructive_action_with_details(action, &details, yes)?;
+                let details =
+                    runtime::clean_confirmation_details(&report, args.deep, prompt_disk_usage);
+                confirm::confirm_destructive_action_with_details(action, &details, args.yes)?;
             }
-            runtime::finish_clean(report, dry_run, deep, disk_usage, format)
+            runtime::finish_clean(
+                report,
+                args.dry_run,
+                args.deep,
+                args.disk_usage,
+                args.format,
+            )
         }
         LifecycleCommand::Workspace { command } => {
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;

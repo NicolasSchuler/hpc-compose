@@ -54,34 +54,34 @@ Refresh imported and prepared artifacts before running.
 Skip host and cluster preflight checks; up still reports static findings.
 .TP
 \fB--enroot\-bin\fR \fIPATH\fR
-Path to the enroot executable. Default: enroot.
+Path to the enroot executable (default: enroot).
 .TP
 \fB--apptainer\-bin\fR \fIPATH\fR
-Path to the apptainer executable. Default: apptainer.
+Path to the apptainer executable (default: apptainer).
 .TP
 \fB--singularity\-bin\fR \fIPATH\fR
-Path to the singularity executable. Default: singularity.
+Path to the singularity executable (default: singularity).
 .TP
 \fB--huggingface\-cli\-bin\fR \fIPATH\fR
-Path to the huggingface\-cli used by hf:// stage_in inside the job (default: huggingface\-cli). Default: huggingface\-cli.
+Path to the huggingface\-cli used by hf:// stage_in inside the job (default: huggingface\-cli).
 .TP
 \fB--sbatch\-bin\fR \fIPATH\fR
-Path to the sbatch executable. Default: sbatch.
+Path to the sbatch executable (default: sbatch).
 .TP
 \fB--srun\-bin\fR \fIPATH\fR
-Path to the srun executable. Default: srun.
+Path to the srun executable (default: srun).
 .TP
 \fB--squeue\-bin\fR \fIPATH\fR
-Path to the squeue executable. Default: squeue.
+Path to the squeue executable (default: squeue).
 .TP
 \fB--sacct\-bin\fR \fIPATH\fR
-Path to the sacct executable. Default: sacct.
+Path to the sacct executable (default: sacct).
 .TP
 \fB--scontrol\-bin\fR \fIPATH\fR
-Path to the scontrol executable. Default: scontrol.
+Path to the scontrol executable (default: scontrol).
 .TP
 \fB--scancel\-bin\fR \fIPATH\fR
-Path to the scancel executable. Default: scancel.
+Path to the scancel executable (default: scancel).
 .TP
 \fB-f\fR, \fB--file\fR \fIFILE\fR
 Compose specification file(s) to read; repeat \-f/\-\-file to merge overlays left\-to\-right (Docker Compose semantics, including !reset and !override tags). The first file anchors relative paths, .env, and .hpc\-compose/. When omitted, hpc\-compose uses the active context compose_files/compose_file, then ./compose.yaml, then ./compose.yml. Accepted before or after the subcommand; HPC_COMPOSE_FILE sets a default (splitting multiple files on ':' / ';') that an explicit \-f/\-\-file overrides. Environment: HPC_COMPOSE_FILE.

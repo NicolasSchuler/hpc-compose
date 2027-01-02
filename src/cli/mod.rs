@@ -16,10 +16,16 @@ mod help;
 
 pub use crate::term::{ColorPolicy, TerminalNotificationMode};
 pub use commands::{
-    AccessCommand, AuthoringCommand, CacheCommands, Cli, Commands, CompletionValueKind,
-    DoctorCommands, JobsCommands, LifecycleCommand, LineageRelationArg, NotebookCommands,
-    ObservationCommand, RemoteArgs, RemoteCommands, ReportsCommand, RuntimeLaunchArgs,
-    SubmissionCommand, WorkspaceCommands, WorkspaceToolArgs,
+    AccessCommand, AllocArgs, ArtifactSigningArgs, ArtifactsArgs, AuthoringCommand, CacheCommands,
+    CancelArgs, CleanArgs, Cli, ClusterReportArgs, Commands, CompletionValueKind, ContainerBinArgs,
+    DebugArgs, DevArgs, DiffArgs, DoctorArgs, DoctorBinArgs, DoctorCommands, DownArgs,
+    EphemeralResourceArgs, EventsArgs, FabricSmokeArgs, InspectArgs, JobsCommands, JobsExportArgs,
+    JobsListArgs, JobsTrendsArgs, LifecycleCommand, LineageRelationArg, LogsArgs, MpiSmokeArgs,
+    NotebookArgs, NotebookCommands, ObservationCommand, PhasesArgs, PlanArgs, PreflightArgs,
+    PrepareArgs, PromptArgs, PsArgs, PullArgs, ReachArgs, ReadinessArgs, RemoteArgs,
+    RemoteCommands, ReportsCommand, RestartArgs, RunArgs, RuntimeLaunchArgs, ShellArgs,
+    SlurmQueryBinArgs, SlurmSubmitBinArgs, StatsArgs, StatusArgs, SubmissionCommand, TestArgs,
+    TrackedJobTargetArgs, UpArgs, WatchArgs, WorkspaceCommands, WorkspaceToolArgs,
 };
 
 /// ANSI-16 help palette so styled help follows the terminal theme. Clap strips
@@ -433,20 +439,9 @@ impl CliScanNode {
 fn cached_cli_scan_tree() -> &'static CliScanNode {
     static TREE: OnceLock<CliScanNode> = OnceLock::new();
     TREE.get_or_init(|| {
-        // Building the full Clap derive tree in unoptimized debug builds can
-        // exceed the default 2 MiB worker-thread stack size, so initialize it
-        // once on a dedicated thread with a generous stack.
-        std::thread::Builder::new()
-            .name("hpc-compose-cli-scan-tree".to_string())
-            .stack_size(16 * 1024 * 1024)
-            .spawn(|| {
-                let mut built = build_cli_command();
-                built.build();
-                CliScanNode::from_built_command(&built)
-            })
-            .expect("spawn cli scan tree builder thread")
-            .join()
-            .expect("cli scan tree builder thread panicked")
+        let mut built = build_cli_command();
+        built.build();
+        CliScanNode::from_built_command(&built)
     })
 }
 
@@ -703,7 +698,7 @@ pub fn build_cli_command() -> clap::Command {
 
 /// Keeps `-h` concise by hiding repetitive `Global options`, `Tool overrides`,
 /// and `Remote` blocks from short help while preserving every option in
-/// `--help`, completions, and generated manpages (`CLI-13`).
+/// `--help`, completions, and generated manpages.
 fn compact_short_help(mut cmd: clap::Command, is_root: bool) -> clap::Command {
     let is_remote_cmd = cmd.get_name() == "remote";
     let ids_to_hide: Vec<clap::Id> = cmd
@@ -1013,31 +1008,24 @@ mod tests {
                 .find(|arg| arg.get_id() == id)
                 .and_then(|arg| arg.get_env().map(|name| name.to_os_string()))
         };
-        std::thread::Builder::new()
-            .stack_size(16 * 1024 * 1024)
-            .spawn(move || {
-                let untouched = ignore_empty_env_defaults(build_cli_command(), |_| false);
-                for (id, variable) in EMPTY_MEANS_UNSET_ENV_DEFAULTS {
-                    assert_eq!(env_of(&untouched, id), Some(OsString::from(variable)));
-                }
+        let untouched = ignore_empty_env_defaults(build_cli_command(), |_| false);
+        for (id, variable) in EMPTY_MEANS_UNSET_ENV_DEFAULTS {
+            assert_eq!(env_of(&untouched, id), Some(OsString::from(variable)));
+        }
 
-                let cleared = ignore_empty_env_defaults(build_cli_command(), |name| {
-                    name == "HPC_COMPOSE_FILE" || name == "HPC_COMPOSE_PROFILE"
-                });
-                assert_eq!(env_of(&cleared, "file"), None);
-                assert_eq!(env_of(&cleared, "profile"), None);
-                assert_eq!(
-                    env_of(&cleared, "settings_file"),
-                    Some(OsString::from("HPC_COMPOSE_SETTINGS_FILE"))
-                );
-                assert_eq!(
-                    env_of(&cleared, "offline"),
-                    Some(OsString::from("HPC_COMPOSE_OFFLINE"))
-                );
-            })
-            .expect("spawn cli builder thread")
-            .join()
-            .expect("cli builder thread panicked");
+        let cleared = ignore_empty_env_defaults(build_cli_command(), |name| {
+            name == "HPC_COMPOSE_FILE" || name == "HPC_COMPOSE_PROFILE"
+        });
+        assert_eq!(env_of(&cleared, "file"), None);
+        assert_eq!(env_of(&cleared, "profile"), None);
+        assert_eq!(
+            env_of(&cleared, "settings_file"),
+            Some(OsString::from("HPC_COMPOSE_SETTINGS_FILE"))
+        );
+        assert_eq!(
+            env_of(&cleared, "offline"),
+            Some(OsString::from("HPC_COMPOSE_OFFLINE"))
+        );
     }
 
     #[test]
@@ -1182,26 +1170,19 @@ mod tests {
             vec![PathBuf::from("base.yaml")]
         );
         // Full `parse_cli_from` preserves both straddling files in exact order.
-        std::thread::Builder::new()
-            .stack_size(16 * 1024 * 1024)
-            .spawn(|| {
-                let parsed = parse_cli_from(&args(&[
-                    "hpc-compose",
-                    "-f",
-                    "base.yaml",
-                    "context",
-                    "-f",
-                    "overlay.yaml",
-                ]));
-                assert_eq!(
-                    parsed.file,
-                    vec![PathBuf::from("base.yaml"), PathBuf::from("overlay.yaml")]
-                );
-                assert!(!parsed.file_from_env);
-            })
-            .expect("spawn parse thread")
-            .join()
-            .expect("parse thread panicked");
+        let parsed = parse_cli_from(&args(&[
+            "hpc-compose",
+            "-f",
+            "base.yaml",
+            "context",
+            "-f",
+            "overlay.yaml",
+        ]));
+        assert_eq!(
+            parsed.file,
+            vec![PathBuf::from("base.yaml"), PathBuf::from("overlay.yaml")]
+        );
+        assert!(!parsed.file_from_env);
     }
 
     #[test]
@@ -1352,51 +1333,44 @@ mod tests {
 
     #[test]
     fn subcommand_long_help_omits_short_help_hint_and_preserves_examples() {
-        std::thread::Builder::new()
-            .stack_size(16 * 1024 * 1024)
-            .spawn(|| {
-                let mut root = build_cli_command().term_width(120);
-                root.build();
-                let short_hint = "run with --help for tool overrides and remote flags";
+        let mut root = build_cli_command().term_width(120);
+        root.build();
+        let short_hint = "run with --help for tool overrides and remote flags";
 
-                for name in ["up", "plan", "render", "cache"] {
-                    let sub = root
-                        .find_subcommand_mut(name)
-                        .unwrap_or_else(|| panic!("missing subcommand {name}"));
-                    let short = sub.render_help().to_string();
-                    let long = sub.render_long_help().to_string();
-                    assert!(
-                        short.contains(short_hint),
-                        "short help for `{name}` should include compact-help hint:\n{short}"
-                    );
-                    assert!(
-                        !long.contains(short_hint),
-                        "long help for `{name}` must not tell users to run --help:\n{long}"
-                    );
-                }
+        for name in ["up", "plan", "render", "cache"] {
+            let sub = root
+                .find_subcommand_mut(name)
+                .unwrap_or_else(|| panic!("missing subcommand {name}"));
+            let short = sub.render_help().to_string();
+            let long = sub.render_long_help().to_string();
+            assert!(
+                short.contains(short_hint),
+                "short help for `{name}` should include compact-help hint:\n{short}"
+            );
+            assert!(
+                !long.contains(short_hint),
+                "long help for `{name}` must not tell users to run --help:\n{long}"
+            );
+        }
 
-                // Subcommands with existing after-help examples still preserve them in `--help`.
-                let plan = root.find_subcommand_mut("plan").expect("plan");
-                let plan_long = plan.render_long_help().to_string();
-                assert!(
-                    plan_long.contains("Examples:"),
-                    "long help for `plan` should preserve its examples section:\n{plan_long}"
-                );
+        // Subcommands with existing after-help examples still preserve them in `--help`.
+        let plan = root.find_subcommand_mut("plan").expect("plan");
+        let plan_long = plan.render_long_help().to_string();
+        assert!(
+            plan_long.contains("Examples:"),
+            "long help for `plan` should preserve its examples section:\n{plan_long}"
+        );
 
-                // Nested subcommands (such as `cache prune`) also keep the hint out of `--help`.
-                let prune = root
-                    .find_subcommand_mut("cache")
-                    .expect("cache")
-                    .find_subcommand_mut("prune")
-                    .expect("cache prune");
-                let prune_short = prune.render_help().to_string();
-                let prune_long = prune.render_long_help().to_string();
-                assert!(prune_short.contains(short_hint), "{prune_short}");
-                assert!(!prune_long.contains(short_hint), "{prune_long}");
-            })
-            .expect("spawn help test thread")
-            .join()
-            .expect("help test thread panicked");
+        // Nested subcommands (such as `cache prune`) also keep the hint out of `--help`.
+        let prune = root
+            .find_subcommand_mut("cache")
+            .expect("cache")
+            .find_subcommand_mut("prune")
+            .expect("cache prune");
+        let prune_short = prune.render_help().to_string();
+        let prune_long = prune.render_long_help().to_string();
+        assert!(prune_short.contains(short_hint), "{prune_short}");
+        assert!(!prune_long.contains(short_hint), "{prune_long}");
     }
 
     #[test]
@@ -1435,52 +1409,37 @@ mod tests {
 
     #[test]
     fn improve_subcommand_tip_scopes_moved_commands_and_finds_short_swaps() {
-        std::thread::Builder::new()
-            .stack_size(16 * 1024 * 1024)
-            .spawn(|| {
-                let run_err = |argv: &[&str]| {
-                    let raw = args(argv);
-                    let mut cmd = build_cli_command();
-                    let mut err = cmd
-                        .try_get_matches_from_mut(&raw)
-                        .expect_err("expected clap error");
-                    improve_subcommand_tip(&cmd, &raw, &mut err);
-                    err.to_string()
-                };
+        let run_err = |argv: &[&str]| {
+            let raw = args(argv);
+            let mut cmd = build_cli_command();
+            let mut err = cmd
+                .try_get_matches_from_mut(&raw)
+                .expect_err("expected clap error");
+            improve_subcommand_tip(&cmd, &raw, &mut err);
+            err.to_string()
+        };
 
-                // Case-insensitive root moved command works.
-                let moved = run_err(&["hpc-compose", "SUBMIT"]);
-                assert!(moved.contains("is now 'hpc-compose up'"), "{moved}");
+        // Case-insensitive root moved command works.
+        let moved = run_err(&["hpc-compose", "SUBMIT"]);
+        assert!(moved.contains("is now 'hpc-compose up'"), "{moved}");
 
-                // Nested invalid subcommand must NOT fire top-level MOVED_COMMANDS.
-                let nested = run_err(&["hpc-compose", "jobs", "submit"]);
-                assert!(
-                    !nested.contains("is now 'hpc-compose up'"),
-                    "nested subcommand triggered root moved tip:\n{nested}"
-                );
+        // Nested invalid subcommand must NOT fire top-level MOVED_COMMANDS.
+        let nested = run_err(&["hpc-compose", "jobs", "submit"]);
+        assert!(
+            !nested.contains("is now 'hpc-compose up'"),
+            "nested subcommand triggered root moved tip:\n{nested}"
+        );
 
-                // Short 2-letter transpositions suggest the transposed command first.
-                let pu = run_err(&["hpc-compose", "pu"]);
-                assert!(pu.contains("'up'"), "{pu}");
-                let sp = run_err(&["hpc-compose", "sp"]);
-                assert!(sp.contains("'ps'"), "{sp}");
-            })
-            .expect("spawn tip test thread")
-            .join()
-            .expect("tip test thread panicked");
+        // Short 2-letter transpositions suggest the transposed command first.
+        let pu = run_err(&["hpc-compose", "pu"]);
+        assert!(pu.contains("'up'"), "{pu}");
+        let sp = run_err(&["hpc-compose", "sp"]);
+        assert!(sp.contains("'ps'"), "{sp}");
     }
 
     #[test]
     fn default_sigpipe_is_limited_to_pure_read_only_stdout_commands() {
-        let parse_command = |argv: &[&str]| -> Commands {
-            let os_args = args(argv);
-            std::thread::Builder::new()
-                .stack_size(16 * 1024 * 1024)
-                .spawn(move || parse_cli_from(&os_args).command)
-                .expect("spawn cli parser thread")
-                .join()
-                .expect("cli parser thread panicked")
-        };
+        let parse_command = |argv: &[&str]| -> Commands { parse_cli_from(&args(argv)).command };
 
         for allowed in [
             &["hpc-compose", "plan"][..],

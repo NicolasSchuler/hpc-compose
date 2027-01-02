@@ -9,20 +9,10 @@ pub(crate) fn completions(shell: Shell) -> Result<()> {
 }
 
 fn completions_to_writer(shell: Shell, writer: &mut impl Write) -> Result<()> {
-    let (output, fish_value_completions) = std::thread::Builder::new()
-        .name("hpc-compose-completions".to_string())
-        .stack_size(16 * 1024 * 1024)
-        .spawn(move || {
-            let mut cmd = build_cli_command();
-            let mut output = Vec::new();
-            clap_complete::generate(shell, &mut cmd, "hpc-compose", &mut output);
-            let fish_value_completions =
-                (shell == Shell::Fish).then(|| fish_value_completions(&cmd));
-            (output, fish_value_completions)
-        })
-        .context("failed to spawn completion generator")?
-        .join()
-        .map_err(|_| anyhow::anyhow!("completion generator panicked"))?;
+    let mut cmd = build_cli_command();
+    let mut output = Vec::new();
+    clap_complete::generate(shell, &mut cmd, "hpc-compose", &mut output);
+    let fish_value_completions = (shell == Shell::Fish).then(|| fish_value_completions(&cmd));
     let output = add_dynamic_completion_hooks(shell, output, fish_value_completions)?;
     super::write_all_ignoring_broken_pipe(writer, &output, "failed to write shell completions")
 }
@@ -473,32 +463,25 @@ mod tests {
     /// or `completions`.
     #[test]
     fn fish_service_and_job_id_completions_are_scoped_to_accepting_commands() {
-        let (fish, accepting) = std::thread::Builder::new()
-            .stack_size(16 * 1024 * 1024)
-            .spawn(|| {
-                let mut fish = Vec::new();
-                completions_to_writer(Shell::Fish, &mut fish).expect("fish completions");
-                let cli = build_cli_command();
-                let top_level_accepting = |flag: &str| {
-                    cli.get_subcommands()
-                        .filter(|sub| {
-                            !sub.is_hide_set()
-                                && sub
-                                    .get_arguments()
-                                    .any(|arg| arg.get_long() == Some(flag) && !arg.is_hide_set())
-                        })
-                        .map(|sub| sub.get_name().to_string())
-                        .collect::<Vec<_>>()
-                };
-                let accepting = [
-                    ("service", top_level_accepting("service")),
-                    ("job-id", top_level_accepting("job-id")),
-                ];
-                (String::from_utf8(fish).expect("utf8"), accepting)
-            })
-            .expect("spawn completion thread")
-            .join()
-            .expect("completion thread panicked");
+        let mut fish_bytes = Vec::new();
+        completions_to_writer(Shell::Fish, &mut fish_bytes).expect("fish completions");
+        let fish = String::from_utf8(fish_bytes).expect("utf8");
+        let cli = build_cli_command();
+        let top_level_accepting = |flag: &str| {
+            cli.get_subcommands()
+                .filter(|sub| {
+                    !sub.is_hide_set()
+                        && sub
+                            .get_arguments()
+                            .any(|arg| arg.get_long() == Some(flag) && !arg.is_hide_set())
+                })
+                .map(|sub| sub.get_name().to_string())
+                .collect::<Vec<_>>()
+        };
+        let accepting = [
+            ("service", top_level_accepting("service")),
+            ("job-id", top_level_accepting("job-id")),
+        ];
 
         for (flag, commands) in &accepting {
             assert!(!commands.is_empty(), "no command accepts --{flag}");

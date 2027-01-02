@@ -39,16 +39,16 @@ Refresh imported and prepared artifacts before running.
 Skip host and cluster preflight checks; up still reports static findings.
 .TP
 \fB--enroot\-bin\fR \fIPATH\fR
-Path to the enroot executable. Default: enroot.
+Path to the enroot executable (default: enroot).
 .TP
 \fB--apptainer\-bin\fR \fIPATH\fR
-Path to the apptainer executable. Default: apptainer.
+Path to the apptainer executable (default: apptainer).
 .TP
 \fB--singularity\-bin\fR \fIPATH\fR
-Path to the singularity executable. Default: singularity.
+Path to the singularity executable (default: singularity).
 .TP
 \fB--huggingface\-cli\-bin\fR \fIPATH\fR
-Path to the huggingface\-cli used by hf:// stage_in inside the job (default: huggingface\-cli). Default: huggingface\-cli.
+Path to the huggingface\-cli used by hf:// stage_in inside the job (default: huggingface\-cli).
 .TP
 \fB-f\fR, \fB--file\fR \fIFILE\fR
 Compose specification file(s) to read; repeat \-f/\-\-file to merge overlays left\-to\-right (Docker Compose semantics, including !reset and !override tags). The first file anchors relative paths, .env, and .hpc\-compose/. When omitted, hpc\-compose uses the active context compose_files/compose_file, then ./compose.yaml, then ./compose.yml. Accepted before or after the subcommand; HPC_COMPOSE_FILE sets a default (splitting multiple files on ':' / ';') that an explicit \-f/\-\-file overrides. Environment: HPC_COMPOSE_FILE.

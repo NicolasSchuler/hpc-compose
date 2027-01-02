@@ -12,13 +12,7 @@ fn repo_root() -> &'static Path {
 }
 
 fn build_cli_command_for_test() -> clap::Command {
-    std::thread::Builder::new()
-        .name("build-cli-command".to_string())
-        .stack_size(16 * 1024 * 1024)
-        .spawn(build_cli_command)
-        .expect("spawn CLI command builder")
-        .join()
-        .expect("CLI command builder should not panic")
+    build_cli_command()
 }
 
 fn example_yaml_files() -> Vec<String> {

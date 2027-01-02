@@ -49,7 +49,6 @@ struct GlobalCommandOptions {
     profile: Option<String>,
     settings_file: Option<PathBuf>,
     invocation: Invocation,
-    assume_explicit_values: bool,
 }
 
 /// Dispatches a parsed CLI invocation with its original argument boundaries.
@@ -73,7 +72,6 @@ pub fn run_cli(cli: Cli) -> Result<()> {
             profile: cli.profile,
             settings_file: cli.settings_file,
             invocation: cli.invocation,
-            assume_explicit_values: false,
         },
     )
 }
@@ -287,169 +285,161 @@ fn ensure_offline_allowed(command: &Commands, options: &GlobalCommandOptions) ->
 
 fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
     match command {
-        Commands::Authoring(AuthoringCommand::Prepare { .. }) => {
+        Commands::Authoring(AuthoringCommand::Prepare(_)) => {
             Some("image preparation and runtime artifact writes")
         }
-        Commands::Authoring(AuthoringCommand::Preflight { .. }) => {
+        Commands::Authoring(AuthoringCommand::Preflight(_)) => {
             Some("preflight runtime and scheduler probing")
         }
-        Commands::Authoring(AuthoringCommand::Doctor {
-            command: Some(DoctorCommands::Phases { .. }),
-            ..
-        }) => None,
-        Commands::Authoring(AuthoringCommand::Doctor { .. }) => {
-            Some("doctor runtime and cluster probes")
+        Commands::Authoring(AuthoringCommand::Doctor(args)) => {
+            if matches!(args.command, Some(DoctorCommands::Phases(_))) {
+                None
+            } else {
+                Some("doctor runtime and cluster probes")
+            }
         }
-        Commands::Submission(SubmissionCommand::Up { dry_run, .. }) => {
-            (!*dry_run).then_some("real up submission or local launch")
+        Commands::Submission(SubmissionCommand::Up(args)) => {
+            (!args.dry_run).then_some("real up submission or local launch")
         }
-        Commands::Submission(SubmissionCommand::Test { .. }) => {
-            Some("test launches and submissions")
-        }
-        Commands::Submission(SubmissionCommand::Dev { .. }) => Some("development launches"),
-        Commands::Submission(SubmissionCommand::Alloc { .. }) => Some("Slurm allocation"),
-        Commands::Observation(ObservationCommand::Status { remote, .. }) => remote
+        Commands::Submission(SubmissionCommand::Test(_)) => Some("test launches and submissions"),
+        Commands::Submission(SubmissionCommand::Dev(_)) => Some("development launches"),
+        Commands::Submission(SubmissionCommand::Alloc(_)) => Some("Slurm allocation"),
+        Commands::Observation(ObservationCommand::Status(args)) => args
+            .remote
             .remote
             .is_some()
             .then_some("remote follow-up over SSH"),
-        Commands::Observation(ObservationCommand::Events { remote, .. }) => remote
+        Commands::Observation(ObservationCommand::Events(args)) => args
+            .remote
             .remote
             .is_some()
             .then_some("remote follow-up over SSH"),
-        Commands::Reports(ReportsCommand::Stats {
-            archive_root,
-            remote,
-            format,
-            html,
-            svg,
-            open,
-            receipt,
-            receipt_svg,
-            badge,
-            ..
-        }) => {
-            if remote.remote.is_some() {
+        Commands::Reports(ReportsCommand::Stats(args)) => {
+            if args.remote.remote.is_some() {
                 Some("remote follow-up over SSH")
-            } else if archive_root.is_some()
-                || matches!(format, Some(StatsOutputFormat::Markdown))
-                || html.is_some()
-                || svg.is_some()
-                || *open
-                || *receipt
-                || receipt_svg.is_some()
-                || badge.is_some()
+            } else if args.target.archive_root.is_some()
+                || matches!(args.format, Some(StatsOutputFormat::Markdown))
+                || args.html.is_some()
+                || args.svg.is_some()
+                || args.open
+                || args.receipt
+                || args.receipt_svg.is_some()
+                || args.badge.is_some()
             {
                 None
             } else {
                 Some("Slurm scheduler/accounting statistics queries")
             }
         }
-        Commands::Reports(ReportsCommand::Diff {
-            against_spec,
-            archive_root,
-            remote,
-            html,
-            svg,
-            open,
-            ..
-        }) => {
-            if remote.remote.is_some() {
+        Commands::Reports(ReportsCommand::Diff(args)) => {
+            if args.remote.remote.is_some() {
                 Some("remote follow-up over SSH")
-            } else if *against_spec
-                || archive_root.is_some()
-                || html.is_some()
-                || svg.is_some()
-                || *open
+            } else if args.against_spec
+                || args.archive_root.is_some()
+                || args.html.is_some()
+                || args.svg.is_some()
+                || args.open
             {
                 None
             } else {
                 Some("tracked-job scheduler comparison queries")
             }
         }
-        Commands::Lifecycle(LifecycleCommand::Artifacts { remote, .. }) => remote
+        Commands::Lifecycle(LifecycleCommand::Artifacts(args)) => args
+            .remote
             .remote
             .is_some()
             .then_some("remote follow-up over SSH"),
-        Commands::Access(AccessCommand::Pull { remote, .. }) => remote
+        Commands::Access(AccessCommand::Pull(args)) => args
+            .remote
             .remote
             .is_some()
             .then_some("remote follow-up over SSH"),
-        Commands::Observation(ObservationCommand::Logs { remote, .. }) => remote
+        Commands::Observation(ObservationCommand::Logs(args)) => args
+            .remote
             .remote
             .is_some()
             .then_some("remote follow-up over SSH"),
-        Commands::Observation(ObservationCommand::Ps { archive_root, .. }) => archive_root
+        Commands::Observation(ObservationCommand::Ps(args)) => args
+            .target
+            .archive_root
             .is_none()
             .then_some("Slurm scheduler process-state queries"),
-        Commands::Observation(ObservationCommand::Watch { remote, .. })
-            if remote.remote.is_some() =>
-        {
-            Some("remote follow-up over SSH")
+        Commands::Observation(ObservationCommand::Watch(args)) => {
+            if args.remote.remote.is_some() {
+                Some("remote follow-up over SSH")
+            } else {
+                args.target
+                    .archive_root
+                    .is_none()
+                    .then_some("live scheduler watching")
+            }
         }
-        Commands::Observation(ObservationCommand::Watch { archive_root, .. }) => {
-            archive_root.is_none().then_some("live scheduler watching")
+        Commands::Observation(ObservationCommand::Debug(args)) => {
+            if args.remote.remote.is_some() {
+                Some("remote follow-up over SSH")
+            } else {
+                args.target
+                    .archive_root
+                    .is_none()
+                    .then_some("debug scheduler/preflight probes")
+            }
         }
-        Commands::Observation(ObservationCommand::Debug { remote, .. })
-            if remote.remote.is_some() =>
-        {
-            Some("remote follow-up over SSH")
-        }
-        Commands::Observation(ObservationCommand::Debug { archive_root, .. }) => archive_root
-            .is_none()
-            .then_some("debug scheduler/preflight probes"),
         Commands::Access(AccessCommand::Remote { command }) => match command {
             RemoteCommands::Login { .. } => Some("interactive SSH ControlMaster login"),
             RemoteCommands::Status { .. } | RemoteCommands::Logout { .. } => None,
         },
-        Commands::Lifecycle(LifecycleCommand::Cancel { remote, .. })
-        | Commands::Lifecycle(LifecycleCommand::Down { remote, .. })
-        | Commands::Lifecycle(LifecycleCommand::Restart { remote, .. })
-            if remote.remote.is_some() =>
-        {
-            Some("remote follow-up over SSH")
+        Commands::Lifecycle(LifecycleCommand::Restart(args)) => {
+            if args.remote.remote.is_some() {
+                Some("remote follow-up over SSH")
+            } else {
+                Some("live service restart control")
+            }
         }
-        Commands::Lifecycle(LifecycleCommand::Restart { .. }) => {
-            Some("live service restart control")
+        Commands::Lifecycle(LifecycleCommand::Cancel(args)) => {
+            if args.remote.remote.is_some() {
+                Some("remote follow-up over SSH")
+            } else {
+                Some("Slurm cancellation")
+            }
         }
-        Commands::Lifecycle(LifecycleCommand::Cancel { .. })
-        | Commands::Lifecycle(LifecycleCommand::Down { .. }) => Some("Slurm cancellation"),
-        Commands::Submission(SubmissionCommand::Run { .. }) => {
-            Some("one-off launches or submissions")
+        Commands::Lifecycle(LifecycleCommand::Down(args)) => {
+            if args.remote.remote.is_some() {
+                Some("remote follow-up over SSH")
+            } else {
+                Some("Slurm cancellation")
+            }
         }
-        Commands::Access(AccessCommand::Shell { remote, .. }) if remote.remote.is_some() => {
-            Some("remote follow-up over SSH")
+        Commands::Submission(SubmissionCommand::Run(_)) => Some("one-off launches or submissions"),
+        Commands::Access(AccessCommand::Shell(args)) => {
+            if args.remote.remote.is_some() {
+                Some("remote follow-up over SSH")
+            } else {
+                Some("interactive Slurm shell allocation")
+            }
         }
-        Commands::Access(AccessCommand::Shell { .. }) => Some("interactive Slurm shell allocation"),
         Commands::Lifecycle(LifecycleCommand::Workspace { .. }) => Some("workspace tool calls"),
-        Commands::Submission(SubmissionCommand::Notebook {
-            command: Some(NotebookCommands::Promote { .. }),
-            ..
-        }) => None,
-        Commands::Submission(SubmissionCommand::Notebook { dry_run, .. }) => {
-            (!*dry_run).then_some("notebook submission")
+        Commands::Submission(SubmissionCommand::Notebook(args)) => {
+            if matches!(args.command, Some(NotebookCommands::Promote { .. })) {
+                None
+            } else {
+                (!args.dry_run).then_some("notebook submission")
+            }
         }
-        Commands::Access(AccessCommand::Reach { .. }) => {
-            Some("scheduler-backed reachability lookup")
-        }
+        Commands::Access(AccessCommand::Reach(_)) => Some("scheduler-backed reachability lookup"),
         Commands::Reports(ReportsCommand::Jobs {
-            command: Some(JobsCommands::Export { remote, .. }),
-        }) => remote
+            command: Some(JobsCommands::Export(args)),
+        }) => args
+            .remote
             .remote
             .is_some()
             .then_some("remote follow-up over SSH"),
         Commands::Reports(ReportsCommand::Jobs {
-            command:
-                Some(JobsCommands::List {
-                    archive_root,
-                    remote,
-                    all_profiles,
-                    with_status,
-                    ..
-                }),
+            command: Some(JobsCommands::List(args)),
         }) => {
-            if remote.remote.is_some() || *all_profiles {
+            if args.remote.remote.is_some() || args.all_profiles {
                 Some("remote follow-up over SSH")
-            } else if *with_status && archive_root.is_none() {
+            } else if args.with_status && args.archive_root.is_none() {
                 Some("Slurm scheduler status queries")
             } else {
                 None
@@ -458,16 +448,16 @@ fn offline_rejection_reason(command: &Commands) -> Option<&'static str> {
         Commands::Reports(ReportsCommand::Jobs { .. })
         | Commands::Authoring(AuthoringCommand::Validate { .. })
         | Commands::Authoring(AuthoringCommand::Lint { .. })
-        | Commands::Authoring(AuthoringCommand::Inspect { .. })
+        | Commands::Authoring(AuthoringCommand::Inspect(_))
         | Commands::Authoring(AuthoringCommand::Render { .. })
         | Commands::Authoring(AuthoringCommand::Explain { .. })
         | Commands::Authoring(AuthoringCommand::Config { .. })
         | Commands::Authoring(AuthoringCommand::Schema { .. })
-        | Commands::Authoring(AuthoringCommand::Plan { .. })
+        | Commands::Authoring(AuthoringCommand::Plan(_))
         | Commands::Observation(ObservationCommand::MetricsProbe { .. })
-        | Commands::Observation(ObservationCommand::Prompt { .. })
+        | Commands::Observation(ObservationCommand::Prompt(_))
         | Commands::Lifecycle(LifecycleCommand::Cache { .. })
-        | Commands::Lifecycle(LifecycleCommand::Clean { .. })
+        | Commands::Lifecycle(LifecycleCommand::Clean(_))
         | Commands::Authoring(AuthoringCommand::Context { .. })
         | Commands::Authoring(AuthoringCommand::Completions { .. }) => None,
     }
@@ -485,7 +475,6 @@ pub(crate) fn run_command_with_file(command: Commands, file: Option<PathBuf>) ->
         command,
         &GlobalCommandOptions {
             files: file.into_iter().collect(),
-            assume_explicit_values: true,
             ..GlobalCommandOptions::default()
         },
     )
@@ -558,8 +547,8 @@ fn resolve_command_context(
 }
 
 /// Prints a brief stderr notice (`using ../compose.yaml`) when default
-/// discovery walked up from a subdirectory to find the project's compose file
-/// (`CLI-22`). Skipped under `--quiet` or structured JSON/CSV output modes.
+/// discovery walked up from a subdirectory to find the project's compose file.
+/// Skipped under `--quiet` or structured JSON/CSV output modes.
 fn maybe_announce_parent_compose_file(options: &GlobalCommandOptions, context: &ResolvedContext) {
     if options.quiet
         || context.compose_file.source != ValueSource::Builtin
@@ -616,36 +605,6 @@ fn compose_file_came_from_env(options: &GlobalCommandOptions, compose_files: &[P
     options.file_from_env && !compose_files.is_empty() && compose_files == options.files.as_slice()
 }
 
-/// Convenience wrapper that resolves per-command binary overrides and then
-/// the full command context in one call. Equivalent to calling
-/// [`resolve_binary_overrides`] followed by [`resolve_command_context`];
-/// exists to keep each command-dispatch arm focused on its own logic instead
-/// of repeating the resolve-then-resolve pair.
-fn resolve_ctx(
-    options: &GlobalCommandOptions,
-    compose_files: Vec<PathBuf>,
-    explicit_binaries: &[(&str, &str)],
-) -> Result<ResolvedContext> {
-    let overrides = resolve_binary_overrides(options, explicit_binaries);
-    let huggingface_cli_bin = explicit_huggingface_cli_bin(options, explicit_binaries);
-    resolve_command_context(options, compose_files, overrides, huggingface_cli_bin)
-}
-
-/// Extracts an explicit `--huggingface-cli-bin` value when the flag was set on
-/// the command line. Unlike the cluster-binary overrides, this is not a
-/// laptop-probed binary, so it is threaded straight into the context rather than
-/// through [`BinaryOverrides`].
-fn explicit_huggingface_cli_bin(
-    options: &GlobalCommandOptions,
-    explicit_values: &[(&str, &str)],
-) -> Option<String> {
-    explicit_values
-        .iter()
-        .find(|(flag, _)| *flag == "--huggingface-cli-bin")
-        .filter(|_| value_is_explicit(options, "--huggingface-cli-bin"))
-        .map(|(_, value)| (*value).to_string())
-}
-
 fn resolve_command_binaries(
     options: &GlobalCommandOptions,
     binary_overrides: BinaryOverrides,
@@ -661,13 +620,6 @@ fn resolve_command_binaries(
     })
 }
 
-fn value_is_explicit(options: &GlobalCommandOptions, long_flag: &str) -> bool {
-    if options.assume_explicit_values {
-        return true;
-    }
-    has_long_flag(options, long_flag)
-}
-
 fn has_long_flag(options: &GlobalCommandOptions, long_flag: &str) -> bool {
     let prefix = format!("{long_flag}=");
     options
@@ -675,106 +627,6 @@ fn has_long_flag(options: &GlobalCommandOptions, long_flag: &str) -> bool {
         .arguments()
         .iter()
         .any(|arg| arg == long_flag || arg.to_str().is_some_and(|value| value.starts_with(&prefix)))
-}
-
-struct BinaryOverrideEntry {
-    flag: &'static str,
-    setter: fn(BinaryOverrides, String) -> BinaryOverrides,
-}
-
-const BINARY_OVERRIDE_ENTRIES: &[BinaryOverrideEntry] = &[
-    BinaryOverrideEntry {
-        flag: "--enroot-bin",
-        setter: |mut o, v| {
-            o.enroot = Some(v);
-            o
-        },
-    },
-    BinaryOverrideEntry {
-        flag: "--apptainer-bin",
-        setter: |mut o, v| {
-            o.apptainer = Some(v);
-            o
-        },
-    },
-    BinaryOverrideEntry {
-        flag: "--singularity-bin",
-        setter: |mut o, v| {
-            o.singularity = Some(v);
-            o
-        },
-    },
-    BinaryOverrideEntry {
-        flag: "--salloc-bin",
-        setter: |mut o, v| {
-            o.salloc = Some(v);
-            o
-        },
-    },
-    BinaryOverrideEntry {
-        flag: "--sbatch-bin",
-        setter: |mut o, v| {
-            o.sbatch = Some(v);
-            o
-        },
-    },
-    BinaryOverrideEntry {
-        flag: "--srun-bin",
-        setter: |mut o, v| {
-            o.srun = Some(v);
-            o
-        },
-    },
-    BinaryOverrideEntry {
-        flag: "--scontrol-bin",
-        setter: |mut o, v| {
-            o.scontrol = Some(v);
-            o
-        },
-    },
-    BinaryOverrideEntry {
-        flag: "--squeue-bin",
-        setter: |mut o, v| {
-            o.squeue = Some(v);
-            o
-        },
-    },
-    BinaryOverrideEntry {
-        flag: "--sacct-bin",
-        setter: |mut o, v| {
-            o.sacct = Some(v);
-            o
-        },
-    },
-    BinaryOverrideEntry {
-        flag: "--sstat-bin",
-        setter: |mut o, v| {
-            o.sstat = Some(v);
-            o
-        },
-    },
-    BinaryOverrideEntry {
-        flag: "--scancel-bin",
-        setter: |mut o, v| {
-            o.scancel = Some(v);
-            o
-        },
-    },
-];
-
-fn resolve_binary_overrides(
-    options: &GlobalCommandOptions,
-    explicit_values: &[(&str, &str)],
-) -> BinaryOverrides {
-    let mut overrides = BinaryOverrides::default();
-    for entry in BINARY_OVERRIDE_ENTRIES {
-        if let Some((_, value)) = explicit_values.iter().find(|(flag, _)| *flag == entry.flag)
-            && value_is_explicit(options, entry.flag)
-        {
-            overrides = (entry.setter)(overrides, value.to_string());
-        }
-    }
-    overrides
 }
 
 #[cfg(test)]
@@ -973,16 +825,22 @@ mod tests {
             ),
             ..GlobalCommandOptions::default()
         };
-        assert!(value_is_explicit(&options, "--srun-bin"));
         assert!(has_long_flag(&options, "--srun-bin"));
         assert!(has_long_flag(&options, "--sbatch-bin"));
-        assert!(!value_is_explicit(&options, "--enroot-bin"));
+        assert!(!has_long_flag(&options, "--enroot-bin"));
 
-        let assume_explicit = GlobalCommandOptions {
-            assume_explicit_values: true,
-            ..GlobalCommandOptions::default()
-        };
-        assert!(value_is_explicit(&assume_explicit, "--any-flag"));
+        let container_overrides = crate::cli::ContainerBinArgs {
+            enroot_bin: Some("/opt/enroot".to_string()),
+            apptainer_bin: None,
+            singularity_bin: Some("/opt/singularity".to_string()),
+        }
+        .into_binary_overrides();
+        assert_eq!(container_overrides.enroot.as_deref(), Some("/opt/enroot"));
+        assert_eq!(container_overrides.apptainer, None);
+        assert_eq!(
+            container_overrides.singularity.as_deref(),
+            Some("/opt/singularity")
+        );
 
         assert!(!cancel_requires_confirmation(Some("42"), true, false));
         assert!(cancel_requires_confirmation(None, true, false));
@@ -1061,16 +919,9 @@ mod tests {
                 .contains("requires -f/--file")
         );
 
-        let missing_clean_strategy = run_command(Commands::Lifecycle(LifecycleCommand::Clean {
-            age: None,
-            all: false,
-            dry_run: false,
-            deep: false,
-            yes: false,
-            disk_usage: false,
-            format: None,
-        }))
-        .expect_err("clean should require a strategy");
+        let missing_clean_strategy =
+            run_command(Commands::Lifecycle(LifecycleCommand::Clean(Box::default())))
+                .expect_err("clean should require a strategy");
         assert!(
             missing_clean_strategy
                 .to_string()
@@ -1231,32 +1082,18 @@ mod tests {
 
     #[test]
     fn offline_allows_doctor_phases_while_rejecting_other_doctor_probes() {
-        let phases_cmd = Commands::Authoring(AuthoringCommand::Doctor {
-            command: Some(DoctorCommands::Phases {
-                service: None,
-                log_file: PathBuf::from("trainer.log"),
-                format: None,
-            }),
-            format: None,
-            enroot_bin: "enroot".to_string(),
-            apptainer_bin: "apptainer".to_string(),
-            singularity_bin: "singularity".to_string(),
-            sbatch_bin: "sbatch".to_string(),
-            srun_bin: "srun".to_string(),
-            scontrol_bin: "scontrol".to_string(),
-        });
+        let phases_cmd =
+            Commands::Authoring(AuthoringCommand::Doctor(Box::new(crate::cli::DoctorArgs {
+                command: Some(DoctorCommands::Phases(Box::new(crate::cli::PhasesArgs {
+                    service: None,
+                    log_file: PathBuf::from("trainer.log"),
+                    format: None,
+                }))),
+                ..Default::default()
+            })));
         assert_eq!(offline_rejection_reason(&phases_cmd), None);
 
-        let general_doctor = Commands::Authoring(AuthoringCommand::Doctor {
-            command: None,
-            format: None,
-            enroot_bin: "enroot".to_string(),
-            apptainer_bin: "apptainer".to_string(),
-            singularity_bin: "singularity".to_string(),
-            sbatch_bin: "sbatch".to_string(),
-            srun_bin: "srun".to_string(),
-            scontrol_bin: "scontrol".to_string(),
-        });
+        let general_doctor = Commands::Authoring(AuthoringCommand::Doctor(Box::default()));
         assert!(offline_rejection_reason(&general_doctor).is_some());
     }
 

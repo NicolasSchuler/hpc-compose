@@ -1,8 +1,8 @@
 use super::{
     AuthoringCommand, BinaryOverrides, Context, DoctorCommands, GlobalCommandOptions, OutputFormat,
     ResolveRequest, Result, completions, detail_enabled, doctor, env, load, parse_timeout_flag,
-    resolve_binary_overrides, resolve_cluster_report_context, resolve_command_binaries,
-    resolve_command_context, resolve_ctx, spec, usage_error,
+    resolve_cluster_report_context, resolve_command_binaries, resolve_command_context, spec,
+    usage_error,
 };
 
 pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> Result<()> {
@@ -51,83 +51,43 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             spec::explain(context, field, line, format)
         }
-        AuthoringCommand::Prepare {
-            enroot_bin,
-            apptainer_bin,
-            singularity_bin,
-            huggingface_cli_bin,
-            keep_failed_prep,
-            force_rebuild,
-            format,
-        } => {
-            let context = resolve_ctx(
-                options,
-                file,
-                &[
-                    ("--enroot-bin", &enroot_bin),
-                    ("--apptainer-bin", &apptainer_bin),
-                    ("--singularity-bin", &singularity_bin),
-                    ("--huggingface-cli-bin", &huggingface_cli_bin),
-                ],
-            )?;
+        AuthoringCommand::Prepare(args) => {
+            let overrides = args.container_bins.into_binary_overrides();
+            let context =
+                resolve_command_context(options, file, overrides, args.huggingface_cli_bin)?;
             spec::prepare(
                 context,
-                keep_failed_prep,
-                force_rebuild,
-                format,
+                args.keep_failed_prep,
+                args.force_rebuild,
+                args.format,
                 options.quiet,
             )
         }
-        AuthoringCommand::Preflight {
-            strict,
-            fs_probes,
-            format,
-            enroot_bin,
-            sbatch_bin,
-            scancel_bin,
-            srun_bin,
-            scontrol_bin,
-            apptainer_bin,
-            singularity_bin,
-        } => {
-            let context = resolve_ctx(
-                options,
-                file,
-                &[
-                    ("--enroot-bin", &enroot_bin),
-                    ("--sbatch-bin", &sbatch_bin),
-                    ("--scancel-bin", &scancel_bin),
-                    ("--srun-bin", &srun_bin),
-                    ("--scontrol-bin", &scontrol_bin),
-                    ("--apptainer-bin", &apptainer_bin),
-                    ("--singularity-bin", &singularity_bin),
-                ],
-            )?;
+        AuthoringCommand::Preflight(args) => {
+            let mut overrides = args.container_bins.into_binary_overrides();
+            args.submit_bins.apply_overrides(&mut overrides);
+            overrides.scancel = args.scancel_bin;
+            overrides.scontrol = args.scontrol_bin;
+            let context = resolve_command_context(options, file, overrides, None)?;
             spec::preflight(
                 context,
-                strict,
+                args.strict,
                 detail_enabled(options),
-                fs_probes,
-                format,
+                args.fs_probes,
+                args.format,
                 options.quiet,
             )
         }
-        AuthoringCommand::Inspect {
-            tree,
-            dependencies,
-            dependencies_format,
-            wrap,
-            format,
-        } => {
+        AuthoringCommand::Inspect(args) => {
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             spec::inspect(
                 context,
                 detail_enabled(options),
-                tree,
-                dependencies,
-                dependencies_format,
-                wrap,
-                format,
+                args.tree,
+                args.dependencies,
+                args.dependencies_format,
+                args.wrap,
+                args.format,
             )
         }
         AuthoringCommand::Config {
@@ -143,52 +103,25 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
             output,
             modeline,
         } => spec::schema(kind, output, modeline),
-        AuthoringCommand::Plan {
-            strict_env,
-            tree,
-            show_script,
-            annotate,
-            explain,
-            wrap,
-            format,
-        } => {
+        AuthoringCommand::Plan(args) => {
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             spec::plan(
                 context,
-                strict_env,
+                args.strict_env,
                 detail_enabled(options),
-                tree,
-                show_script,
-                annotate,
-                explain,
-                wrap,
-                format,
+                args.tree,
+                args.show_script,
+                args.annotate,
+                args.explain,
+                args.wrap,
+                args.format,
                 options.quiet,
             )
         }
-        AuthoringCommand::Doctor {
-            command,
-            format,
-            sbatch_bin,
-            srun_bin,
-            scontrol_bin,
-            enroot_bin,
-            apptainer_bin,
-            singularity_bin,
-        } => {
-            let binary_overrides = resolve_binary_overrides(
-                options,
-                &[
-                    ("--enroot-bin", &enroot_bin),
-                    ("--sbatch-bin", &sbatch_bin),
-                    ("--srun-bin", &srun_bin),
-                    ("--scontrol-bin", &scontrol_bin),
-                    ("--apptainer-bin", &apptainer_bin),
-                    ("--singularity-bin", &singularity_bin),
-                ],
-            );
-            if let Some(command) = command {
-                return run_doctor_subcommand(command, options, binary_overrides, format);
+        AuthoringCommand::Doctor(args) => {
+            let binary_overrides = args.bins.into_binary_overrides();
+            if let Some(command) = args.command {
+                return run_doctor_subcommand(command, options, binary_overrides, args.format);
             }
             let doctor_options = doctor::DoctorOptions {
                 quiet: options.quiet,
@@ -200,7 +133,7 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
                 let command_context =
                     crate::output::command_context_args(&context, &context.compose_file.value);
                 doctor::doctor(
-                    format,
+                    args.format,
                     doctor::DoctorTarget {
                         binaries: &context.binaries,
                         cache_dir: Some(&runtime_plan.cache_dir),
@@ -212,7 +145,7 @@ pub(super) fn run(command: AuthoringCommand, options: &GlobalCommandOptions) -> 
             } else {
                 let binaries = resolve_command_binaries(options, binary_overrides)?;
                 doctor::doctor(
-                    format,
+                    args.format,
                     doctor::DoctorTarget::binaries_only(&binaries),
                     doctor_options,
                 )
@@ -236,27 +169,19 @@ fn run_doctor_subcommand(
     parent_format: Option<OutputFormat>,
 ) -> Result<()> {
     match command {
-        DoctorCommands::ClusterReport {
-            format,
-            out,
-            diff,
-            check,
-            against,
-            include_volatile,
-            replace_policy,
-            remote,
-        } => {
-            if (diff || check) && out.is_some() {
+        DoctorCommands::ClusterReport(args) => {
+            let args = *args;
+            if (args.diff || args.check) && args.out.is_some() {
                 return usage_error(
                     "doctor cluster-report --diff/--check is read-only and cannot be combined with --out",
                 );
             }
-            if (diff || check) && replace_policy {
+            if (args.diff || args.check) && args.replace_policy {
                 return usage_error(
                     "doctor cluster-report --replace-policy only applies when writing a profile, not with --diff/--check",
                 );
             }
-            if !diff && !check && (against.is_some() || include_volatile) {
+            if !args.diff && !args.check && (args.against.is_some() || args.include_volatile) {
                 return usage_error(
                     "doctor cluster-report --against and --include-volatile require --diff or --check",
                 );
@@ -272,16 +197,16 @@ fn run_doctor_subcommand(
                 huggingface_cli_bin: None,
             })?;
             doctor::doctor_cluster_report_with_options(
-                Some(format.or(parent_format).unwrap_or(OutputFormat::Text)),
+                Some(args.format.or(parent_format).unwrap_or(OutputFormat::Text)),
                 &report_ctx.binaries,
                 doctor::ClusterReportOptions {
-                    out,
-                    diff,
-                    check,
-                    against,
-                    include_volatile,
-                    replace_policy,
-                    remote,
+                    out: args.out,
+                    diff: args.diff,
+                    check: args.check,
+                    against: args.against,
+                    include_volatile: args.include_volatile,
+                    replace_policy: args.replace_policy,
+                    remote: args.remote,
                     configured_cluster_profile: report_ctx.cluster_profile,
                     login_host: report_ctx.login_host,
                     login_user: report_ctx.login_user,
@@ -289,82 +214,67 @@ fn run_doctor_subcommand(
                 },
             )
         }
-        DoctorCommands::MpiSmoke {
-            format,
-            service,
-            submit,
-            script_out,
-            timeout,
-        } => {
-            let timeout_seconds = parse_doctor_timeout(&timeout)?;
+        DoctorCommands::MpiSmoke(args) => {
+            let args = *args;
+            let timeout_seconds = parse_doctor_timeout(&args.timeout)?;
             let context =
                 resolve_command_context(options, options.files.clone(), binary_overrides, None)?;
             doctor::doctor_mpi_smoke(
                 context,
-                format.or(parent_format),
-                service,
-                submit,
-                script_out,
+                args.format.or(parent_format),
+                args.service,
+                args.submit,
+                args.script_out,
                 timeout_seconds,
                 options.quiet,
             )
         }
-        DoctorCommands::FabricSmoke {
-            format,
-            service,
-            checks,
-            submit,
-            script_out,
-            timeout,
-        } => {
-            let timeout_seconds = parse_doctor_timeout(&timeout)?;
+        DoctorCommands::FabricSmoke(args) => {
+            let args = *args;
+            let timeout_seconds = parse_doctor_timeout(&args.timeout)?;
             let context =
                 resolve_command_context(options, options.files.clone(), binary_overrides, None)?;
             doctor::doctor_fabric_smoke(
                 context,
                 doctor::FabricSmokeOptions {
-                    format: format.or(parent_format),
-                    service_name: service,
-                    checks,
-                    submit,
-                    script_out,
+                    format: args.format.or(parent_format),
+                    service_name: args.service,
+                    checks: args.checks,
+                    submit: args.submit,
+                    script_out: args.script_out,
                     timeout_seconds,
                     quiet: options.quiet,
                 },
             )
         }
-        DoctorCommands::Readiness {
-            format,
-            service,
-            run,
-            log_file,
-            timeout,
-        } => {
-            let timeout_seconds = timeout.as_deref().map(parse_doctor_timeout).transpose()?;
+        DoctorCommands::Readiness(args) => {
+            let args = *args;
+            let timeout_seconds = args
+                .timeout
+                .as_deref()
+                .map(parse_doctor_timeout)
+                .transpose()?;
             let context =
                 resolve_command_context(options, options.files.clone(), binary_overrides, None)?;
             doctor::doctor_readiness(
                 context,
-                format.or(parent_format),
-                service,
-                run,
-                log_file,
+                args.format.or(parent_format),
+                args.service,
+                args.run,
+                args.log_file,
                 timeout_seconds,
                 options.quiet,
             )
         }
-        DoctorCommands::Phases {
-            format,
-            service,
-            log_file,
-        } => {
+        DoctorCommands::Phases(args) => {
+            let args = *args;
             let context =
                 resolve_command_context(options, options.files.clone(), binary_overrides, None)?;
             doctor::doctor_phases(
                 context,
-                format.or(parent_format),
-                service,
-                log_file,
+                args.format.or(parent_format),
+                args.service,
+                args.log_file,
                 options.quiet,
             )
         }

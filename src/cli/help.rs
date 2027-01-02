@@ -694,24 +694,13 @@ mod tests {
     /// Real, non-hidden top-level command names from the actual clap tree.
     /// Excludes clap's auto-generated `help` subcommand, which is not a workflow
     /// command and is intentionally absent from the groups.
-    ///
-    /// Built on a large-stack thread because clap's command tree is deep enough
-    /// to overflow the smaller default test-thread stack (same reason
-    /// `manpages::render_manpages` does it).
     fn real_top_level_commands() -> BTreeSet<String> {
-        std::thread::Builder::new()
-            .stack_size(16 * 1024 * 1024)
-            .spawn(|| {
-                crate::cli::build_cli_command()
-                    .get_subcommands()
-                    .filter(|cmd| !cmd.is_hide_set())
-                    .map(|cmd| cmd.get_name().to_string())
-                    .filter(|name| name != "help")
-                    .collect()
-            })
-            .expect("failed to spawn cli builder thread")
-            .join()
-            .expect("cli builder thread panicked")
+        crate::cli::build_cli_command()
+            .get_subcommands()
+            .filter(|cmd| !cmd.is_hide_set())
+            .map(|cmd| cmd.get_name().to_string())
+            .filter(|name| name != "help")
+            .collect()
     }
 
     /// Flattened group membership, asserting no command is listed twice.
@@ -767,19 +756,10 @@ mod tests {
     /// and the short epilogue stays a compact `Start here:` guide.
     #[test]
     fn top_level_help_lists_all_groups() {
-        let (long, short) = std::thread::Builder::new()
-            .stack_size(16 * 1024 * 1024)
-            .spawn(|| {
-                let cmd = crate::cli::build_cli_command();
-                let styles = crate::cli::HELP_STYLES;
-                (
-                    super::top_level_long_help(&cmd, &styles).to_string(),
-                    super::top_level_short_help(&styles).to_string(),
-                )
-            })
-            .expect("failed to spawn cli builder thread")
-            .join()
-            .expect("cli builder thread panicked");
+        let cmd = crate::cli::build_cli_command();
+        let styles = crate::cli::HELP_STYLES;
+        let long = super::top_level_long_help(&cmd, &styles).to_string();
+        let short = super::top_level_short_help(&styles).to_string();
         for (label, description, _) in WORKFLOW_GROUPS {
             assert!(
                 long.contains(&format!("{label}: {description}")),

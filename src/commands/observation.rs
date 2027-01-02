@@ -1,38 +1,30 @@
 use super::{
     BinaryOverrides, GlobalCommandOptions, ObservationCommand, OutputFormat, PathBuf,
     ResolvedContext, Result, WatchMode, detail_enabled, has_long_flag, resolve_command_context,
-    resolve_ctx, runtime, usage_error,
+    runtime, usage_error,
 };
 
 pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -> Result<()> {
     let file = options.files.clone();
     match command {
-        ObservationCommand::Status {
-            for_spec_diff,
-            job_id,
-            archive_root,
-            remote,
-            format,
-            array,
-            verify,
-            squeue_bin,
-            sacct_bin,
-        } => {
-            let context = resolve_ctx(
+        ObservationCommand::Status(args) => {
+            let args = *args;
+            let context = resolve_command_context(
                 options,
                 file,
-                &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
+                args.query_bins.into_binary_overrides(),
+                None,
             )?;
-            if for_spec_diff {
-                if format != Some(OutputFormat::Json) {
+            if args.for_spec_diff {
+                if args.format != Some(OutputFormat::Json) {
                     return usage_error("--for-spec-diff requires --format json");
                 }
-                return runtime::print_comparison_input(&context, job_id.as_deref());
+                return runtime::print_comparison_input(&context, args.target.job_id.as_deref());
             }
             if let Some(result) = runtime::maybe_remote_followup(
                 &options.invocation,
                 &context,
-                remote.remote.as_deref(),
+                args.remote.remote.as_deref(),
                 runtime::FollowupAdjustments::default(),
                 options.quiet,
             ) {
@@ -40,33 +32,24 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
             } else {
                 runtime::status_with_offline(
                     context,
-                    job_id,
-                    archive_root,
-                    format,
-                    array,
-                    verify,
+                    args.target.job_id,
+                    args.target.archive_root,
+                    args.format,
+                    args.array,
+                    args.verify,
                     options.quiet,
                     options.offline,
                     detail_enabled(options),
                 )
             }
         }
-        ObservationCommand::Events {
-            job_id,
-            archive_root,
-            since,
-            service,
-            kind,
-            attempt,
-            limit,
-            remote,
-            format,
-        } => {
+        ObservationCommand::Events(args) => {
+            let args = *args;
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
             if let Some(result) = runtime::maybe_remote_followup(
                 &options.invocation,
                 &context,
-                remote.remote.as_deref(),
+                args.remote.remote.as_deref(),
                 runtime::FollowupAdjustments::default(),
                 options.quiet,
             ) {
@@ -74,39 +57,26 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
             } else {
                 runtime::events(
                     context,
-                    job_id,
-                    archive_root,
-                    since,
-                    service,
-                    kind,
-                    attempt,
-                    limit,
-                    format,
+                    args.target.job_id,
+                    args.target.archive_root,
+                    args.since,
+                    args.service,
+                    args.kind,
+                    args.attempt,
+                    args.limit,
+                    args.format,
                     options.verbose > 0,
                 )
             }
         }
-        ObservationCommand::Logs {
-            job_id,
-            archive_root,
-            service_name,
-            service,
-            follow,
-            grep,
-            since,
-            lines,
-            tmux,
-            session,
-            no_attach,
-            tmux_bin,
-            remote,
-        } => {
-            let service = merge_logs_service(service_name, service)?;
+        ObservationCommand::Logs(args) => {
+            let args = *args;
+            let service = merge_logs_service(args.service_name, args.service)?;
             let context = resolve_logs_context(options, file)?;
             if let Some(result) = runtime::maybe_remote_followup(
                 &options.invocation,
                 &context,
-                remote.remote.as_deref(),
+                args.remote.remote.as_deref(),
                 runtime::FollowupAdjustments::default(),
                 options.quiet,
             ) {
@@ -114,39 +84,34 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
             } else {
                 runtime::logs(
                     context,
-                    job_id,
-                    archive_root,
+                    args.target.job_id,
+                    args.target.archive_root,
                     service,
-                    follow,
-                    lines,
-                    grep,
-                    since,
-                    tmux.then_some(runtime::LogsTmuxOptions {
-                        session,
-                        no_attach,
-                        tmux_bin,
+                    args.follow,
+                    args.lines,
+                    args.grep,
+                    args.since,
+                    args.tmux.then_some(runtime::LogsTmuxOptions {
+                        session: args.session,
+                        no_attach: args.no_attach,
+                        tmux_bin: args.tmux_bin,
                         quiet: options.quiet,
                     }),
                 )
             }
         }
-        ObservationCommand::Ps {
-            job_id,
-            archive_root,
-            remote,
-            format,
-            squeue_bin,
-            sacct_bin,
-        } => {
-            let context = resolve_ctx(
+        ObservationCommand::Ps(args) => {
+            let args = *args;
+            let context = resolve_command_context(
                 options,
                 file,
-                &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
+                args.query_bins.into_binary_overrides(),
+                None,
             )?;
             if let Some(result) = runtime::maybe_remote_followup(
                 &options.invocation,
                 &context,
-                remote.remote.as_deref(),
+                args.remote.remote.as_deref(),
                 runtime::FollowupAdjustments::default(),
                 options.quiet,
             ) {
@@ -154,37 +119,16 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
             } else {
                 runtime::ps(
                     context,
-                    job_id,
-                    archive_root,
-                    format,
+                    args.target.job_id,
+                    args.target.archive_root,
+                    args.format,
                     detail_enabled(options),
                 )
             }
         }
-        ObservationCommand::Watch {
-            job_id,
-            archive_root,
-            service,
-            lines,
-            remote,
-            squeue_bin,
-            sacct_bin,
-            watch_mode,
-            hold_on_exit,
-            readonly,
-            glyphs,
-            replay,
-            export_cast,
-            cast_speed,
-            cast_cols,
-            cast_rows,
-            notify,
-            no_receipt,
-            hint_remote,
-            hint_file,
-            hint_profile,
-        } => {
-            let remote_tui = remote.remote.is_some() && watch_mode == WatchMode::Tui;
+        ObservationCommand::Watch(args) => {
+            let args = *args;
+            let remote_tui = args.remote.remote.is_some() && args.watch_mode == WatchMode::Tui;
             if remote_tui {
                 use std::io::IsTerminal as _;
                 let interactive_tty = (std::io::stdin().is_terminal()
@@ -197,12 +141,13 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
                     );
                 }
             }
-            let context = resolve_ctx(
+            let context = resolve_command_context(
                 options,
                 file,
-                &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
+                args.query_bins.into_binary_overrides(),
+                None,
             )?;
-            let resolved_notify = hpc_compose::cli::TerminalNotificationMode::resolve(notify);
+            let resolved_notify = hpc_compose::cli::TerminalNotificationMode::resolve(args.notify);
             let notify_mode = resolved_notify.is_enabled().then_some(resolved_notify);
             let cwd = std::env::current_dir().ok();
             let local_files = context
@@ -215,7 +160,8 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
                 .collect::<Vec<_>>();
             let (explicit_glyphs, explicit_color) = explicit_watch_tui_flags(options);
             let watch_remote = runtime::WatchRemoteForwarding {
-                remote_hint: remote
+                remote_hint: args
+                    .remote
                     .remote
                     .as_deref()
                     .filter(|v| !v.is_empty())
@@ -237,7 +183,7 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
             if let Some(result) = runtime::maybe_remote_followup(
                 &options.invocation,
                 &context,
-                remote.remote.as_deref(),
+                args.remote.remote.as_deref(),
                 watch_adjust,
                 options.quiet,
             ) {
@@ -245,98 +191,70 @@ pub(super) fn run(command: ObservationCommand, options: &GlobalCommandOptions) -
             }
             runtime::watch(
                 context,
-                job_id,
-                service,
-                lines,
-                watch_mode,
-                hold_on_exit,
+                args.target.job_id,
+                args.service,
+                args.lines,
+                args.watch_mode,
+                args.hold_on_exit,
                 runtime::WatchCommandOptions {
-                    archive_root,
-                    readonly,
-                    glyphs,
-                    replay,
-                    export_cast,
+                    archive_root: args.target.archive_root,
+                    readonly: args.readonly,
+                    glyphs: args.glyphs,
+                    replay: args.replay,
+                    export_cast: args.export_cast,
                     cast: crate::watch_ui::CastExportOptions {
-                        speed: cast_speed,
-                        cols: cast_cols,
-                        rows: cast_rows,
+                        speed: args.cast_speed,
+                        cols: args.cast_cols,
+                        rows: args.cast_rows,
                     },
-                    notify: hpc_compose::cli::TerminalNotificationMode::resolve(notify),
-                    receipt: runtime::EndOfRunReceipt::from_flags(options.quiet, no_receipt),
-                    hint_remote,
-                    hint_files: hint_file,
-                    hint_profile,
+                    notify: hpc_compose::cli::TerminalNotificationMode::resolve(args.notify),
+                    receipt: runtime::EndOfRunReceipt::from_flags(options.quiet, args.no_receipt),
+                    hint_remote: args.hint_remote,
+                    hint_files: args.hint_file,
+                    hint_profile: args.hint_profile,
                 },
             )
         }
-        ObservationCommand::Prompt {
-            format,
-            source,
-            bar_state_dir,
-            show_completed,
-            ascii,
-            max_age_seconds,
-        } => runtime::prompt::prompt(runtime::prompt::PromptOptions {
-            compose_file: (!options.file_from_env)
-                .then(|| file.into_iter().next())
-                .flatten(),
-            format,
-            source,
-            bar_state_dir,
-            show_completed,
-            ascii,
-            max_age_seconds,
-        }),
-        ObservationCommand::Debug {
-            job_id,
-            archive_root,
-            service,
-            lines,
-            preflight,
-            remote,
-            format,
-            squeue_bin,
-            sacct_bin,
-            enroot_bin,
-            sbatch_bin,
-            srun_bin,
-            scontrol_bin,
-            apptainer_bin,
-            singularity_bin,
-        } => {
-            let context = resolve_ctx(
-                options,
-                file,
-                &[
-                    ("--enroot-bin", &enroot_bin),
-                    ("--sbatch-bin", &sbatch_bin),
-                    ("--srun-bin", &srun_bin),
-                    ("--squeue-bin", &squeue_bin),
-                    ("--sacct-bin", &sacct_bin),
-                    ("--scontrol-bin", &scontrol_bin),
-                    ("--apptainer-bin", &apptainer_bin),
-                    ("--singularity-bin", &singularity_bin),
-                ],
-            )?;
+        ObservationCommand::Prompt(args) => {
+            let args = *args;
+            runtime::prompt::prompt(runtime::prompt::PromptOptions {
+                compose_file: (!options.file_from_env)
+                    .then(|| file.into_iter().next())
+                    .flatten(),
+                format: args.format,
+                source: args.source,
+                bar_state_dir: args.bar_state_dir,
+                show_completed: args.show_completed,
+                ascii: args.ascii,
+                max_age_seconds: args.max_age_seconds,
+            })
+        }
+        ObservationCommand::Debug(args) => {
+            let args = *args;
+            let mut binary_overrides = args.query_bins.into_binary_overrides();
+            args.container_bins.apply_overrides(&mut binary_overrides);
+            args.submit_bins.apply_overrides(&mut binary_overrides);
+            binary_overrides.scontrol = args.scontrol_bin;
+            let context = resolve_command_context(options, file, binary_overrides, None)?;
             if let Some(result) = runtime::maybe_remote_followup(
                 &options.invocation,
                 &context,
-                remote.remote.as_deref(),
+                args.remote.remote.as_deref(),
                 runtime::FollowupAdjustments::default(),
                 options.quiet,
             ) {
                 return result;
             }
-            let asked_for_logs = service.is_some() || has_long_flag(options, "--lines");
+            let asked_for_logs = args.service.is_some() || has_long_flag(options, "--lines");
             let detailed = detail_enabled(options);
             runtime::debug(
                 context,
-                job_id,
-                archive_root,
-                service,
-                lines,
-                preflight,
-                format,
+                args.target.job_id,
+                args.target.archive_root,
+                args.service,
+                args.lines,
+                args.preflight,
+                args.format,
                 options.quiet,
                 detailed,
                 asked_for_logs || detailed,

@@ -1,22 +1,15 @@
 use super::{
     AccessCommand, BinaryOverrides, GlobalCommandOptions, RemoteCommands, Result,
-    resolve_command_context, resolve_ctx, runtime, usage_error,
+    resolve_command_context, runtime, usage_error,
 };
 
 pub(super) fn run(command: AccessCommand, options: &GlobalCommandOptions) -> Result<()> {
     let file = options.files.clone();
     match command {
-        AccessCommand::Pull {
-            job_id,
-            into,
-            exported,
-            ssh_host_override,
-            ssh_opts_override,
-            remote,
-            format,
-        } => {
+        AccessCommand::Pull(args) => {
+            let args = *args;
             let context = resolve_command_context(options, file, BinaryOverrides::default(), None)?;
-            if let Some(remote_flag) = remote.remote.as_deref() {
+            if let Some(remote_flag) = args.remote.remote.as_deref() {
                 let target = runtime::RemoteFollowupTarget::resolve(&context, remote_flag)?;
                 let ssh_opts = runtime::ssh_opts_string_with_extra(
                     &runtime::effective_remote_ssh_opts_for_context(&context)?,
@@ -39,12 +32,12 @@ pub(super) fn run(command: AccessCommand, options: &GlobalCommandOptions) -> Res
             } else {
                 runtime::pull(
                     context,
-                    job_id,
-                    into,
-                    exported,
-                    ssh_host_override,
-                    ssh_opts_override,
-                    format,
+                    args.job_id,
+                    args.into,
+                    args.exported,
+                    args.ssh_host_override,
+                    args.ssh_opts_override,
+                    args.format,
                 )
             }
         }
@@ -97,53 +90,23 @@ pub(super) fn run(command: AccessCommand, options: &GlobalCommandOptions) -> Res
                 }
             }
         }
-        AccessCommand::Shell {
-            image,
-            service,
-            job_id,
-            allow_drift,
-            remote,
-            command,
-            resources,
-            time,
-            mem,
-            cpus_per_task,
-            gpus,
-            partition,
-            env,
-            srun_bin,
-            squeue_bin,
-            sacct_bin,
-            apptainer_bin,
-            singularity_bin,
-        } => {
-            if let Some(service_name) = service {
-                if resources.is_some()
-                    || time.is_some()
-                    || mem.is_some()
-                    || cpus_per_task.is_some()
-                    || gpus.is_some()
-                    || partition.is_some()
-                {
+        AccessCommand::Shell(args) => {
+            let args = *args;
+            if let Some(service_name) = args.service {
+                if args.resources.has_allocation_flags() {
                     return usage_error(
                         "shell --service joins an existing Slurm allocation and cannot be combined with allocation resource flags (--resources, --time, --mem, --cpus-per-task, --gpus, --partition)",
                     );
                 }
-                let context = resolve_ctx(
-                    options,
-                    file,
-                    &[
-                        ("--srun-bin", &srun_bin),
-                        ("--squeue-bin", &squeue_bin),
-                        ("--sacct-bin", &sacct_bin),
-                        ("--apptainer-bin", &apptainer_bin),
-                        ("--singularity-bin", &singularity_bin),
-                    ],
-                )?;
+                let mut binary_overrides = args.query_bins.into_binary_overrides();
+                binary_overrides.srun = args.srun_bin;
+                binary_overrides.apptainer = args.apptainer_bin;
+                binary_overrides.singularity = args.singularity_bin;
+                let context = resolve_command_context(options, file, binary_overrides, None)?;
                 if let Some(result) = runtime::maybe_remote_followup(
                     &options.invocation,
                     &context,
-                    remote.remote.as_deref(),
+                    args.remote.remote.as_deref(),
                     runtime::FollowupAdjustments {
                         tty: true,
                         ..runtime::FollowupAdjustments::default()
@@ -155,74 +118,75 @@ pub(super) fn run(command: AccessCommand, options: &GlobalCommandOptions) -> Res
                 return runtime::shell_service(
                     context,
                     service_name,
-                    job_id,
-                    allow_drift,
-                    command,
-                    env,
+                    args.job_id,
+                    args.allow_drift,
+                    args.command,
+                    args.resources.env,
                 );
             }
-            if remote.remote.is_some() {
+            if args.remote.remote.is_some() {
                 return usage_error(
                     "shell --remote is only supported with --service <SERVICE> (joining a tracked running allocation over ControlMaster SSH), not standalone --image",
                 );
             }
-            let image = image.ok_or_else(|| {
+            let image = args.image.ok_or_else(|| {
                 hpc_compose::exit::UsageError::new(
                     "shell requires either --image <IMAGE> or --service <SERVICE>",
                 )
             })?;
-            let context = resolve_ctx(options, Vec::new(), &[("--srun-bin", &srun_bin)])?;
+            let binary_overrides = BinaryOverrides {
+                srun: args.srun_bin,
+                ..BinaryOverrides::default()
+            };
+            let context = resolve_command_context(options, Vec::new(), binary_overrides, None)?;
             runtime::shell(
                 context,
                 image,
-                command,
+                args.command,
                 runtime::ResourceCliOptions {
-                    resources,
-                    time,
-                    mem,
-                    cpus_per_task,
-                    gpus,
-                    partition,
-                    env,
+                    resources: args.resources.resources,
+                    time: args.resources.time,
+                    mem: args.resources.mem,
+                    cpus_per_task: args.resources.cpus_per_task,
+                    gpus: args.resources.gpus,
+                    partition: args.resources.partition,
+                    env: args.resources.env,
                 },
             )
         }
-        AccessCommand::Reach {
-            service,
-            job_id,
-            port,
-            local_port,
-            open,
-            ssh_config,
-            remote,
-            format,
-            squeue_bin,
-            sacct_bin,
-        } => {
-            let context = resolve_ctx(
+        AccessCommand::Reach(args) => {
+            let args = *args;
+            let context = resolve_command_context(
                 options,
                 file,
-                &[("--squeue-bin", &squeue_bin), ("--sacct-bin", &sacct_bin)],
+                args.query_bins.into_binary_overrides(),
+                None,
             )?;
             let ports = runtime::ReachPorts {
-                remote: port,
-                local: local_port,
+                remote: args.port,
+                local: args.local_port,
             };
-            if let Some(remote_flag) = remote.remote.as_deref() {
+            if let Some(remote_flag) = args.remote.remote.as_deref() {
                 runtime::remote_reach_with_options(
                     &context,
                     remote_flag,
-                    service,
-                    job_id,
+                    args.service,
+                    args.job_id,
                     ports,
-                    open,
-                    ssh_config,
-                    format,
+                    args.open,
+                    args.ssh_config,
+                    args.format,
                     options.quiet,
                 )
             } else {
                 runtime::reach_with_options(
-                    context, service, job_id, ports, open, ssh_config, format,
+                    context,
+                    args.service,
+                    args.job_id,
+                    ports,
+                    args.open,
+                    args.ssh_config,
+                    args.format,
                 )
             }
         }
