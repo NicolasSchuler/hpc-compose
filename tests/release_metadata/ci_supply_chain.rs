@@ -1252,7 +1252,7 @@ fn container_toolchains_buildkit_and_dependabot_pins_stay_in_sync() {
         ("cargo", "/companions/hpc-compose-mcp"),
         ("cargo", "/fuzz"),
         ("docker", "/dev-cluster"),
-        ("docker", "/.devcontainer/contributor"),
+        ("devcontainers", "/"),
         ("npm", "/tools/docs-qa"),
     ] {
         assert!(

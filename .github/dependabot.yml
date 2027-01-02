@@ -72,14 +72,14 @@ updates:
         patterns:
           - "*"
 
-  - package-ecosystem: "docker"
-    directory: "/.devcontainer/contributor"
+  - package-ecosystem: "devcontainers"
+    directory: "/"
     schedule:
       interval: "weekly"
     cooldown:
       default-days: 7
     groups:
-      contributor-devcontainer-docker:
+      contributor-devcontainer:
         patterns:
           - "*"
 
