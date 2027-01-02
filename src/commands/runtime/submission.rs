@@ -11,14 +11,17 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use hpc_compose::cli::OutputFormat;
-use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
-use hpc_compose::render::{RenderOptions, render_script_with_options};
+use hpc_compose::render::RenderTarget;
 
 use super::common::{
-    PrepareFlags, attach_resolved_artifact_provenance, collect_submit_provenance_with_progress,
-    ensure_batch_submission_supported, ensure_not_interrupted, latest_record_path,
+    PrepareFlags, ensure_batch_submission_supported, ensure_not_interrupted, latest_record_path,
     maybe_check_resume_diff, requested_walltime, resolve_submission_lineage,
     tracked_cached_artifacts,
+};
+use super::pipeline::{
+    PreflightStageOptions, PrepareStageOptions, RenderScriptStageOptions, ScriptRenderMode,
+    collect_and_attach_submit_provenance, render_submission_script, run_preflight_stage,
+    run_prepare_stage,
 };
 use crate::commands::load::{self, load_discovered_cluster_profile};
 use crate::context::ResolvedContext;
@@ -26,11 +29,10 @@ use crate::domain::extract_human_sbatch_job_id;
 use crate::interrupt::{InterruptGuard, InterruptedError, is_interrupted};
 use crate::job::repository::{
     SubmissionBackend, SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
-    build_submission_record_with_options, jobs_dir_for, sha256_bytes,
-    write_submission_record_with_script_bytes,
+    build_submission_record_with_options, jobs_dir_for, write_submission_record_with_script_bytes,
 };
 use crate::output;
-use crate::progress::{PrepareProgress, ProgressReporter, ProgressStep};
+use crate::progress::{ProgressReporter, ProgressStep};
 use crate::runtime_plan::RuntimePlan;
 
 pub(super) struct PreparedSlurmSubmission {
@@ -116,13 +118,7 @@ pub(super) fn prepare_slurm_submission<F>(
 where
     F: FnOnce(&RuntimePlan) -> Result<()>,
 {
-    let PrepareFlags {
-        keep_failed_prep,
-        skip_prepare,
-        force_rebuild,
-        no_preflight,
-        verbose,
-    } = flags;
+    let _interrupt_guard = InterruptGuard::install();
     let file = context.compose_file.value.clone();
     let overlay_files = context.effective_compose_files()[1..].to_vec();
     let load::LoadedSubmission {
@@ -144,30 +140,6 @@ where
     let submit_dir = env::current_dir().context("failed to determine submit working directory")?;
     let progress = ProgressReporter::new(!quiet && output_format == OutputFormat::Text);
     let script_path = script_out.unwrap_or_else(|| crate::path_util::default_script_path(&file));
-    let mut record_options = SubmissionRecordBuildOptions {
-        kind: SubmissionKind::Main,
-        service_name: None,
-        command_override: None,
-        requested_walltime: requested_walltime(&runtime_plan),
-        slurm_array: runtime_plan.slurm.array.clone(),
-        config_snapshot_yaml: Some(effective_config_yaml.clone()),
-        cached_artifacts: tracked_cached_artifacts(&runtime_plan),
-        provenance: collect_submit_provenance_with_progress(
-            progress,
-            &context.cwd,
-            &runtime_plan,
-            &script_path,
-        ),
-        script_sha256: None,
-        lineage: resolve_submission_lineage(
-            &context.cwd,
-            &file,
-            runtime_plan.slurm.resume_dir().map(Path::new),
-            None,
-        )?,
-        cluster_profile: context.selected_profile.clone(),
-        overlay_files,
-    };
 
     if maybe_check_resume_diff(
         &file,
@@ -182,83 +154,79 @@ where
     ensure_batch_submission_supported(&runtime_plan, watch, false)?;
 
     let cluster_profile = load_discovered_cluster_profile(context)?;
-    if !no_preflight {
-        let preflight_opts =
-            load::preflight_options(context, true, skip_prepare, false, cluster_profile.clone());
-        let report = progress.run_checked_result(
-            "Running preflight checks",
-            || Ok::<_, anyhow::Error>(load::run_preflight_checks(&runtime_plan, &preflight_opts)),
-            |report| report.has_errors(),
-        )?;
-        if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
-            output::print_report("Preflight", &report, false);
-        } else {
-            output::diagnostics::emit_report_notices(&report, !quiet);
-        }
-        if report.has_errors() {
-            return Err(crate::exit::already_reported(
-                crate::exit::EnvironmentError::new(
-                    "preflight failed; fix the reported errors before submission",
-                ),
-            ));
-        }
-    } else {
-        output::diagnostics::emit_report_notices(
-            &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), true),
-            !quiet,
-        );
-    }
-
-    let mut prepare_summary = None;
-    if !skip_prepare {
-        let prepare_opts = load::prepare_options(context, keep_failed_prep, force_rebuild, verbose);
-        let prepare_progress = PrepareProgress::new(
-            &runtime_plan,
-            !quiet && output_format == OutputFormat::Text,
-            prepare_opts.effective_verbose(),
-        );
-        let summary = prepare_progress.run("Preparing runtime artifacts", || {
-            prepare_runtime_plan_with_reporter(&runtime_plan, &prepare_opts, &prepare_progress)
-        })?;
-        if !quiet && output_format == OutputFormat::Text {
-            output::print_prepare_summary(&summary);
-        }
-        prepare_summary = Some(summary);
-    }
-    if let Some(provenance) = record_options.provenance.as_mut() {
-        attach_resolved_artifact_provenance(provenance, &runtime_plan, prepare_summary.as_ref());
-    }
-
-    let script = progress.run_result("Rendering submission script", || {
-        render_script_with_options(
-            &runtime_plan,
-            &RenderOptions {
-                apptainer_bin: context.binaries.apptainer.value.clone(),
-                singularity_bin: context.binaries.singularity.value.clone(),
-                huggingface_cli_bin: context.huggingface_cli_bin.clone(),
-                cluster_profile,
-                runtime_root: Some(crate::tracked_paths::resolve_runtime_root(
-                    &context.cwd,
-                    runtime_plan.slurm.runtime_root.as_deref(),
-                )),
-                annotate: false,
+    run_preflight_stage(
+        context,
+        &runtime_plan,
+        PreflightStageOptions {
+            require_slurm: true,
+            skip_prepare: flags.skip_prepare,
+            run_host_checks: !flags.no_preflight,
+            check_sbatch: true,
+            sbatch_bin_override: None,
+            cluster_profile: cluster_profile.as_ref(),
+            text_output: output_format == OutputFormat::Text,
+            quiet,
+            progress,
+            failure_action: "before submission",
+            check_interrupt: true,
+        },
+    )?;
+    let prepare_summary = run_prepare_stage(
+        context,
+        &runtime_plan,
+        PrepareStageOptions {
+            flags,
+            enabled: true,
+            text_output: output_format == OutputFormat::Text,
+            quiet,
+            step: None,
+            check_interrupt: true,
+        },
+    )?;
+    let rendered = render_submission_script(
+        context,
+        &runtime_plan,
+        RenderScriptStageOptions {
+            mode: ScriptRenderMode::Slurm {
+                target: RenderTarget::Sbatch,
+                cluster_profile: cluster_profile.as_ref(),
             },
-        )
-    })?;
-    let script_bytes = script.into_bytes();
-    record_options.script_sha256 = Some(sha256_bytes(&script_bytes));
-    crate::secure_io::write_atomic(&script_path, &script_bytes, true).with_context(|| {
-        format!(
-            "failed to write rendered script to {}",
-            script_path.display()
-        )
-    })?;
+            script_path,
+            step_label: "Rendering submission script",
+            progress,
+        },
+    )?;
+    let record_options = SubmissionRecordBuildOptions {
+        kind: SubmissionKind::Main,
+        service_name: None,
+        command_override: None,
+        requested_walltime: requested_walltime(&runtime_plan),
+        slurm_array: runtime_plan.slurm.array.clone(),
+        config_snapshot_yaml: Some(effective_config_yaml),
+        cached_artifacts: tracked_cached_artifacts(&runtime_plan),
+        provenance: collect_and_attach_submit_provenance(
+            Some(progress),
+            &context.cwd,
+            &runtime_plan,
+            &rendered.script_path,
+            prepare_summary.as_ref(),
+        ),
+        script_sha256: Some(rendered.script_sha256),
+        lineage: resolve_submission_lineage(
+            &context.cwd,
+            &file,
+            runtime_plan.slurm.resume_dir().map(Path::new),
+            None,
+        )?,
+        cluster_profile: context.selected_profile.clone(),
+        overlay_files,
+    };
 
     Ok(PreparedSlurmSubmission {
         file,
         submit_dir,
-        script_path,
-        script_bytes,
+        script_path: rendered.script_path,
+        script_bytes: rendered.script_bytes,
         runtime_plan,
         record_options,
         output_format,

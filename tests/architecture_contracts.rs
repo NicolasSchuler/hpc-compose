@@ -1828,10 +1828,18 @@ fn runtime_submodules_form_strict_acyclic_dag() {
         );
     }
 
+    let pipeline_deps = &graph["pipeline"];
+    assert!(
+        pipeline_deps.iter().all(|dep| dep == "common"),
+        "`commands::runtime::pipeline` may depend only on `common`, found {pipeline_deps:?}"
+    );
+
     let submission_deps = &graph["submission"];
     assert!(
-        submission_deps.iter().all(|dep| dep == "common"),
-        "`commands::runtime::submission` may depend only on `common`, found {submission_deps:?}"
+        submission_deps
+            .iter()
+            .all(|dep| matches!(dep.as_str(), "common" | "pipeline")),
+        "`commands::runtime::submission` may depend only on `common` and `pipeline`, found {submission_deps:?}"
     );
 
     assert_no_edges(&graph, "remote", &["lifecycle", "inspect"]);

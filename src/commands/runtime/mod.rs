@@ -14,40 +14,37 @@ use hpc_compose::job::{
     observations::{SchedulerOptions, wait_for_job_start},
     repository::{
         SubmissionBackend, SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
-        build_submission_record_with_backend_and_options, sha256_bytes,
-        write_submission_record_with_script_bytes,
     },
 };
-use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
-use hpc_compose::render::{
-    RenderOptions, render_local_script_with_options, render_script_with_options,
-};
+use hpc_compose::render::RenderTarget;
 use hpc_compose::runtime_plan::RuntimePlan;
 
 use crate::commands::load::{self, load_discovered_cluster_profile};
 use crate::interrupt::{InterruptGuard, InterruptedError};
 use crate::job::lifecycle::{UpInvocationLock, acquire_up_invocation_lock};
 use crate::output;
-use crate::progress::{
-    PipelineStepper, PrepareProgress, ProgressReporter, QueueWaitProgress, StepIndex,
-};
+use crate::progress::{PipelineStepper, ProgressReporter, QueueWaitProgress, StepIndex};
 use crate::watch_ui;
 use common::{
-    attach_resolved_artifact_provenance, collect_submit_provenance_with_progress,
     ensure_batch_submission_supported, ensure_not_interrupted, latest_record_path,
     maybe_check_resume_diff, requested_walltime, resolve_submission_lineage,
     tracked_cached_artifacts, watch_with_fallback,
 };
 use local::{
-    ensure_local_submit_supported, generate_local_job_id, local_render_options,
-    print_tracked_submission, rollback_local_tracking, spawn_local_supervisor,
-    warn_local_ignored_scheduler_settings, write_local_runtime_state_stub,
+    PreparedLocalLaunch, ensure_local_submit_supported, generate_local_job_id,
+    print_tracked_submission, start_prepared_local_launch, warn_local_ignored_scheduler_settings,
+};
+use pipeline::{
+    PreflightStageOptions, PrepareStageOptions, RenderScriptStageOptions, ScriptRenderMode,
+    collect_and_attach_submit_provenance, render_submission_script, run_preflight_stage,
+    run_prepare_stage,
 };
 use submission::{PreparedSlurmSubmission, SlurmSubmitOutcome, submit_prepared_slurm_submission};
 
 mod common;
 pub(crate) mod notebook;
 pub(crate) mod notebook_promote;
+mod pipeline;
 mod resources;
 mod submission;
 
@@ -106,10 +103,13 @@ pub(crate) use smoke_test::smoke_test;
 
 #[cfg(test)]
 use common::{
-    active_allocation_job_id, attach_submit_source_snapshot, compare_submission_recency,
+    active_allocation_job_id, attach_resolved_artifact_provenance, attach_submit_source_snapshot,
+    collect_submit_provenance_with_progress, compare_submission_recency,
     default_ephemeral_run_script_path, diff_lines, legacy_snapshot_has_resume,
     previous_resume_main_submission,
 };
+#[cfg(test)]
+use local::{rollback_local_tracking, spawn_local_supervisor, write_local_runtime_state_stub};
 #[cfg(test)]
 use submission::prepare_slurm_submission;
 
@@ -396,13 +396,6 @@ fn launch_with_options_and_lock(
     metrics_overrides: MetricsOverrides,
     up_lock: Option<UpInvocationLock>,
 ) -> Result<()> {
-    let PrepareFlags {
-        keep_failed_prep,
-        skip_prepare,
-        force_rebuild,
-        no_preflight,
-        verbose,
-    } = flags;
     let LaunchOptions {
         watch,
         watch_queue,
@@ -493,102 +486,44 @@ fn launch_with_options_and_lock(
     let stepper = submission_stepper(
         progress.enabled() && !dry_run,
         &runtime_plan,
-        !dry_run && !no_preflight,
-        !dry_run && !skip_prepare,
+        !dry_run && !flags.no_preflight,
+        !dry_run && !flags.skip_prepare,
         local,
         watch,
     );
     stepper.print_overview();
 
-    if !dry_run && !no_preflight {
-        let preflight_opts = load::preflight_options(
-            &context,
-            !local,
-            skip_prepare,
-            false,
-            cluster_profile.clone(),
-        );
-        let report = progress
-            .with_step(stepper.step("preflight"))
-            .run_checked_result(
-                "Running preflight checks",
-                || {
-                    Ok::<_, anyhow::Error>(load::run_preflight_checks(
-                        &runtime_plan,
-                        &preflight_opts,
-                    ))
-                },
-                |report| report.has_errors(),
-            )?;
-        if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
-            output::print_report("Preflight", &report, false);
-        } else {
-            output::diagnostics::emit_report_notices(&report, !quiet);
-        }
-        if report.has_errors() {
-            return Err(crate::exit::already_reported(
-                crate::exit::EnvironmentError::new(
-                    "preflight failed; fix the reported errors before submitting",
-                ),
-            ));
-        }
-        ensure_not_interrupted("preflight")?;
-    } else {
-        output::diagnostics::emit_report_notices(
-            &load::run_static_preflight(&runtime_plan, cluster_profile.as_ref(), !local),
-            !quiet,
-        );
-    }
-
-    let mut prepare_summary = None;
-    if !dry_run && !skip_prepare {
-        let prepare_opts =
-            load::prepare_options(&context, keep_failed_prep, force_rebuild, verbose);
-        let prepare_progress = PrepareProgress::new_with_step(
-            &runtime_plan,
-            !quiet && output_format == OutputFormat::Text,
-            stepper.step("prepare"),
-            prepare_opts.effective_verbose(),
-        );
-        let summary = prepare_progress.run("Preparing runtime artifacts", || {
-            prepare_runtime_plan_with_reporter(&runtime_plan, &prepare_opts, &prepare_progress)
-        })?;
-        drop(prepare_progress);
-        if !quiet && output_format == OutputFormat::Text {
-            output::print_prepare_summary(&summary);
-        }
-        prepare_summary = Some(summary);
-        ensure_not_interrupted("prepare")?;
-    }
-
-    let script = progress.with_step(stepper.step("render")).run_result(
-        "Rendering submission script",
-        || {
-            if let Some(job_id) = local_job_id.as_deref() {
-                render_local_script_with_options(
-                    &runtime_plan,
-                    job_id,
-                    &context.binaries.enroot.value,
-                    &local_render_options(&context, &runtime_plan, false),
-                )
-            } else {
-                render_script_with_options(
-                    &runtime_plan,
-                    &RenderOptions {
-                        apptainer_bin: context.binaries.apptainer.value.clone(),
-                        singularity_bin: context.binaries.singularity.value.clone(),
-                        huggingface_cli_bin: context.huggingface_cli_bin.clone(),
-                        cluster_profile,
-                        runtime_root: Some(crate::tracked_paths::resolve_runtime_root(
-                            &context.cwd,
-                            runtime_plan.slurm.runtime_root.as_deref(),
-                        )),
-                        annotate: false,
-                    },
-                )
-            }
+    run_preflight_stage(
+        &context,
+        &runtime_plan,
+        PreflightStageOptions {
+            require_slurm: !local,
+            skip_prepare: flags.skip_prepare,
+            run_host_checks: !dry_run && !flags.no_preflight,
+            check_sbatch: !local,
+            sbatch_bin_override: None,
+            cluster_profile: cluster_profile.as_ref(),
+            text_output: output_format == OutputFormat::Text,
+            quiet,
+            progress: progress.with_step(stepper.step("preflight")),
+            failure_action: "before submitting",
+            check_interrupt: true,
         },
     )?;
+
+    let prepare_summary = run_prepare_stage(
+        &context,
+        &runtime_plan,
+        PrepareStageOptions {
+            flags,
+            enabled: !dry_run,
+            text_output: output_format == OutputFormat::Text,
+            quiet,
+            step: stepper.step("prepare"),
+            check_interrupt: true,
+        },
+    )?;
+
     let script_path = script_out.unwrap_or_else(|| {
         if local {
             crate::path_util::default_local_script_path(&file)
@@ -596,23 +531,33 @@ fn launch_with_options_and_lock(
             crate::path_util::default_script_path(&file)
         }
     });
-    let script_line_count = script.lines().count();
-    let script_bytes = script.into_bytes();
-    let script_sha256 = sha256_bytes(&script_bytes);
-    crate::secure_io::write_atomic(&script_path, &script_bytes, true).with_context(|| {
-        format!(
-            "failed to write rendered script to {}",
-            script_path.display()
-        )
-    })?;
+    let rendered = render_submission_script(
+        &context,
+        &runtime_plan,
+        RenderScriptStageOptions {
+            mode: match local_job_id.as_deref() {
+                Some(job_id) => ScriptRenderMode::Local {
+                    job_id,
+                    dev_reload: false,
+                },
+                None => ScriptRenderMode::Slurm {
+                    target: RenderTarget::Sbatch,
+                    cluster_profile: cluster_profile.as_ref(),
+                },
+            },
+            script_path,
+            step_label: "Rendering submission script",
+            progress: progress.with_step(stepper.step("render")),
+        },
+    )?;
 
     if dry_run {
         match output_format {
             OutputFormat::Text => {
                 output::print_dry_run_result(
                     &runtime_plan,
-                    &script_path,
-                    Some(script_line_count),
+                    &rendered.script_path,
+                    Some(rendered.line_count),
                     local,
                     quiet,
                     output::diagnostics::verbose(),
@@ -638,7 +583,7 @@ fn launch_with_options_and_lock(
                         schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
                         backend,
                         compose_file: file,
-                        script_path,
+                        script_path: rendered.script_path,
                         cache_dir: runtime_plan.cache_dir,
                         dry_run: true,
                         launched: false,
@@ -660,15 +605,13 @@ fn launch_with_options_and_lock(
     // Provenance snapshots stage source into the shared cache. A dry-run is a
     // render-only preview, so defer every tracking-only input until after its
     // early return and keep the preview free of provenance/cache side effects.
-    let mut provenance = collect_submit_provenance_with_progress(
-        progress.with_step(stepper.step("submit")),
+    let provenance = collect_and_attach_submit_provenance(
+        Some(progress.with_step(stepper.step("submit"))),
         &context.cwd,
         &runtime_plan,
-        &script_path,
+        &rendered.script_path,
+        prepare_summary.as_ref(),
     );
-    if let Some(prov) = provenance.as_mut() {
-        attach_resolved_artifact_provenance(prov, &runtime_plan, prepare_summary.as_ref());
-    }
     let lineage = resolve_submission_lineage(
         &context.cwd,
         &file,
@@ -681,10 +624,10 @@ fn launch_with_options_and_lock(
         command_override: None,
         requested_walltime: requested_walltime(&runtime_plan),
         slurm_array: runtime_plan.slurm.array.clone(),
-        config_snapshot_yaml: Some(effective_config_yaml.clone()),
+        config_snapshot_yaml: Some(effective_config_yaml),
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
         provenance,
-        script_sha256: Some(script_sha256),
+        script_sha256: Some(rendered.script_sha256),
         lineage,
         cluster_profile: context.selected_profile.clone(),
         overlay_files,
@@ -692,35 +635,17 @@ fn launch_with_options_and_lock(
     ensure_not_interrupted("render")?;
 
     if local {
-        let record = build_submission_record_with_backend_and_options(
-            &file,
-            &submit_dir,
-            &script_path,
-            &runtime_plan,
-            local_job_id
-                .as_deref()
-                .context("missing synthetic local job id")?,
-            SubmissionBackend::Local,
-            &record_options,
-        )?;
-        write_submission_record_with_script_bytes(&record, Some(&script_bytes))
-            .context("failed to persist tracking metadata for local launch")?;
-        let launch_script = record
-            .archived_script_path
-            .as_deref()
-            .unwrap_or(&script_path);
-        let supervisor_pid =
-            match spawn_local_supervisor(&submit_dir, launch_script, &record.batch_log) {
-                Ok(pid) => pid,
-                Err(err) => {
-                    rollback_local_tracking(&record, None);
-                    return Err(err);
-                }
-            };
-        if let Err(err) = write_local_runtime_state_stub(&record, &runtime_plan, supervisor_pid) {
-            rollback_local_tracking(&record, Some(supervisor_pid));
-            return Err(err);
-        }
+        let prepared = PreparedLocalLaunch {
+            file,
+            submit_dir,
+            script_path: rendered.script_path,
+            script_bytes: rendered.script_bytes,
+            runtime_plan,
+            record_options,
+            output_format,
+            local_job_id: local_job_id.context("missing synthetic local job id")?,
+        };
+        let mut outcome = start_prepared_local_launch(&prepared)?;
         // Release the invocation lock once the local launch and tracking record
         // are durable so piping stdout or holding `watch` never leaks `.up.lock`.
         drop(up_lock);
@@ -729,45 +654,27 @@ fn launch_with_options_and_lock(
             OutputFormat::Text => {
                 print_tracked_submission(
                     &context,
-                    &runtime_plan,
-                    &script_path,
-                    &record,
+                    &prepared.runtime_plan,
+                    &prepared.script_path,
+                    &outcome.record,
                     "launched locally",
                     quiet,
                 )?;
             }
             OutputFormat::Json => {
-                let (endpoints, next_commands) = if print_endpoints {
-                    (
-                        output::build_submit_endpoints(&runtime_plan),
-                        output::submit_next_commands(
-                            Some(&record.job_id),
-                            output::artifact_export_configured(&runtime_plan),
-                            &output::command_context_args(&context, &file),
-                        ),
-                    )
-                } else {
-                    (Vec::new(), Vec::new())
-                };
+                if print_endpoints {
+                    outcome.submit_output.endpoints =
+                        output::build_submit_endpoints(&prepared.runtime_plan);
+                    outcome.submit_output.next_commands = output::submit_next_commands(
+                        Some(&outcome.record.job_id),
+                        output::artifact_export_configured(&prepared.runtime_plan),
+                        &output::command_context_args(&context, &prepared.file),
+                    );
+                }
                 println!(
                     "{}",
-                    crate::output::to_pretty_json(&output::SubmitOutput {
-                        schema_version: crate::output::OUTPUT_SCHEMA_VERSION,
-                        backend: SubmissionBackend::Local,
-                        compose_file: file.clone(),
-                        script_path: script_path.clone(),
-                        cache_dir: runtime_plan.cache_dir.clone(),
-                        dry_run: false,
-                        launched: true,
-                        submitted: false,
-                        sbatch_stdout: None,
-                        job_id: Some(record.job_id.clone()),
-                        tracking_persisted: true,
-                        tracked_metadata_path: Some(latest_record_path(&record)),
-                        endpoints,
-                        next_commands,
-                    })
-                    .context("failed to serialize up output")?
+                    crate::output::to_pretty_json(&outcome.submit_output)
+                        .context("failed to serialize up output")?
                 );
             }
         }
@@ -778,9 +685,9 @@ fn launch_with_options_and_lock(
             watch_prefs.assume_new_submission = true;
             run_receipt::finish_watch_with_receipt(
                 &context,
-                &record,
+                &outcome.record,
                 watch_with_fallback(
-                    &record,
+                    &outcome.record,
                     &SchedulerOptions {
                         squeue_bin: context.binaries.squeue.value.clone(),
                         sacct_bin: context.binaries.sacct.value.clone(),
@@ -800,8 +707,8 @@ fn launch_with_options_and_lock(
     let prepared = PreparedSlurmSubmission {
         file,
         submit_dir,
-        script_path,
-        script_bytes,
+        script_path: rendered.script_path,
+        script_bytes: rendered.script_bytes,
         runtime_plan,
         record_options,
         output_format,

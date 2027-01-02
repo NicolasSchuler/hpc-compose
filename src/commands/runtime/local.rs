@@ -6,23 +6,27 @@ use hpc_compose::cli::OutputFormat;
 use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::repository::{
     SubmissionBackend, SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
-    build_submission_record_with_backend_and_options, sha256_bytes,
-    write_submission_record_with_script_bytes,
+    build_submission_record_with_backend_and_options, write_submission_record_with_script_bytes,
 };
 use hpc_compose::planner::ServicePlacementMode;
-use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
-use hpc_compose::render::{LocalRenderOptions, render_local_script_with_options};
 use hpc_compose::runtime_plan::RuntimePlan;
 
 use super::common::{
-    PrepareFlags, attach_resolved_artifact_provenance, collect_submit_provenance,
-    ensure_batch_submission_supported, latest_record_path, requested_walltime,
+    PrepareFlags, ensure_batch_submission_supported, latest_record_path, requested_walltime,
     resolve_submission_lineage, tracked_cached_artifacts,
 };
+use super::pipeline::{
+    PreflightStageOptions, PrepareStageOptions, RenderScriptStageOptions, ScriptRenderMode,
+    collect_and_attach_submit_provenance, render_submission_script, run_preflight_stage,
+    run_prepare_stage,
+};
 use crate::commands::load;
+use crate::interrupt::InterruptGuard;
 use crate::output;
-use crate::progress::{PrepareProgress, ProgressReporter};
+use crate::progress::ProgressReporter;
 
+#[cfg(test)]
+pub(super) use super::pipeline::local_render_options;
 #[cfg(test)]
 pub(super) use crate::job::lifecycle::{
     LocalSupervisorProcess, active_local_supervisor, inspect_local_supervisor, kill_pid,
@@ -110,23 +114,6 @@ pub(super) fn warn_local_ignored_scheduler_settings(plan: &RuntimePlan) {
     }
 }
 
-pub(super) fn local_render_options(
-    context: &ResolvedContext,
-    runtime_plan: &RuntimePlan,
-    dev_reload: bool,
-) -> LocalRenderOptions {
-    LocalRenderOptions {
-        dev_reload,
-        apptainer_bin: context.binaries.apptainer.value.clone(),
-        singularity_bin: context.binaries.singularity.value.clone(),
-        huggingface_cli_bin: context.huggingface_cli_bin.clone(),
-        runtime_root: Some(crate::tracked_paths::resolve_runtime_root(
-            &context.cwd,
-            runtime_plan.slurm.runtime_root.as_deref(),
-        )),
-    }
-}
-
 /// Prints the result block for a tracked submission (Slurm or local): one
 /// verdict line, aligned paths, and suggested next commands. Under `--quiet`
 /// only the job id is printed.
@@ -184,13 +171,7 @@ pub(super) fn prepare_local_launch<F>(
 where
     F: FnOnce(&RuntimePlan) -> Result<()>,
 {
-    let PrepareFlags {
-        keep_failed_prep,
-        skip_prepare,
-        force_rebuild,
-        no_preflight,
-        verbose,
-    } = flags;
+    let _interrupt_guard = InterruptGuard::install();
     let file = context.compose_file.value.clone();
     let overlay_files = context.effective_compose_files()[1..].to_vec();
     let load::LoadedSubmission {
@@ -210,7 +191,51 @@ where
     warn_local_ignored_scheduler_settings(&runtime_plan);
     let script_path =
         script_out.unwrap_or_else(|| crate::path_util::default_local_script_path(&file));
-    let mut record_options = SubmissionRecordBuildOptions {
+
+    run_preflight_stage(
+        context,
+        &runtime_plan,
+        PreflightStageOptions {
+            require_slurm: false,
+            skip_prepare: flags.skip_prepare,
+            run_host_checks: !flags.no_preflight,
+            check_sbatch: false,
+            sbatch_bin_override: None,
+            cluster_profile: None,
+            text_output: output_format == OutputFormat::Text,
+            quiet,
+            progress,
+            failure_action: "before local launch",
+            check_interrupt: true,
+        },
+    )?;
+    let prepare_summary = run_prepare_stage(
+        context,
+        &runtime_plan,
+        PrepareStageOptions {
+            flags,
+            enabled: true,
+            text_output: output_format == OutputFormat::Text,
+            quiet,
+            step: None,
+            check_interrupt: true,
+        },
+    )?;
+    let local_job_id = generate_local_job_id();
+    let rendered = render_submission_script(
+        context,
+        &runtime_plan,
+        RenderScriptStageOptions {
+            mode: ScriptRenderMode::Local {
+                job_id: &local_job_id,
+                dev_reload,
+            },
+            script_path,
+            step_label: "Rendering local launcher script",
+            progress,
+        },
+    )?;
+    let record_options = SubmissionRecordBuildOptions {
         kind: SubmissionKind::Main,
         service_name: None,
         command_override: None,
@@ -218,8 +243,14 @@ where
         slurm_array: runtime_plan.slurm.array.clone(),
         config_snapshot_yaml: Some(effective_config_yaml),
         cached_artifacts: tracked_cached_artifacts(&runtime_plan),
-        provenance: collect_submit_provenance(&context.cwd, &runtime_plan, &script_path),
-        script_sha256: None,
+        provenance: collect_and_attach_submit_provenance(
+            None,
+            &context.cwd,
+            &runtime_plan,
+            &rendered.script_path,
+            prepare_summary.as_ref(),
+        ),
+        script_sha256: Some(rendered.script_sha256),
         lineage: resolve_submission_lineage(
             &context.cwd,
             &file,
@@ -230,75 +261,11 @@ where
         overlay_files,
     };
 
-    if !no_preflight {
-        let preflight_opts = load::preflight_options(context, false, skip_prepare, false, None);
-        let report = progress.run_checked_result(
-            "Running preflight checks",
-            || Ok::<_, anyhow::Error>(load::run_preflight_checks(&runtime_plan, &preflight_opts)),
-            |report| report.has_errors(),
-        )?;
-        if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
-            output::print_report("Preflight", &report, false);
-        } else {
-            crate::output::diagnostics::emit_report_notices(&report, !quiet);
-        }
-        if report.has_errors() {
-            return Err(crate::exit::already_reported(
-                crate::exit::EnvironmentError::new(
-                    "preflight failed; fix the reported errors before local launch",
-                ),
-            ));
-        }
-    } else {
-        crate::output::diagnostics::emit_report_notices(
-            &load::run_static_preflight(&runtime_plan, None, false),
-            !quiet,
-        );
-    }
-
-    let mut prepare_summary = None;
-    if !skip_prepare {
-        let prepare_opts = load::prepare_options(context, keep_failed_prep, force_rebuild, verbose);
-        let prepare_progress = PrepareProgress::new(
-            &runtime_plan,
-            !quiet && output_format == OutputFormat::Text,
-            prepare_opts.effective_verbose(),
-        );
-        let summary = prepare_progress.run("Preparing runtime artifacts", || {
-            prepare_runtime_plan_with_reporter(&runtime_plan, &prepare_opts, &prepare_progress)
-        })?;
-        if !quiet && output_format == OutputFormat::Text {
-            output::print_prepare_summary(&summary);
-        }
-        prepare_summary = Some(summary);
-    }
-    if let Some(provenance) = record_options.provenance.as_mut() {
-        attach_resolved_artifact_provenance(provenance, &runtime_plan, prepare_summary.as_ref());
-    }
-
-    let local_job_id = generate_local_job_id();
-    let script = progress.run_result("Rendering local launcher script", || {
-        render_local_script_with_options(
-            &runtime_plan,
-            &local_job_id,
-            &context.binaries.enroot.value,
-            &local_render_options(context, &runtime_plan, dev_reload),
-        )
-    })?;
-    let script_bytes = script.into_bytes();
-    record_options.script_sha256 = Some(sha256_bytes(&script_bytes));
-    crate::secure_io::write_atomic(&script_path, &script_bytes, true).with_context(|| {
-        format!(
-            "failed to write rendered script to {}",
-            script_path.display()
-        )
-    })?;
-
     Ok(PreparedLocalLaunch {
         file,
         submit_dir,
-        script_path,
-        script_bytes,
+        script_path: rendered.script_path,
+        script_bytes: rendered.script_bytes,
         runtime_plan,
         record_options,
         output_format,
