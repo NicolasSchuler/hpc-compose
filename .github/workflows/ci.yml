@@ -35,6 +35,8 @@ env:
   # a current local install, so CI pins the release it lints with.
   SHELLCHECK_VERSION: "0.12.0"
   SHELLCHECK_SHA256: "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754"
+  RUFF_VERSION: "0.17.8"
+  RUFF_SHA256: "fdd7fac9ac7658db5c045c6683438e08e3f524f9bad68ed7e898b96e3915b96e"
 
 jobs:
   changes:
@@ -48,6 +50,7 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
       companions: ${{ steps.filter.outputs.companions }}
+      python: ${{ steps.filter.outputs.python }}
       shell: ${{ steps.filter.outputs.shell }}
       packaging: ${{ steps.filter.outputs.packaging }}
       dev_cluster: ${{ steps.filter.outputs.dev_cluster }}
@@ -97,6 +100,10 @@ jobs:
               - '**/*.sh'
               - '.githooks/pre-commit'
               - 'dev-cluster/simgpu/nvidia-smi'
+              - '.github/workflows/ci.yml'
+            python:
+              - '**/*.py'
+              - 'pyproject.toml'
               - '.github/workflows/ci.yml'
             packaging:
               - 'src/**'
@@ -210,6 +217,10 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ${{ github.job }}
+          workspaces: |
+            . -> target
+            companions/hpc-compose-bar -> companions/hpc-compose-bar/target
+            companions/hpc-compose-mcp -> companions/hpc-compose-mcp/target
           cache-bin: false
 
       - name: Set up Node.js
@@ -245,7 +256,12 @@ jobs:
         run: markdownlint-cli2
 
       - name: Build rustdoc
-        run: cargo doc --workspace --locked --no-deps
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo doc --workspace --locked --no-deps
+          (cd companions/hpc-compose-bar && cargo doc --locked --no-deps)
+          (cd companions/hpc-compose-mcp && cargo doc --locked --no-deps)
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -463,6 +479,32 @@ jobs:
           set -euo pipefail
           shellcheck .githooks/pre-commit install.sh docs/brand/render.sh artifact/check.sh scripts/benchmark/pilot_preflight.sh scripts/cluster_smoke.sh scripts/devcluster.sh scripts/devcluster_engine.sh scripts/devcluster_collect_evidence.sh scripts/devcluster_case.sh scripts/devcluster_local_case.sh scripts/devcluster_eval_drills.sh scripts/devcluster_e2e.sh scripts/devcluster_remote_e2e.sh scripts/devcluster_otp_e2e.sh scripts/remote_gpu_e2e.sh scripts/test_linux.sh dev-cluster/entrypoint.sh dev-cluster/otp-sim.sh dev-cluster/simgpu/nvidia-smi companions/hpc-compose-bar/macos/scripts/bundle-app.sh
 
+  python-lint:
+    name: Python Lint
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install ruff
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/ruff-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL -o "${archive}" \
+            "https://github.com/astral-sh/ruff/releases/download/${RUFF_VERSION}/ruff-x86_64-unknown-linux-musl.tar.gz"
+          echo "${RUFF_SHA256}  ${archive}" | sha256sum --check --strict
+          tar -xzf "${archive}" -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/ruff-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+
+      - name: Run ruff check
+        run: ruff check .
+
   macos-authoring:
     name: macOS Authoring (${{ matrix.os }})
     needs: changes
@@ -534,7 +576,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: companions/hpc-compose-bar/macos/.build
-          key: swift-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('companions/hpc-compose-bar/macos/Package.swift', 'companions/hpc-compose-bar/macos/Sources/**') }}
+          key: swift-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('companions/hpc-compose-bar/macos/Package.swift', 'companions/hpc-compose-bar/macos/Sources/**', 'companions/hpc-compose-bar/macos/Tests/**') }}
           restore-keys: |
             swift-${{ runner.os }}-${{ runner.arch }}-
 
@@ -543,7 +585,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          (cd companions/hpc-compose-bar/macos && swift build && swift run hpc-compose-bar-selftest)
+          (cd companions/hpc-compose-bar/macos && swift build -Xswiftc -warnings-as-errors && swift test -Xswiftc -warnings-as-errors && swift run hpc-compose-bar-selftest)
           cargo build --locked --manifest-path companions/hpc-compose-bar/Cargo.toml
           cargo build --locked --manifest-path companions/hpc-compose-mcp/Cargo.toml
           python3 companions/tests/verify_cli_contracts.py
@@ -689,6 +731,7 @@ jobs:
           cd companions/hpc-compose-bar
           cargo fmt --check
           cargo clippy --all-targets --locked -- -D warnings
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
           cargo build --locked
           cargo test --locked
 
@@ -699,6 +742,7 @@ jobs:
           cd companions/hpc-compose-mcp
           cargo fmt --check
           cargo clippy --all-targets --locked -- -D warnings
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
           cargo build --locked
           cargo test --locked
           cargo run --locked -- benchmark
@@ -933,7 +977,10 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ${{ github.job }}
-          workspaces: ". -> target/llvm-cov-target"
+          workspaces: |
+            . -> target/llvm-cov-target
+            companions/hpc-compose-bar -> companions/hpc-compose-bar/target/llvm-cov-target
+            companions/hpc-compose-mcp -> companions/hpc-compose-mcp/target/llvm-cov-target
           cache-bin: false
 
       # The browser-parity tests run the JavaScript of the HTML report in
@@ -985,11 +1032,44 @@ jobs:
       - name: Enforce production-only coverage gate (excluding inline tests)
         run: python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --fail-under-lines 94 --fail-under-functions 92 --write-filtered lcov.prod.info --by-module
 
+      - name: Collect and enforce hpc-compose-bar coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target
+          (cd companions/hpc-compose-bar \
+            && cargo llvm-cov nextest --locked --no-report \
+            && cargo llvm-cov report --lcov --locked --output-path "$OLDPWD/target/lcov-bar.info")
+          python3 scripts/check_coverage.py target/lcov-bar.info \
+            --repo-root companions/hpc-compose-bar \
+            --fail-under-lines 94 \
+            --fail-under-functions 90 \
+            --write-filtered target/lcov-bar.prod.info \
+            --by-module
+
+      - name: Collect and enforce hpc-compose-mcp coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target
+          (cd companions/hpc-compose-mcp \
+            && cargo llvm-cov nextest --locked --no-report \
+            && cargo llvm-cov report --lcov --locked --output-path "$OLDPWD/target/lcov-mcp.info")
+          python3 scripts/check_coverage.py target/lcov-mcp.info \
+            --repo-root companions/hpc-compose-mcp \
+            --fail-under-lines 94 \
+            --fail-under-functions 88 \
+            --write-filtered target/lcov-mcp.prod.info \
+            --by-module
+
       - name: Upload LCOV coverage artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-lcov
-          path: lcov.prod.info
+          path: |
+            lcov.prod.info
+            target/lcov-bar.prod.info
+            target/lcov-mcp.prod.info
           if-no-files-found: error
           retention-days: 14
 

@@ -1549,6 +1549,11 @@ fn coverage_gate_thresholds_are_pinned_against_silent_lowering() {
         "python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '{PINNED_STRICT_COVERAGE_REGEX}' --fail-under-lines 94 --fail-under-functions 92 --write-filtered lcov.prod.info --by-module"
     );
 
+    let bar_prod_gate =
+        "--repo-root companions/hpc-compose-bar --fail-under-lines 94 --fail-under-functions 90";
+    let mcp_prod_gate =
+        "--repo-root companions/hpc-compose-mcp --fail-under-lines 94 --fail-under-functions 88";
+
     let justfile_raw = fs::read_to_string(repo_root().join("justfile")).expect("read justfile");
     let ci_raw =
         fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read ci.yml");
@@ -1574,12 +1579,103 @@ fn coverage_gate_thresholds_are_pinned_against_silent_lowering() {
              and --write-filtered lcov.prod.info on its pinned exclusion regex; \
              a threshold was lowered or the flags changed."
         );
+        assert!(
+            content.contains(bar_prod_gate),
+            "{label} must enforce hpc-compose-bar production-only coverage floors lines>=94/functions>=90"
+        );
+        assert!(
+            content.contains(mcp_prod_gate),
+            "{label} must enforce hpc-compose-mcp production-only coverage floors lines>=94/functions>=88"
+        );
     }
 
+    for artifact_path in [
+        "lcov.prod.info",
+        "target/lcov-bar.prod.info",
+        "target/lcov-mcp.prod.info",
+    ] {
+        assert!(
+            ci_raw.contains(artifact_path),
+            "CI coverage job should upload the filtered production-only {artifact_path} artifact"
+        );
+    }
+}
+
+#[test]
+fn companion_rustdoc_swift_warnings_and_ruff_gates_stay_in_sync() {
+    let justfile = fs::read_to_string(repo_root().join("justfile")).expect("read justfile");
+    let ci_raw =
+        fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read ci.yml");
+
+    for companion in ["companions/hpc-compose-bar", "companions/hpc-compose-mcp"] {
+        assert!(
+            justfile.contains(&format!(
+                "(cd {companion} && RUSTDOCFLAGS=\"-D warnings\" cargo doc --locked --no-deps)"
+            )),
+            "justfile docs-check should enforce rustdoc -D warnings on {companion}"
+        );
+        assert!(
+            ci_raw.contains(&format!("(cd {companion} && cargo doc --locked --no-deps)")),
+            "ci.yml docs job should enforce rustdoc -D warnings on {companion}"
+        );
+    }
     assert!(
-        ci_raw.contains("path: lcov.prod.info"),
-        "CI coverage job should upload the filtered production-only lcov.prod.info artifact"
+        justfile
+            .matches("RUSTDOCFLAGS=\"-D warnings\" cargo doc --locked --no-deps")
+            .count()
+            >= 4,
+        "justfile should run companion rustdoc -D warnings in both companions-check and docs-check"
     );
+    assert!(
+        ci_raw
+            .matches("RUSTDOCFLAGS=\"-D warnings\" cargo doc --locked --no-deps")
+            .count()
+            >= 2,
+        "ci.yml companions job should run rustdoc -D warnings for both companions"
+    );
+
+    let swift_cmd = "swift build -Xswiftc -warnings-as-errors && swift test -Xswiftc -warnings-as-errors && swift run hpc-compose-bar-selftest";
+    assert!(
+        justfile.contains(swift_cmd),
+        "justfile companions-check must run Swift build/test with -warnings-as-errors plus selftest"
+    );
+    assert!(
+        ci_raw.contains(swift_cmd),
+        "ci.yml macos-authoring must run Swift build/test with -warnings-as-errors plus selftest"
+    );
+
+    assert!(
+        justfile.contains("ruff check ."),
+        "justfile lint must run ruff check ."
+    );
+    assert!(
+        ci_raw.contains("python-lint:")
+            && ci_raw.contains("RUFF_SHA256:")
+            && ci_raw.contains("ruff check ."),
+        "ci.yml must run SHA-256 verified ruff check . in python-lint"
+    );
+    let ci: serde_norway::Value = serde_norway::from_str(&ci_raw).expect("parse ci.yml");
+    let filter_yaml = ci["jobs"]["changes"]["steps"]
+        .as_sequence()
+        .expect("changes steps")
+        .iter()
+        .find_map(|step| step.get("with").and_then(|w| w.get("filters")))
+        .and_then(serde_norway::Value::as_str)
+        .expect("dorny/paths-filter filters string");
+    let filters: serde_norway::Value =
+        serde_norway::from_str(filter_yaml).expect("parse paths-filter YAML");
+    let python_filter: Vec<&str> = filters["python"]
+        .as_sequence()
+        .expect("python filter list")
+        .iter()
+        .filter_map(serde_norway::Value::as_str)
+        .collect();
+    for expected in ["**/*.py", "pyproject.toml"] {
+        assert!(
+            python_filter.contains(&expected),
+            "ci.yml python path filter should watch {expected}; got {python_filter:?}"
+        );
+    }
 }
 
 fn collect_rs_files_under(dir: &Path, out: &mut Vec<PathBuf>) {

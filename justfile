@@ -10,6 +10,7 @@ ACTIONLINT_VERSION := "1.7.12"
 TYPOS_VERSION := "1.28.4"
 MARKDOWNLINT_CLI2_VERSION := "0.14.0"
 SHELLCHECK_VERSION := "0.12.0"
+RUFF_VERSION := "0.17.8"
 CARGO_DENY_VERSION := "0.19.9"
 CARGO_LLVM_COV_VERSION := "0.8.7"
 CARGO_NEXTEST_VERSION := "0.9.152"
@@ -35,6 +36,7 @@ _require-tools *tools:
         typos) pinned="{{TYPOS_VERSION}}" ;; \
         markdownlint-cli2) pinned="{{MARKDOWNLINT_CLI2_VERSION}}" ;; \
         shellcheck) pinned="{{SHELLCHECK_VERSION}}" ;; \
+        ruff) pinned="{{RUFF_VERSION}}" ;; \
       esac; \
       if [ -n "$pinned" ]; then \
         if [ "$tool" = "markdownlint-cli2" ]; then \
@@ -411,11 +413,12 @@ pre-commit:
     if command -v node >/dev/null 2>&1; then node --check src/report/assets/ports.js && node --check src/report/assets/app.js && node --check docs/theme/custom.js; elif [[ "${HPC_COMPOSE_SKIP_NODE_TESTS:-0}" == "1" ]]; then echo "skip: node not installed and HPC_COMPOSE_SKIP_NODE_TESTS=1" >&2; else echo "missing required tool: node (install Node.js or set HPC_COMPOSE_SKIP_NODE_TESTS=1)" >&2; exit 1; fi
 
 [group('gates')]
-[doc('Run workflow-check, cargo fmt --check, workspace clippy, and JS syntax checks')]
-lint: workflow-check
+[doc('Run workflow-check, cargo fmt --check, workspace clippy, JS syntax, and ruff checks')]
+lint: workflow-check (_require-tools "ruff")
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
     if command -v node >/dev/null 2>&1; then node --check src/report/assets/ports.js && node --check src/report/assets/app.js && node --check docs/theme/custom.js; elif [[ "${HPC_COMPOSE_SKIP_NODE_TESTS:-0}" == "1" ]]; then echo "skip: node not installed and HPC_COMPOSE_SKIP_NODE_TESTS=1" >&2; else echo "missing required tool: node (install Node.js or set HPC_COMPOSE_SKIP_NODE_TESTS=1)" >&2; exit 1; fi
+    ruff check .
 
 [group('gates')]
 [doc('Run workspace tests (nextest when installed) and doc tests')]
@@ -428,13 +431,13 @@ workflow-check: (_require-tools "actionlint")
     actionlint -color
 
 [group('gates')]
-[doc('Verify hpc-compose-bar, hpc-compose-mcp, Swift self-test, and CLI contracts')]
+[doc('Verify hpc-compose-bar, hpc-compose-mcp, companion rustdocs, Swift tests, and CLI contracts')]
 companions-check:
     cargo build --locked
-    (cd companions/hpc-compose-bar && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo build --locked && if cargo nextest --version >/dev/null 2>&1; then cargo nextest run --locked && cargo test --doc --locked; else cargo test --locked; fi)
-    (cd companions/hpc-compose-mcp && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo build --locked && if cargo nextest --version >/dev/null 2>&1; then cargo nextest run --locked && cargo test --doc --locked; else cargo test --locked; fi && cargo run --locked -- benchmark)
+    (cd companions/hpc-compose-bar && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps && cargo build --locked && if cargo nextest --version >/dev/null 2>&1; then cargo nextest run --locked && cargo test --doc --locked; else cargo test --locked; fi)
+    (cd companions/hpc-compose-mcp && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps && cargo build --locked && if cargo nextest --version >/dev/null 2>&1; then cargo nextest run --locked && cargo test --doc --locked; else cargo test --locked; fi && cargo run --locked -- benchmark)
     if cargo deny --version >/dev/null 2>&1; then cargo deny --manifest-path companions/hpc-compose-bar/Cargo.toml check && cargo deny --manifest-path companions/hpc-compose-mcp/Cargo.toml check; fi
-    if [[ "$(uname -s)" == "Darwin" ]] && command -v swift >/dev/null 2>&1; then (cd companions/hpc-compose-bar/macos && swift build && swift run hpc-compose-bar-selftest); fi
+    if [[ "$(uname -s)" == "Darwin" ]] && command -v swift >/dev/null 2>&1; then (cd companions/hpc-compose-bar/macos && swift build -Xswiftc -warnings-as-errors && swift test -Xswiftc -warnings-as-errors && swift run hpc-compose-bar-selftest); fi
     python3 companions/tests/verify_cli_contracts.py
 
 [group('gates')]
@@ -448,6 +451,8 @@ docs-check: (_require-tools "mdbook" "lychee" "pa11y-ci" "typos" "markdownlint-c
     mdbook build docs
     python3 scripts/generate_agent_assets.py --site-dir target/mdbook
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --locked --no-deps
+    (cd companions/hpc-compose-bar && RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps)
+    (cd companions/hpc-compose-mcp && RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps)
     cargo run --locked --features manpage-bin --bin gen-manpages -- --check
     typos docs/src docs/brand docs/plans/2026-07-feature-brainstorm.md examples dev-cluster/README.md artifact/*.md companions/README.md .github/copilot-instructions.md skills/hpc-compose .agents/reviews llms.txt README.md AGENTS.md ARCHITECTURE.md CHANGELOG.md CONTRIBUTING.md GOVERNANCE.md SECURITY.md CODE_OF_CONDUCT.md
     markdownlint-cli2
@@ -472,7 +477,7 @@ artifact-check:
     HPC_COMPOSE_BIN="${CARGO_TARGET_DIR}/debug/hpc-compose" ./artifact/check.sh offline
 
 [group('gates')]
-[doc('Run cargo-deny across root/companions and root-crate llvm-cov coverage floors')]
+[doc('Run cargo-deny and llvm-cov coverage floors across root and companions')]
 release-check: _require-cargo-subcommands
     cargo deny check
     cargo deny --manifest-path companions/hpc-compose-bar/Cargo.toml check
@@ -489,6 +494,12 @@ release-check: _require-cargo-subcommands
     cargo llvm-cov report --lcov --locked --output-path lcov.info
     python3 scripts/check_coverage.py lcov.info --ignore-filename-regex '(^|/)cli/commands\.rs$|(^|/)main\.rs$' --fail-under-lines 94 --fail-under-functions 92 --write-filtered lcov.prod.info --by-module
     cargo llvm-cov clean --workspace
+    # Companion production-only coverage gates (hpc-compose-bar and hpc-compose-mcp).
+    mkdir -p "${CARGO_TARGET_DIR}"
+    (cd companions/hpc-compose-bar && cargo llvm-cov clean --workspace && if cargo nextest --version >/dev/null 2>&1; then cargo llvm-cov nextest --locked --no-report; else cargo llvm-cov --locked --no-report; fi && cargo llvm-cov report --lcov --locked --output-path "${CARGO_TARGET_DIR}/lcov-bar.info" && cargo llvm-cov clean --workspace)
+    python3 scripts/check_coverage.py "${CARGO_TARGET_DIR}/lcov-bar.info" --repo-root companions/hpc-compose-bar --fail-under-lines 94 --fail-under-functions 90 --write-filtered "${CARGO_TARGET_DIR}/lcov-bar.prod.info" --by-module
+    (cd companions/hpc-compose-mcp && cargo llvm-cov clean --workspace && if cargo nextest --version >/dev/null 2>&1; then cargo llvm-cov nextest --locked --no-report; else cargo llvm-cov --locked --no-report; fi && cargo llvm-cov report --lcov --locked --output-path "${CARGO_TARGET_DIR}/lcov-mcp.info" && cargo llvm-cov clean --workspace)
+    python3 scripts/check_coverage.py "${CARGO_TARGET_DIR}/lcov-mcp.info" --repo-root companions/hpc-compose-mcp --fail-under-lines 94 --fail-under-functions 88 --write-filtered "${CARGO_TARGET_DIR}/lcov-mcp.prod.info" --by-module
 
 # `release-check` runs the full workspace test suite under `cargo llvm-cov`, so
 # `ci` pairs static `lint` with `release-check` instead of running every test
@@ -583,9 +594,9 @@ bootstrap: bootstrap-docs-tools
     cargo install cargo-deny --locked --version "{{CARGO_DENY_VERSION}}"
     cargo install cargo-llvm-cov --locked --version "{{CARGO_LLVM_COV_VERSION}}"
     cargo install cargo-nextest --locked --version "{{CARGO_NEXTEST_VERSION}}"
-    @echo "Next, install actionlint and shellcheck via your package manager:"
-    @echo "  macOS:  brew install actionlint shellcheck"
-    @echo "  Linux:  see https://github.com/rhysd/actionlint and https://www.shellcheck.net"
+    @echo "Next, install actionlint, ruff, and shellcheck via your package manager:"
+    @echo "  macOS:  brew install actionlint ruff shellcheck"
+    @echo "  Linux:  see https://github.com/rhysd/actionlint, https://docs.astral.sh/ruff/, and https://www.shellcheck.net"
 
 [group('maintenance')]
 [doc('Install pinned docs QA tools (mdbook, lychee, typos, pa11y-ci, markdownlint)')]
@@ -668,6 +679,7 @@ doctor-dev:
         ("rustc", "{{RUST_TOOLCHAIN_VERSION}}", ["rustc", "--version"]),
         ("actionlint", "{{ACTIONLINT_VERSION}}", ["actionlint", "--version"]),
         ("shellcheck", "{{SHELLCHECK_VERSION}}", ["shellcheck", "--version"]),
+        ("ruff", "{{RUFF_VERSION}}", ["ruff", "--version"]),
         ("mdbook", "{{MDBOOK_VERSION}}", ["mdbook", "--version"]),
         ("lychee", "{{LYCHEE_VERSION}}", ["lychee", "--version"]),
         ("typos", "{{TYPOS_VERSION}}", ["typos", "--version"]),
