@@ -387,7 +387,7 @@ check_multinode_placement_and_telemetry() {
     || fail "multi-node: no CPU sampler tick covered both nodes (coverage.jsonl)"
   pass "the CPU sampler on the batch node collected from both nodes (coverage.jsonl: 2 of 2)"
 
-  mn_stats="$(inctr hpc-compose stats -f "$mn_rel" --job-id "$multinode_jobid" 2>&1 || true)"
+  mn_stats="$(inctr hpc-compose stats -v -f "$mn_rel" --job-id "$multinode_jobid" 2>&1 || true)"
   if ! grep -q 'node1' <<< "$mn_stats" || ! grep -q 'node2' <<< "$mn_stats"; then
     printf '%s\n' "$mn_stats" | sed 's/^/    | /' >&2
     fail "multi-node: stats did not render a CPU row for each node"
