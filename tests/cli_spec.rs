@@ -7093,14 +7093,12 @@ fn lint_emits_hpc022_for_sibling_service_hostname_references() {
     );
 }
 
-#[test]
-fn cli_lint_explain_config_schema_prepare_and_preflight_cover_remaining_command_branches() {
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let cache = safe_cache_dir();
-
-    // Base + overlay multi-file stack
+fn write_multi_file_host_stack(
+    tmpdir: &std::path::Path,
+    cache: &std::path::Path,
+) -> (std::path::PathBuf, std::path::PathBuf) {
     let base = write_compose(
-        tmpdir.path(),
+        tmpdir,
         "base.yaml",
         &format!(
             concat!(
@@ -7124,11 +7122,11 @@ fn cli_lint_explain_config_schema_prepare_and_preflight_cover_remaining_command_
                 "    depends_on:\n",
                 "      - db\n",
             ),
-            cache.path().display()
+            cache.display()
         ),
     );
     let overlay = write_compose(
-        tmpdir.path(),
+        tmpdir,
         "overlay.yaml",
         concat!(
             "version: \"2\"\n",
@@ -7137,8 +7135,15 @@ fn cli_lint_explain_config_schema_prepare_and_preflight_cover_remaining_command_
             "  complete_on: [app]\n",
         ),
     );
+    (base, overlay)
+}
 
-    // 1. lint --dry-run without --fix or --migrate fails with usage error.
+#[test]
+fn lint_enforces_dry_run_multi_file_strict_env_and_already_v2_migrate_contracts() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+    let (base, overlay) = write_multi_file_host_stack(tmpdir.path(), cache.path());
+
     let bad_dry = run_cli(
         tmpdir.path(),
         &["lint", "-f", base.to_str().expect("base"), "--dry-run"],
@@ -7150,7 +7155,6 @@ fn cli_lint_explain_config_schema_prepare_and_preflight_cover_remaining_command_
         stderr_text(&bad_dry)
     );
 
-    // 2. lint --fix on multi-file -f stack fails cleanly.
     let multi_fix = run_cli(
         tmpdir.path(),
         &[
@@ -7169,7 +7173,6 @@ fn cli_lint_explain_config_schema_prepare_and_preflight_cover_remaining_command_
         stderr_text(&multi_fix)
     );
 
-    // 3. lint multi-file --format json emits compose_files and clears fix metadata.
     let multi_lint = run_cli(
         tmpdir.path(),
         &[
@@ -7194,7 +7197,6 @@ fn cli_lint_explain_config_schema_prepare_and_preflight_cover_remaining_command_
         2
     );
 
-    // 4. lint --strict-env fails when a missing variable falls back to default.
     let strict_env = run_cli(
         tmpdir.path(),
         &["lint", "-f", base.to_str().expect("base"), "--strict-env"],
@@ -7206,7 +7208,6 @@ fn cli_lint_explain_config_schema_prepare_and_preflight_cover_remaining_command_
         stderr_text(&strict_env)
     );
 
-    // 5. lint --migrate on already-v2 spec reports no changes needed (text and JSON).
     let already_v2 = run_cli(
         tmpdir.path(),
         &["lint", "-f", base.to_str().expect("base"), "--migrate"],
@@ -7242,8 +7243,14 @@ fn cli_lint_explain_config_schema_prepare_and_preflight_cover_remaining_command_
             .len(),
         2
     );
+}
 
-    // 6. explain: multi-file table + --field prefix + unknown field + --line out of range + JSON
+#[test]
+fn explain_and_config_trace_multi_file_overlays_and_reject_invalid_selectors() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+    let (base, overlay) = write_multi_file_host_stack(tmpdir.path(), cache.path());
+
     let explain_multi = run_cli(
         tmpdir.path(),
         &[
@@ -7335,7 +7342,6 @@ fn cli_lint_explain_config_schema_prepare_and_preflight_cover_remaining_command_
         stderr_text(&explain_bad_line)
     );
 
-    // 7. config --format json on multi-file stack
     let cfg_json = run_cli(
         tmpdir.path(),
         &[
@@ -7351,8 +7357,14 @@ fn cli_lint_explain_config_schema_prepare_and_preflight_cover_remaining_command_
     assert_success(&cfg_json);
     let cfg_payload: Value = serde_json::from_str(&stdout_text(&cfg_json)).expect("config json");
     assert_eq!(cfg_payload["slurm"]["partition"], Value::from("gpu"));
+}
 
-    // 8. schema --kind settings & --output doctor-cluster-report
+#[test]
+fn schema_and_prepare_emit_settings_cluster_report_and_host_noop_outputs() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+    let (base, overlay) = write_multi_file_host_stack(tmpdir.path(), cache.path());
+
     let schema_settings = run_cli(tmpdir.path(), &["schema", "--kind", "settings"]);
     assert_success(&schema_settings);
     let settings_schema: Value =
@@ -7368,7 +7380,6 @@ fn cli_lint_explain_config_schema_prepare_and_preflight_cover_remaining_command_
         serde_json::from_str(&stdout_text(&schema_cluster)).expect("cluster report schema");
     assert!(cluster_schema.is_object());
 
-    // 9. prepare on host runtime (text prints no-images message; JSON emits PrepareOutput)
     let prep_text = run_cli(
         tmpdir.path(),
         &[
@@ -7400,21 +7411,20 @@ fn cli_lint_explain_config_schema_prepare_and_preflight_cover_remaining_command_
     assert_success(&prep_json);
     let prep_payload: Value = serde_json::from_str(&stdout_text(&prep_json)).expect("prepare json");
     assert_eq!(prep_payload["schema_version"], Value::from(1));
+}
 
-    // 10. preflight --format json, --quiet, --strict, and --fs-probes with fake Slurm binaries
-    let fake_sbatch = tmpdir.path().join("fake-sbatch");
-    let fake_srun = tmpdir.path().join("fake-srun");
-    let fake_squeue = tmpdir.path().join("fake-squeue");
-    let fake_sacct = tmpdir.path().join("fake-sacct");
-    let fake_scancel = tmpdir.path().join("fake-scancel");
-    write_script(
-        &fake_sbatch,
-        "#!/bin/sh\necho 'Submitted batch job 77777'\n",
-    );
-    write_script(&fake_srun, "#!/bin/sh\necho 'srun 23.11.0'\n");
-    write_script(&fake_squeue, "#!/bin/sh\nexit 0\n");
-    write_script(&fake_sacct, "#!/bin/sh\necho 'COMPLETED|0:0'\n");
-    write_script(&fake_scancel, "#!/bin/sh\nexit 0\n");
+#[test]
+fn preflight_json_quiet_and_fs_probes_enforce_exit_status_and_schema_version() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let cache = safe_cache_dir();
+    let (base, overlay) = write_multi_file_host_stack(tmpdir.path(), cache.path());
+
+    let slurm = FakeSlurmCluster::builder(tmpdir.path())
+        .sbatch_accept("77777")
+        .job_sacct_timeline("77777", vec![FakeSacctStep::state("COMPLETED")])
+        .build();
+    let fake_srun = write_fake_srun(tmpdir.path());
+    let fake_sbatch_probe = write_fake_sbatch_parsable_runs_script(tmpdir.path());
 
     let preflight_json = run_cli(
         tmpdir.path(),
@@ -7425,16 +7435,18 @@ fn cli_lint_explain_config_schema_prepare_and_preflight_cover_remaining_command_
             "-f",
             overlay.to_str().expect("overlay"),
             "--sbatch-bin",
-            fake_sbatch.to_str().expect("sbatch"),
+            slurm.sbatch_bin().to_str().expect("sbatch"),
             "--srun-bin",
             fake_srun.to_str().expect("srun"),
             "--format",
             "json",
         ],
     );
+    assert_success(&preflight_json);
     let pf_payload: Value =
         serde_json::from_str(&stdout_text(&preflight_json)).expect("preflight json");
     assert_eq!(pf_payload["schema_version"], Value::from(1));
+    assert_eq!(pf_payload["summary"]["blockers"], Value::from(0));
 
     let preflight_quiet = run_cli(
         tmpdir.path(),
@@ -7446,17 +7458,14 @@ fn cli_lint_explain_config_schema_prepare_and_preflight_cover_remaining_command_
             "-f",
             overlay.to_str().expect("overlay"),
             "--sbatch-bin",
-            fake_sbatch.to_str().expect("sbatch"),
+            slurm.sbatch_bin().to_str().expect("sbatch"),
             "--srun-bin",
             fake_srun.to_str().expect("srun"),
         ],
     );
-    // Clean host preflight with -q exits 0 with empty stdout
-    if preflight_quiet.status.success() {
-        assert!(stdout_text(&preflight_quiet).trim().is_empty());
-    }
+    assert_success(&preflight_quiet);
+    assert!(stdout_text(&preflight_quiet).trim().is_empty());
 
-    // --fs-probes exercises the active probe path cleanly with fake sbatch/squeue/sacct/scancel
     let settings_for_probe = tmpdir.path().join("probe-settings.toml");
     fs::write(
         &settings_for_probe,
@@ -7470,7 +7479,11 @@ fn cli_lint_explain_config_schema_prepare_and_preflight_cover_remaining_command_
                 "sacct = {:?}\n",
                 "scancel = {:?}\n",
             ),
-            fake_sbatch, fake_srun, fake_squeue, fake_sacct, fake_scancel
+            fake_sbatch_probe,
+            fake_srun,
+            slurm.squeue_bin(),
+            slurm.sacct_bin(),
+            slurm.scancel_bin(),
         ),
     )
     .expect("write probe settings");
@@ -7489,7 +7502,20 @@ fn cli_lint_explain_config_schema_prepare_and_preflight_cover_remaining_command_
             "json",
         ],
     );
+    assert_success(&preflight_fs);
     let pf_fs_payload: Value =
         serde_json::from_str(&stdout_text(&preflight_fs)).expect("preflight fs-probes json");
     assert_eq!(pf_fs_payload["schema_version"], Value::from(1));
+    assert_eq!(pf_fs_payload["summary"]["blockers"], Value::from(0));
+    assert!(
+        pf_fs_payload["passed_checks"]
+            .as_array()
+            .expect("passed checks")
+            .iter()
+            .any(|item| {
+                item["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("shared filesystem probe passed"))
+            })
+    );
 }

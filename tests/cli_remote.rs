@@ -3188,81 +3188,90 @@ exit 0
     );
 }
 
-#[test]
-fn remote_followup_covers_settings_outside_stage_diff_markdown_jobs_export_text_and_watch_notify() {
-    let tmpdir = safe_cache_dir();
-    let root = tmpdir.path().join("proj");
-    let cache_dir = tmpdir.path().join("cache");
-    let home = tmpdir.path().join("home");
-    let prebaked = tmpdir.path().join("prebaked-bundle");
-    fs::create_dir_all(root.join(".hpc-compose")).expect("proj settings dir");
-    fs::create_dir_all(&cache_dir).expect("cache");
-    fs::create_dir_all(&home).expect("home");
+struct RemoteFollowupFixture {
+    tmpdir: tempfile::TempDir,
+    root: std::path::PathBuf,
+    home: std::path::PathBuf,
+    compose: std::path::PathBuf,
+    settings: std::path::PathBuf,
+    mode_file: std::path::PathBuf,
+    rsync_mode_file: std::path::PathBuf,
+    ssh_log: std::path::PathBuf,
+}
 
-    let img = root.join("app.sqsh");
-    fs::write(&img, b"sqsh").expect("img");
-    let compose = root.join("compose.yaml");
-    fs::write(
-        &compose,
-        format!(
-            "version: \"2\"\nname: fu-full\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: [echo, v2]\n",
-            cache_dir.display(),
-            img.display()
-        ),
-    )
-    .expect("compose");
+impl RemoteFollowupFixture {
+    fn build() -> Self {
+        let tmpdir = safe_cache_dir();
+        let root = tmpdir.path().join("proj");
+        let cache_dir = tmpdir.path().join("cache");
+        let home = tmpdir.path().join("home");
+        let prebaked = tmpdir.path().join("prebaked-bundle");
+        fs::create_dir_all(root.join(".hpc-compose")).expect("proj settings dir");
+        fs::create_dir_all(&cache_dir).expect("cache");
+        fs::create_dir_all(&home).expect("home");
 
-    // Seed a real local job + exported bundle so fake rsync can deliver a replay-valid bundle.
-    let fake_sbatch = tmpdir.path().join("fake-sbatch");
-    write_script(&fake_sbatch, "#!/bin/sh\necho 'Submitted batch job 777'\n");
-    let fake_enroot = tmpdir.path().join("fake-enroot");
-    write_script(&fake_enroot, "#!/bin/sh\nexit 0\n");
+        let img = root.join("app.sqsh");
+        fs::write(&img, b"sqsh").expect("img");
+        let compose = root.join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                "version: \"2\"\nname: fu-full\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    command: [echo, v2]\n",
+                cache_dir.display(),
+                img.display()
+            ),
+        )
+        .expect("compose");
 
-    let base_envs = [("HOME", home.to_str().expect("home"))];
-    let up = run_cli_with_env(
-        &root,
-        &[
-            "up",
-            "-f",
-            compose.to_str().expect("compose"),
-            "--detach",
-            "--no-preflight",
-            "--skip-prepare",
-            "--sbatch-bin",
-            fake_sbatch.to_str().expect("sbatch"),
-            "--enroot-bin",
-            fake_enroot.to_str().expect("enroot"),
-        ],
-        &base_envs,
-    );
-    assert_success(&up);
-    let local_export = run_cli_with_env(
-        &root,
-        &[
-            "jobs",
-            "export",
-            "-f",
-            compose.to_str().expect("compose"),
-            "--out",
-            prebaked.to_str().expect("prebaked"),
-            "--ro-crate",
-            "--report",
-            "--badge",
-        ],
-        &base_envs,
-    );
-    assert_success(&local_export);
+        let slurm = FakeSlurmCluster::builder(tmpdir.path())
+            .sbatch_accept("777")
+            .build();
+        let fake_enroot = write_fake_enroot(tmpdir.path());
+        let base_envs = [("HOME", home.to_str().expect("home"))];
+        let up = run_cli_with_env(
+            &root,
+            &[
+                "up",
+                "-f",
+                compose.to_str().expect("compose"),
+                "--detach",
+                "--no-preflight",
+                "--skip-prepare",
+                "--sbatch-bin",
+                slurm.sbatch_bin().to_str().expect("sbatch"),
+                "--enroot-bin",
+                fake_enroot.to_str().expect("enroot"),
+            ],
+            &base_envs,
+        );
+        assert_success(&up);
+        let local_export = run_cli_with_env(
+            &root,
+            &[
+                "jobs",
+                "export",
+                "-f",
+                compose.to_str().expect("compose"),
+                "--out",
+                prebaked.to_str().expect("prebaked"),
+                "--ro-crate",
+                "--report",
+                "--badge",
+            ],
+            &base_envs,
+        );
+        assert_success(&local_export);
 
-    let mode_file = tmpdir.path().join("mode");
-    let rsync_mode_file = tmpdir.path().join("rsync.mode");
-    let ssh_log = tmpdir.path().join("ssh.log");
-    let fake_ssh = tmpdir.path().join("fake-ssh");
-    let fake_rsync = tmpdir.path().join("fake-rsync");
+        let mode_file = tmpdir.path().join("mode");
+        let rsync_mode_file = tmpdir.path().join("rsync.mode");
+        let ssh_log = tmpdir.path().join("ssh.log");
+        let fake_ssh = tmpdir.path().join("fake-ssh");
+        let fake_rsync = tmpdir.path().join("fake-rsync");
 
-    write_script(
-        &fake_ssh,
-        &format!(
-            r#"#!/bin/sh
+        write_script(
+            &fake_ssh,
+            &format!(
+                r#"#!/bin/sh
 printf '%s\n' "$*" >> '{log}'
 mode="$(cat '{mode}' 2>/dev/null || echo ok)"
 case "$*" in
@@ -3290,15 +3299,15 @@ case "$mode" in
     exit 0 ;;
 esac
 "#,
-            log = ssh_log.display(),
-            mode = mode_file.display()
-        ),
-    );
+                log = ssh_log.display(),
+                mode = mode_file.display()
+            ),
+        );
 
-    write_script(
-        &fake_rsync,
-        &format!(
-            r#"#!/bin/sh
+        write_script(
+            &fake_rsync,
+            &format!(
+                r#"#!/bin/sh
 rmode="$(cat '{rmode}' 2>/dev/null || echo ok)"
 if [ "$rmode" = "fail" ]; then
   echo "rsync simulated error" >&2
@@ -3311,45 +3320,72 @@ done
 cp -R "{prebaked}/." "$dst"
 exit 0
 "#,
-            rmode = rsync_mode_file.display(),
-            prebaked = prebaked.display()
-        ),
-    );
+                rmode = rsync_mode_file.display(),
+                prebaked = prebaked.display()
+            ),
+        );
 
-    let settings = root.join(".hpc-compose/settings.toml");
-    fs::write(
-        &settings,
-        format!(
-            "version = 1\n\
-             [defaults]\n\
-             login_host = \"alice@cluster\"\n\
-             [defaults.binaries]\n\
-             ssh = \"{ssh}\"\n\
-             rsync = \"{rsync}\"\n\
-             [profiles.gpu]\n\
-             login_host = \"alice@gpu-cluster\"\n\
-             ssh_opts = []\n",
-            ssh = fake_ssh.display(),
-            rsync = fake_rsync.display()
-        ),
-    )
-    .expect("settings");
-    let settings_str = settings.to_str().expect("settings");
-    let compose_str = compose.to_str().expect("compose");
+        let settings = root.join(".hpc-compose/settings.toml");
+        fs::write(
+            &settings,
+            format!(
+                "version = 1\n\
+                 [defaults]\n\
+                 login_host = \"alice@cluster\"\n\
+                 [defaults.binaries]\n\
+                 ssh = \"{ssh}\"\n\
+                 rsync = \"{rsync}\"\n\
+                 [profiles.gpu]\n\
+                 login_host = \"alice@gpu-cluster\"\n\
+                 ssh_opts = []\n",
+                ssh = fake_ssh.display(),
+                rsync = fake_rsync.display()
+            ),
+        )
+        .expect("settings");
 
-    // 1. Settings file outside staged project directory is rejected by RemoteFollowupTarget::resolve
+        Self {
+            tmpdir,
+            root,
+            home,
+            compose,
+            settings,
+            mode_file,
+            rsync_mode_file,
+            ssh_log,
+        }
+    }
+
+    fn envs(&self) -> [(&str, &str); 1] {
+        [("HOME", self.home.to_str().expect("home"))]
+    }
+
+    fn settings_str(&self) -> &str {
+        self.settings.to_str().expect("settings")
+    }
+
+    fn compose_str(&self) -> &str {
+        self.compose.to_str().expect("compose")
+    }
+}
+
+#[test]
+fn remote_followup_rejects_settings_outside_project_and_handles_diff_errors_and_markdown() {
+    let fixture = RemoteFollowupFixture::build();
+    let base_envs = fixture.envs();
+
     let outside_dir = tempfile::tempdir().expect("outside dir");
     let outside_settings = outside_dir.path().join("outside-settings.toml");
-    fs::copy(&settings, &outside_settings).expect("copy outside settings");
+    fs::copy(&fixture.settings, &outside_settings).expect("copy outside settings");
     let outside_err = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "--settings-file",
             outside_settings.to_str().expect("outside"),
             "diff",
             "--remote",
             "-f",
-            compose_str,
+            fixture.compose_str(),
         ],
         &base_envs,
     );
@@ -3360,20 +3396,19 @@ exit 0
         stderr_text(&outside_err)
     );
 
-    // 2. diff --remote with --profile gpu: JSON parse error and Markdown output
-    fs::write(&mode_file, "bad_json").expect("mode bad_json");
+    fs::write(&fixture.mode_file, "bad_json").expect("mode bad_json");
     let bad_json = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "--settings-file",
-            settings_str,
+            fixture.settings_str(),
             "--profile",
             "gpu",
             "diff",
             "--remote",
             "--against-spec",
             "-f",
-            compose_str,
+            fixture.compose_str(),
         ],
         &base_envs,
     );
@@ -3384,19 +3419,19 @@ exit 0
         stderr_text(&bad_json)
     );
 
-    fs::write(&mode_file, "drifted").expect("mode drifted");
+    fs::write(&fixture.mode_file, "drifted").expect("mode drifted");
     let diff_md = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "--settings-file",
-            settings_str,
+            fixture.settings_str(),
             "--profile",
             "gpu",
             "diff",
             "--remote",
             "--against-spec",
             "-f",
-            compose_str,
+            fixture.compose_str(),
             "--format",
             "markdown",
         ],
@@ -3404,36 +3439,45 @@ exit 0
     );
     assert_success(&diff_md);
     assert!(stdout_text(&diff_md).contains("## ") || stdout_text(&diff_md).contains("v1"));
+}
 
-    // 3. jobs export --remote error paths: missing --out, existing .sha256, old/garbage/missing probe, stdout fail, rsync fail
+#[test]
+fn remote_jobs_export_rejects_missing_out_checksum_collisions_probe_errors_and_rsync_failure() {
+    let fixture = RemoteFollowupFixture::build();
+    let base_envs = fixture.envs();
+
     let no_out = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "--settings-file",
-            settings_str,
+            fixture.settings_str(),
             "jobs",
             "export",
             "--remote",
             "-f",
-            compose_str,
+            fixture.compose_str(),
         ],
         &base_envs,
     );
     assert_failure(&no_out);
     assert!(stderr_text(&no_out).contains("jobs export --remote requires --out"));
 
-    let sha_collision = tmpdir.path().join("sha-collide");
-    fs::write(tmpdir.path().join("sha-collide.tar.gz.sha256"), b"exists").expect("sha");
+    let sha_collision = fixture.tmpdir.path().join("sha-collide");
+    fs::write(
+        fixture.tmpdir.path().join("sha-collide.tar.gz.sha256"),
+        b"exists",
+    )
+    .expect("sha");
     let sha_err = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "--settings-file",
-            settings_str,
+            fixture.settings_str(),
             "jobs",
             "export",
             "--remote",
             "-f",
-            compose_str,
+            fixture.compose_str(),
             "--tarball",
             "--out",
             sha_collision.to_str().expect("sha_collision"),
@@ -3449,18 +3493,18 @@ exit 0
         ("missing", "was not found on"),
         ("export_stdout_fail", "stdout failure reason"),
     ] {
-        fs::write(&mode_file, mode).expect("mode");
-        let out_dir = tmpdir.path().join(format!("exp-err-{mode}"));
+        fs::write(&fixture.mode_file, mode).expect("mode");
+        let out_dir = fixture.tmpdir.path().join(format!("exp-err-{mode}"));
         let res = run_cli_with_env(
-            &root,
+            &fixture.root,
             &[
                 "--settings-file",
-                settings_str,
+                fixture.settings_str(),
                 "jobs",
                 "export",
                 "--remote",
                 "-f",
-                compose_str,
+                fixture.compose_str(),
                 "--out",
                 out_dir.to_str().expect("out"),
             ],
@@ -3474,19 +3518,19 @@ exit 0
         );
     }
 
-    fs::write(&mode_file, "ok").expect("mode ok");
-    fs::write(&rsync_mode_file, "fail").expect("rsync fail");
-    let rsync_fail_out = tmpdir.path().join("exp-rsync-fail");
+    fs::write(&fixture.mode_file, "ok").expect("mode ok");
+    fs::write(&fixture.rsync_mode_file, "fail").expect("rsync fail");
+    let rsync_fail_out = fixture.tmpdir.path().join("exp-rsync-fail");
     let rsync_err = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "--settings-file",
-            settings_str,
+            fixture.settings_str(),
             "jobs",
             "export",
             "--remote",
             "-f",
-            compose_str,
+            fixture.compose_str(),
             "--out",
             rsync_fail_out.to_str().expect("out"),
         ],
@@ -3494,23 +3538,29 @@ exit 0
     );
     assert_failure(&rsync_err);
     assert!(stderr_text(&rsync_err).contains("failed to fetch exported bundle"));
+}
 
-    // 4. jobs export --remote full success in Text mode with all optional flags + tarball
-    fs::write(&rsync_mode_file, "ok").expect("rsync ok");
-    fs::write(&ssh_log, "").expect("clear log");
-    let full_text_out = tmpdir.path().join("exp-full-text");
+#[test]
+fn remote_jobs_export_supports_text_metadata_tarball_and_json_without_tarball() {
+    let fixture = RemoteFollowupFixture::build();
+    let base_envs = fixture.envs();
+
+    fs::write(&fixture.mode_file, "ok").expect("mode ok");
+    fs::write(&fixture.rsync_mode_file, "ok").expect("rsync ok");
+    fs::write(&fixture.ssh_log, "").expect("clear log");
+    let full_text_out = fixture.tmpdir.path().join("exp-full-text");
     let exp_text = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "--settings-file",
-            settings_str,
+            fixture.settings_str(),
             "--profile",
             "gpu",
             "jobs",
             "export",
             "--remote",
             "-f",
-            compose_str,
+            fixture.compose_str(),
             "--jobs",
             "777",
             "--include-logs",
@@ -3536,24 +3586,23 @@ exit 0
     assert!(text_out.contains("badge:"), "{text_out}");
     assert!(text_out.contains("tarball:"), "{text_out}");
     assert!(text_out.contains("replay:"), "{text_out}");
-    let log = fs::read_to_string(&ssh_log).expect("log");
+    let log = fs::read_to_string(&fixture.ssh_log).expect("log");
     assert!(log.contains("--profile"), "{log}");
     assert!(log.contains("--include-logs"), "{log}");
     assert!(log.contains("--include-artifacts"), "{log}");
     assert!(log.contains("--include-annotations"), "{log}");
 
-    // 5. jobs export --remote without --tarball (JSON)
-    let no_tar_out = tmpdir.path().join("exp-no-tar");
+    let no_tar_out = fixture.tmpdir.path().join("exp-no-tar");
     let exp_json = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "--settings-file",
-            settings_str,
+            fixture.settings_str(),
             "jobs",
             "export",
             "--remote",
             "-f",
-            compose_str,
+            fixture.compose_str(),
             "--format",
             "json",
             "--out",
@@ -3564,18 +3613,23 @@ exit 0
     assert_success(&exp_json);
     let j: serde_json::Value = serde_json::from_str(&stdout_text(&exp_json)).expect("json");
     assert!(j["tarball_path"].is_null());
+}
 
-    // 6. remote_followup_to: missing binary on status --remote, plus watch --remote with profile + ascii glyphs + notify
-    fs::write(&mode_file, "missing").expect("mode missing");
+#[test]
+fn remote_status_and_watch_surface_missing_binary_and_forward_profile_glyph_notify_hints() {
+    let fixture = RemoteFollowupFixture::build();
+    let base_envs = fixture.envs();
+
+    fs::write(&fixture.mode_file, "missing").expect("mode missing");
     let missing_status = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "--settings-file",
-            settings_str,
+            fixture.settings_str(),
             "status",
             "--remote",
             "-f",
-            compose_str,
+            fixture.compose_str(),
         ],
         &base_envs,
     );
@@ -3586,10 +3640,10 @@ exit 0
         stderr_text(&missing_status)
     );
 
-    fs::write(&mode_file, "ok").expect("mode ok");
-    fs::write(&ssh_log, "").expect("clear log");
+    fs::write(&fixture.mode_file, "ok").expect("mode ok");
+    fs::write(&fixture.ssh_log, "").expect("clear log");
     let watch_envs = [
-        ("HOME", home.to_str().expect("home")),
+        ("HOME", fixture.home.to_str().expect("home")),
         ("HPC_COMPOSE_PROFILE", "gpu"),
         ("HPC_COMPOSE_FORCE_NOTIFY", "1"),
         ("HPC_COMPOSE_NOTIFY", "bell"),
@@ -3597,19 +3651,19 @@ exit 0
         ("LANG", "C"),
     ];
     let watch_remote = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "--settings-file",
-            settings_str,
+            fixture.settings_str(),
             "watch",
             "--remote",
             "-f",
-            compose_str,
+            fixture.compose_str(),
         ],
         &watch_envs,
     );
     assert_success(&watch_remote);
-    let watch_log = fs::read_to_string(&ssh_log).expect("watch log");
+    let watch_log = fs::read_to_string(&fixture.ssh_log).expect("watch log");
     assert!(watch_log.contains("--hint-profile"), "{watch_log}");
     assert!(watch_log.contains("--glyphs"), "{watch_log}");
     assert!(watch_log.contains("ascii"), "{watch_log}");

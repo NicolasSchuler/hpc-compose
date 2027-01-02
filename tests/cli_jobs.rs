@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use crate::support::*;
 use hpc_compose::job::{
@@ -1728,54 +1729,61 @@ fn offline_diff_renders_local_html_and_svg_reports_without_slurm() {
     assert!(svg_out.is_file() && fs::read_to_string(&svg_out).unwrap().contains("<svg"));
 }
 
-#[test]
-fn cli_jobs_export_artifacts_and_cache_sign_verify_and_adversarial_rejection() {
-    use ssh_key::{LineEnding, PrivateKey, private::Ed25519Keypair};
+struct SignedRunFixture {
+    tmpdir: tempfile::TempDir,
+    author_priv: PathBuf,
+    author_pub: PathBuf,
+    other_pub: PathBuf,
+    allowed_signers: PathBuf,
+    compose: PathBuf,
+}
 
-    let tmp = tempfile::tempdir().expect("tmpdir");
-    let root = tmp.path();
+impl SignedRunFixture {
+    fn build() -> Self {
+        use ssh_key::{LineEnding, PrivateKey, private::Ed25519Keypair};
 
-    // Generate two Ed25519 keypairs (trusted author + untrusted attacker).
-    let kp = Ed25519Keypair::from_seed(&[11u8; 32]);
-    let author_key = PrivateKey::new(kp.into(), "author@hpc.example").expect("author key");
-    let author_priv = root.join("author_ed25519");
-    let author_pub = root.join("author_ed25519.pub");
-    fs::write(
-        &author_priv,
-        author_key.to_openssh(LineEnding::LF).expect("priv"),
-    )
-    .expect("write priv");
-    let author_pub_text = author_key.public_key().to_openssh().expect("pub");
-    fs::write(&author_pub, format!("{author_pub_text}\n")).expect("write pub");
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let root = tmp.path();
 
-    let other_kp = Ed25519Keypair::from_seed(&[22u8; 32]);
-    let other_key = PrivateKey::new(other_kp.into(), "other@hpc.example").expect("other key");
-    let other_pub = root.join("other_ed25519.pub");
-    fs::write(
-        &other_pub,
-        format!(
-            "{}\n",
-            other_key.public_key().to_openssh().expect("other pub")
-        ),
-    )
-    .expect("write other pub");
+        let kp = Ed25519Keypair::from_seed(&[11u8; 32]);
+        let author_key = PrivateKey::new(kp.into(), "author@hpc.example").expect("author key");
+        let author_priv = root.join("author_ed25519");
+        let author_pub = root.join("author_ed25519.pub");
+        fs::write(
+            &author_priv,
+            author_key.to_openssh(LineEnding::LF).expect("priv"),
+        )
+        .expect("write priv");
+        let author_pub_text = author_key.public_key().to_openssh().expect("pub");
+        fs::write(&author_pub, format!("{author_pub_text}\n")).expect("write pub");
 
-    let allowed_signers = root.join("allowed_signers");
-    fs::write(
-        &allowed_signers,
-        format!(
-            "author@hpc.example namespaces=\"hpc-compose:bundle:v1,hpc-compose:tarball:v1,hpc-compose:artifact:v1,hpc-compose:container:v1\" {author_pub_text}\n"
-        ),
-    )
-    .expect("write allowed_signers");
+        let other_kp = Ed25519Keypair::from_seed(&[22u8; 32]);
+        let other_key = PrivateKey::new(other_kp.into(), "other@hpc.example").expect("other key");
+        let other_pub = root.join("other_ed25519.pub");
+        fs::write(
+            &other_pub,
+            format!(
+                "{}\n",
+                other_key.public_key().to_openssh().expect("other pub")
+            ),
+        )
+        .expect("write other pub");
 
-    // Create a minimal tracked run with artifacts.
-    let cache_dir = root.join("cache");
-    let compose = root.join("compose.yaml");
-    fs::write(
-        &compose,
-        format!(
-            r#"name: sign-demo
+        let allowed_signers = root.join("allowed_signers");
+        fs::write(
+            &allowed_signers,
+            format!(
+                "author@hpc.example namespaces=\"hpc-compose:bundle:v1,hpc-compose:tarball:v1,hpc-compose:artifact:v1,hpc-compose:container:v1\" {author_pub_text}\n"
+            ),
+        )
+        .expect("write allowed_signers");
+
+        let cache_dir = root.join("cache");
+        let compose = root.join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                r#"name: sign-demo
 slurm:
   cache_dir: {}
   artifacts:
@@ -1787,92 +1795,121 @@ services:
     image: alpine:3.20
     command: ["sh", "-c", "echo ok"]
 "#,
-            cache_dir.display()
-        ),
-    )
-    .expect("compose");
+                cache_dir.display()
+            ),
+        )
+        .expect("compose");
 
-    let fake_dir = root.join("bin");
-    fs::create_dir_all(&fake_dir).expect("bin");
-    let sbatch = fake_dir.join("sbatch");
-    write_script(&sbatch, "#!/bin/sh\necho 'Submitted batch job 9501'\n");
-    let enroot = fake_dir.join("enroot");
-    write_script(
-        &enroot,
-        r#"#!/bin/sh
-if [ "$1" = "import" ]; then
-  while [ $# -gt 0 ]; do
-    if [ "$1" = "-o" ]; then printf 'sqsh' > "$2"; exit 0; fi
-    shift
-  done
-fi
-exit 0
-"#,
-    );
-    let up = run_cli(
-        root,
-        &[
-            "up",
+        let slurm = FakeSlurmCluster::builder(root)
+            .sbatch_accept("9501")
+            .build();
+        let enroot = write_fake_enroot(root);
+        let up = run_cli(
+            root,
+            &[
+                "up",
+                "-f",
+                compose.to_str().unwrap(),
+                "--detach",
+                "--no-preflight",
+                "--enroot-bin",
+                enroot.to_str().unwrap(),
+                "--sbatch-bin",
+                slurm.sbatch_bin().to_str().unwrap(),
+            ],
+        );
+        assert_success(&up);
+
+        let jdir = root.join(".hpc-compose/9501");
+        fs::create_dir_all(jdir.join("metrics")).expect("metrics");
+        fs::create_dir_all(jdir.join("artifacts/files/results")).expect("artifacts");
+        fs::write(
+            jdir.join("artifacts/files/results/out.txt"),
+            "experiment=42\n",
+        )
+        .expect("out.txt");
+        fs::write(
+            jdir.join("artifacts/manifest.json"),
+            serde_json::json!({
+                "schema_version": 2,
+                "job_id": "9501",
+                "collect_policy": "always",
+                "collected_at": "2026-12-16T00:00:00Z",
+                "job_outcome": "completed",
+                "declared_source_patterns": ["results/out.txt"],
+                "matched_source_paths": ["results/out.txt"],
+                "copied_relative_paths": ["results/out.txt"],
+                "warnings": [],
+                "bundles": {
+                    "default": {
+                        "declared_source_patterns": ["results/out.txt"],
+                        "matched_source_paths": ["results/out.txt"],
+                        "copied_relative_paths": ["results/out.txt"],
+                        "warnings": []
+                    }
+                },
+                "file_digests": {}
+            })
+            .to_string(),
+        )
+        .expect("manifest");
+        fs::write(
+            jdir.join("state.json"),
+            serde_json::json!({
+                "job_status": "completed",
+                "lifecycle": "terminal",
+                "job_started_at": 1_765_000_000u64,
+                "job_finished_at": 1_765_000_060u64,
+                "job_exit_code": 0,
+                "services": []
+            })
+            .to_string(),
+        )
+        .expect("state");
+
+        Self {
+            tmpdir: tmp,
+            author_priv,
+            author_pub,
+            other_pub,
+            allowed_signers,
+            compose,
+        }
+    }
+
+    fn root(&self) -> &Path {
+        self.tmpdir.path()
+    }
+
+    fn export_signed_bundle(&self, name: &str, tarball: bool) -> (PathBuf, std::process::Output) {
+        let signed_dir = self.root().join(name);
+        let mut args = vec![
+            "jobs",
+            "export",
             "-f",
-            compose.to_str().unwrap(),
-            "--detach",
-            "--no-preflight",
-            "--enroot-bin",
-            enroot.to_str().unwrap(),
-            "--sbatch-bin",
-            sbatch.to_str().unwrap(),
-        ],
-    );
-    assert_success(&up);
+            self.compose.to_str().unwrap(),
+            "--job-id",
+            "9501",
+            "--out",
+            signed_dir.to_str().unwrap(),
+            "--sign",
+            "--sign-key",
+            self.author_priv.to_str().unwrap(),
+        ];
+        if tarball {
+            args.push("--tarball");
+        }
+        let output = run_cli(self.root(), &args);
+        assert_success(&output);
+        (signed_dir, output)
+    }
+}
 
-    let jdir = root.join(".hpc-compose/9501");
-    fs::create_dir_all(jdir.join("metrics")).expect("metrics");
-    fs::create_dir_all(jdir.join("artifacts/files/results")).expect("artifacts");
-    fs::write(
-        jdir.join("artifacts/files/results/out.txt"),
-        "experiment=42\n",
-    )
-    .expect("out.txt");
-    fs::write(
-        jdir.join("artifacts/manifest.json"),
-        serde_json::json!({
-            "schema_version": 2,
-            "job_id": "9501",
-            "collect_policy": "always",
-            "collected_at": "2026-12-16T00:00:00Z",
-            "job_outcome": "completed",
-            "declared_source_patterns": ["results/out.txt"],
-            "matched_source_paths": ["results/out.txt"],
-            "copied_relative_paths": ["results/out.txt"],
-            "warnings": [],
-            "bundles": {
-                "default": {
-                    "declared_source_patterns": ["results/out.txt"],
-                    "matched_source_paths": ["results/out.txt"],
-                    "copied_relative_paths": ["results/out.txt"],
-                    "warnings": []
-                }
-            },
-            "file_digests": {}
-        })
-        .to_string(),
-    )
-    .expect("manifest");
-    fs::write(
-        jdir.join("state.json"),
-        serde_json::json!({
-            "job_status": "completed",
-            "lifecycle": "terminal",
-            "job_started_at": 1_765_000_000u64,
-            "job_finished_at": 1_765_000_060u64,
-            "job_exit_code": 0,
-            "services": []
-        })
-        .to_string(),
-    )
-    .expect("state");
+#[test]
+fn jobs_export_unsigned_and_signed_bundles_verify_with_key_signers_and_ssh_keygen() {
+    let fixture = SignedRunFixture::build();
+    let root = fixture.root();
 
-    // 1. Unsigned export + verify without policy -> clean pass, zero nagging.
     let unsigned_dir = root.join("bundle-unsigned");
     let exp_unsigned = run_cli(
         root,
@@ -1880,7 +1917,7 @@ exit 0
             "jobs",
             "export",
             "-f",
-            compose.to_str().unwrap(),
+            fixture.compose.to_str().unwrap(),
             "--job-id",
             "9501",
             "--out",
@@ -1899,7 +1936,6 @@ exit 0
         stdout_text(&ver_unsigned)
     );
 
-    // Unsigned bundle WITH --verify-key must fail closed.
     let ver_unsigned_strict = run_cli(
         root,
         &[
@@ -1908,34 +1944,12 @@ exit 0
             "--verify",
             unsigned_dir.to_str().unwrap(),
             "--verify-key",
-            author_pub.to_str().unwrap(),
+            fixture.author_pub.to_str().unwrap(),
         ],
     );
-    assert!(
-        !ver_unsigned_strict.status.success(),
-        "unsigned bundle must fail closed when --verify-key is supplied"
-    );
+    assert_failure(&ver_unsigned_strict);
 
-    // 2. Signed export (dir + tarball) + verify with --verify-key and --allowed-signers.
-    let signed_dir = root.join("bundle-signed");
-    let exp_signed = run_cli(
-        root,
-        &[
-            "jobs",
-            "export",
-            "-f",
-            compose.to_str().unwrap(),
-            "--job-id",
-            "9501",
-            "--out",
-            signed_dir.to_str().unwrap(),
-            "--tarball",
-            "--sign",
-            "--sign-key",
-            author_priv.to_str().unwrap(),
-        ],
-    );
-    assert_success(&exp_signed);
+    let (signed_dir, exp_signed) = fixture.export_signed_bundle("bundle-signed", true);
     let exp_stdout = stdout_text(&exp_signed);
     assert!(
         exp_stdout.contains("--verify") && exp_stdout.contains("--verify-key"),
@@ -1948,7 +1962,6 @@ exit 0
         "tarball sidecar sig must exist"
     );
 
-    // Verify signed dir without policy -> passes integrity, reports PRESENT BUT UNVERIFIED.
     let ver_no_policy = run_cli(
         root,
         &["jobs", "export", "--verify", signed_dir.to_str().unwrap()],
@@ -1960,7 +1973,6 @@ exit 0
         stdout_text(&ver_no_policy)
     );
 
-    // Verify signed dir with --verify-key & --allowed-signers -> passes.
     let ver_key_ok = run_cli(
         root,
         &[
@@ -1969,7 +1981,7 @@ exit 0
             "--verify",
             signed_dir.to_str().unwrap(),
             "--verify-key",
-            author_pub.to_str().unwrap(),
+            fixture.author_pub.to_str().unwrap(),
             "--format",
             "json",
         ],
@@ -1987,12 +1999,11 @@ exit 0
             "--verify",
             signed_dir.to_str().unwrap(),
             "--allowed-signers",
-            allowed_signers.to_str().unwrap(),
+            fixture.allowed_signers.to_str().unwrap(),
         ],
     );
     assert_success(&ver_signers_ok);
 
-    // Verify signed tarball directly!
     let ver_tarball_ok = run_cli(
         root,
         &[
@@ -2001,12 +2012,11 @@ exit 0
             "--verify",
             tarball.to_str().unwrap(),
             "--verify-key",
-            author_pub.to_str().unwrap(),
+            fixture.author_pub.to_str().unwrap(),
         ],
     );
     assert_success(&ver_tarball_ok);
 
-    // Wrong key must fail closed.
     let ver_wrong_key = run_cli(
         root,
         &[
@@ -2015,15 +2025,11 @@ exit 0
             "--verify",
             signed_dir.to_str().unwrap(),
             "--verify-key",
-            other_pub.to_str().unwrap(),
+            fixture.other_pub.to_str().unwrap(),
         ],
     );
-    assert!(
-        !ver_wrong_key.status.success(),
-        "wrong key must fail closed"
-    );
+    assert_failure(&ver_wrong_key);
 
-    // OpenSSH `ssh-keygen -Y verify` interoperability check when available on PATH.
     let sig_file = fs::read_dir(signed_dir.join("SIGNATURES"))
         .expect("SIGNATURES dir")
         .map(|e| e.unwrap().path())
@@ -2042,7 +2048,7 @@ exit 0
                     "-Y",
                     "verify",
                     "-f",
-                    allowed_signers.to_str().unwrap(),
+                    fixture.allowed_signers.to_str().unwrap(),
                     "-I",
                     "author@hpc.example",
                     "-n",
@@ -2060,9 +2066,19 @@ exit 0
             );
         }
     }
+}
 
-    // 3. Adversarial bundle checks:
-    // 3a. Unlisted extra file injected into bundle directory.
+#[test]
+fn jobs_export_verify_rejects_unlisted_files_symlinks_oversized_sigs_and_tampering() {
+    let fixture = SignedRunFixture::build();
+    let root = fixture.root();
+    let (signed_dir, _) = fixture.export_signed_bundle("bundle-adversarial", false);
+    let sig_file = fs::read_dir(signed_dir.join("SIGNATURES"))
+        .expect("SIGNATURES dir")
+        .map(|e| e.unwrap().path())
+        .next()
+        .expect("author sig");
+
     let extra_file = signed_dir.join("injected.txt");
     fs::write(&extra_file, "rogue").expect("write extra");
     let extra_err = run_cli(
@@ -2073,16 +2089,12 @@ exit 0
             "--verify",
             signed_dir.to_str().unwrap(),
             "--verify-key",
-            author_pub.to_str().unwrap(),
+            fixture.author_pub.to_str().unwrap(),
         ],
     );
-    assert!(
-        !extra_err.status.success(),
-        "unlisted file must fail verify"
-    );
+    assert_failure(&extra_err);
     fs::remove_file(&extra_file).expect("rm extra");
 
-    // 3b. Symlink trap inside SIGNATURES/.
     #[cfg(unix)]
     {
         let link = signed_dir.join("SIGNATURES/02-trap.sshsig");
@@ -2095,17 +2107,13 @@ exit 0
                 "--verify",
                 signed_dir.to_str().unwrap(),
                 "--verify-key",
-                author_pub.to_str().unwrap(),
+                fixture.author_pub.to_str().unwrap(),
             ],
         );
-        assert!(
-            !sym_err.status.success(),
-            "symlink in SIGNATURES/ must fail closed"
-        );
+        assert_failure(&sym_err);
         fs::remove_file(&link).expect("rm symlink");
     }
 
-    // 3c. Oversized >64 KiB .sshsig DoS guard.
     let huge = signed_dir.join("SIGNATURES/03-huge.sshsig");
     fs::write(&huge, vec![b'X'; 65 * 1024]).expect("write huge");
     let huge_err = run_cli(
@@ -2116,16 +2124,12 @@ exit 0
             "--verify",
             signed_dir.to_str().unwrap(),
             "--verify-key",
-            author_pub.to_str().unwrap(),
+            fixture.author_pub.to_str().unwrap(),
         ],
     );
-    assert!(
-        !huge_err.status.success(),
-        "oversized .sshsig must fail closed"
-    );
+    assert_failure(&huge_err);
     fs::remove_file(&huge).expect("rm huge");
 
-    // 3d. Tampered payload file breaks SHA256SUMS + verification.
     let receipt_path = signed_dir.join("bundle-receipt.json");
     let orig_receipt = fs::read(&receipt_path).expect("read receipt");
     fs::write(&receipt_path, b"{\"tampered\":true}\n").expect("tamper receipt");
@@ -2137,24 +2141,35 @@ exit 0
             "--verify",
             signed_dir.to_str().unwrap(),
             "--verify-key",
-            author_pub.to_str().unwrap(),
+            fixture.author_pub.to_str().unwrap(),
         ],
     );
-    assert!(!tamper_err.status.success(), "tampered payload must fail");
+    assert_failure(&tamper_err);
     fs::write(&receipt_path, orig_receipt).expect("restore receipt");
+}
 
-    // 4. Standalone `artifacts --sign` + `--verify` + wrong-namespace replay into bundle SIGNATURES/.
+#[test]
+fn artifacts_sign_and_verify_reject_cross_namespace_signature_replay_into_bundles() {
+    let fixture = SignedRunFixture::build();
+    let root = fixture.root();
+    let (signed_dir, _) = fixture.export_signed_bundle("bundle-replay-check", false);
+    let sig_file = fs::read_dir(signed_dir.join("SIGNATURES"))
+        .expect("SIGNATURES dir")
+        .map(|e| e.unwrap().path())
+        .next()
+        .expect("author sig");
+
     let art_sign = run_cli(
         root,
         &[
             "artifacts",
             "-f",
-            compose.to_str().unwrap(),
+            fixture.compose.to_str().unwrap(),
             "--job-id",
             "9501",
             "--sign",
             "--sign-key",
-            author_priv.to_str().unwrap(),
+            fixture.author_priv.to_str().unwrap(),
         ],
     );
     assert_success(&art_sign);
@@ -2165,7 +2180,7 @@ exit 0
             "--verify",
             root.join("exports").to_str().unwrap(),
             "--verify-key",
-            author_pub.to_str().unwrap(),
+            fixture.author_pub.to_str().unwrap(),
             "--format",
             "json",
         ],
@@ -2175,14 +2190,12 @@ exit 0
         serde_json::from_str(&stdout_text(&art_ver)).expect("artifacts verify json");
     assert_eq!(art_json["verified"], true);
 
-    // Cross-namespace replay: copy artifact sig (hpc-compose:artifact:v1) into bundle SIGNATURES/ -> must fail!
     let art_sig_dir = root.join("exports/_hpc-compose/bundles/default.sigs");
     let art_sig = fs::read_dir(&art_sig_dir)
         .expect("artifact sigs")
         .map(|e| e.unwrap().path())
         .next()
         .expect("artifact sig file");
-    let saved_bundle_sig = fs::read(&sig_file).expect("read bundle sig");
     fs::copy(&art_sig, &sig_file).expect("replay artifact sig into bundle");
     let replay_err = run_cli(
         root,
@@ -2192,18 +2205,19 @@ exit 0
             "--verify",
             signed_dir.to_str().unwrap(),
             "--verify-key",
-            author_pub.to_str().unwrap(),
+            fixture.author_pub.to_str().unwrap(),
         ],
     );
-    assert!(
-        !replay_err.status.success(),
-        "wrong-namespace signature replay must fail closed"
-    );
-    fs::write(&sig_file, saved_bundle_sig).expect("restore bundle sig");
+    assert_failure(&replay_err);
+}
 
-    // 5. `cache sign` creates detached `<image>.sshsig` in hpc-compose:container:v1 namespace.
+#[test]
+fn cache_sign_writes_container_namespace_signature_and_rejects_missing_key() {
+    let fixture = SignedRunFixture::build();
+    let root = fixture.root();
     let img = root.join("model-base.sqsh");
     fs::write(&img, b"container-bytes").expect("write img");
+
     let cache_sign = run_cli(
         root,
         &[
@@ -2211,7 +2225,7 @@ exit 0
             "sign",
             img.to_str().unwrap(),
             "--sign-key",
-            author_priv.to_str().unwrap(),
+            fixture.author_priv.to_str().unwrap(),
             "--format",
             "json",
         ],
@@ -2222,7 +2236,6 @@ exit 0
     assert_eq!(cs_json["namespace"], "hpc-compose:container:v1");
     assert!(root.join("model-base.sqsh.sshsig").is_file());
 
-    // 6. Missing signing key fails clearly.
     let missing_key = run_cli(
         root,
         &[
@@ -2233,7 +2246,7 @@ exit 0
             root.join("no-such-key").to_str().unwrap(),
         ],
     );
-    assert!(!missing_key.status.success(), "missing key must fail");
+    assert_failure(&missing_key);
 }
 
 #[test]
@@ -3996,45 +4009,116 @@ exit 0
     );
 }
 
+struct LifecycleExtraFixture {
+    tmpdir: tempfile::TempDir,
+    root: PathBuf,
+    cache_dir: PathBuf,
+    home: PathBuf,
+    compose: PathBuf,
+    slurm: FakeSlurmCluster,
+    fake_enroot: PathBuf,
+}
+
+impl LifecycleExtraFixture {
+    fn build() -> Self {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let root = tmpdir.path().join("proj");
+        let cache_dir = tmpdir.path().join("cache");
+        let home = tmpdir.path().join("home");
+        fs::create_dir_all(&root).expect("proj");
+        fs::create_dir_all(&cache_dir).expect("cache");
+        fs::create_dir_all(&home).expect("home");
+
+        let img = root.join("app.sqsh");
+        fs::write(&img, b"sqsh").expect("img");
+        let compose = root.join("compose.yaml");
+        fs::write(
+            &compose,
+            format!(
+                "version: \"2\"\nname: lc-extra\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    readiness:\n      type: http\n      url: http://127.0.0.1:8080/health\n    command: [echo, hi]\n",
+                cache_dir.display(),
+                img.display()
+            ),
+        )
+        .expect("compose");
+
+        let slurm = FakeSlurmCluster::builder(tmpdir.path())
+            .sbatch_accept("88201")
+            .job_sacct_timeline("88201", vec![FakeSacctStep::state("FAILED")])
+            .build();
+        let fake_enroot = write_fake_enroot(tmpdir.path());
+
+        Self {
+            tmpdir,
+            root,
+            cache_dir,
+            home,
+            compose,
+            slurm,
+            fake_enroot,
+        }
+    }
+
+    fn envs(&self) -> [(&str, &str); 1] {
+        [("HOME", self.home.to_str().expect("home"))]
+    }
+
+    fn compose_str(&self) -> &str {
+        self.compose.to_str().expect("compose")
+    }
+
+    fn submit_tracked_job(&self) -> std::process::Output {
+        let output = run_cli_with_env(
+            &self.root,
+            &[
+                "up",
+                "-f",
+                self.compose_str(),
+                "--detach",
+                "--no-preflight",
+                "--skip-prepare",
+                "--print-endpoints",
+                "--format",
+                "json",
+                "--sbatch-bin",
+                self.slurm.sbatch_bin().to_str().expect("sbatch"),
+                "--enroot-bin",
+                self.fake_enroot.to_str().expect("enroot"),
+            ],
+            &self.envs(),
+        );
+        assert_success(&output);
+        output
+    }
+}
+
 #[test]
-fn jobs_export_down_up_endpoints_and_list_status_cover_remaining_lifecycle_and_runtime_branches() {
-    let tmpdir = tempfile::tempdir().expect("tmpdir");
-    let root = tmpdir.path().join("proj");
-    let cache_dir = tmpdir.path().join("cache");
-    let home = tmpdir.path().join("home");
-    fs::create_dir_all(&root).expect("proj");
-    fs::create_dir_all(&cache_dir).expect("cache");
-    fs::create_dir_all(&home).expect("home");
-    let envs = [("HOME", home.to_str().expect("home"))];
+fn jobs_export_and_trends_reject_missing_out_untracked_jobs_and_bad_archive_root() {
+    let fixture = LifecycleExtraFixture::build();
+    let envs = fixture.envs();
 
-    let img = root.join("app.sqsh");
-    fs::write(&img, b"sqsh").expect("img");
-    let compose = root.join("compose.yaml");
-    fs::write(
-        &compose,
-        format!(
-            "version: \"2\"\nname: lc-extra\nslurm:\n  cache_dir: {}\nservices:\n  app:\n    image: {}\n    readiness:\n      type: http\n      url: http://127.0.0.1:8080/health\n    command: [echo, hi]\n",
-            cache_dir.display(),
-            img.display()
-        ),
-    )
-    .expect("compose");
-    let compose_str = compose.to_str().expect("compose");
-
-    // 1. jobs export usage errors (missing --out, no tracked job) and jobs trends bad --archive-root
-    let no_out = run_cli_with_env(&root, &["jobs", "export", "-f", compose_str], &envs);
+    let no_out = run_cli_with_env(
+        &fixture.root,
+        &["jobs", "export", "-f", fixture.compose_str()],
+        &envs,
+    );
     assert_failure(&no_out);
     assert!(stderr_text(&no_out).contains("jobs export requires --out"));
 
     let no_job_exp = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "jobs",
             "export",
             "-f",
-            compose_str,
+            fixture.compose_str(),
             "--out",
-            tmpdir.path().join("no-job-exp").to_str().expect("out"),
+            fixture
+                .tmpdir
+                .path()
+                .join("no-job-exp")
+                .to_str()
+                .expect("out"),
         ],
         &envs,
     );
@@ -4042,12 +4126,13 @@ fn jobs_export_down_up_endpoints_and_list_status_cover_remaining_lifecycle_and_r
     assert!(stderr_text(&no_job_exp).contains("no tracked"));
 
     let bad_archive_trends = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "jobs",
             "trends",
             "--archive-root",
-            tmpdir
+            fixture
+                .tmpdir
                 .path()
                 .join("missing-archive")
                 .to_str()
@@ -4057,43 +4142,14 @@ fn jobs_export_down_up_endpoints_and_list_status_cover_remaining_lifecycle_and_r
     );
     assert_failure(&bad_archive_trends);
     assert!(stderr_text(&bad_archive_trends).contains("failed to canonicalize archive root"));
+}
 
-    // 2. up --print-endpoints (hits runtime/mod.rs endpoints builder) + up --local --dry-run
-    let fake_sbatch = tmpdir.path().join("fake-sbatch");
-    let fake_enroot = tmpdir.path().join("fake-enroot");
-    let fake_scancel = tmpdir.path().join("fake-scancel");
-    let fake_squeue = tmpdir.path().join("fake-squeue");
-    let sacct_state = tmpdir.path().join("sacct.state");
-    fs::write(&sacct_state, "FAILED\n").expect("sacct state");
-    let fake_sacct = write_fake_sacct(tmpdir.path(), &sacct_state);
-    write_script(
-        &fake_sbatch,
-        "#!/bin/sh\necho 'Submitted batch job 88201'\n",
-    );
-    write_script(&fake_enroot, "#!/bin/sh\nexit 0\n");
-    write_script(&fake_scancel, "#!/bin/sh\nexit 0\n");
-    write_script(&fake_squeue, "#!/bin/sh\nexit 0\n");
+#[test]
+fn up_print_endpoints_and_local_dry_run_report_endpoints_and_next_commands() {
+    let fixture = LifecycleExtraFixture::build();
+    let envs = fixture.envs();
 
-    let up_ep = run_cli_with_env(
-        &root,
-        &[
-            "up",
-            "-f",
-            compose_str,
-            "--detach",
-            "--no-preflight",
-            "--skip-prepare",
-            "--print-endpoints",
-            "--format",
-            "json",
-            "--sbatch-bin",
-            fake_sbatch.to_str().expect("sbatch"),
-            "--enroot-bin",
-            fake_enroot.to_str().expect("enroot"),
-        ],
-        &envs,
-    );
-    assert_success(&up_ep);
+    let up_ep = fixture.submit_tracked_job();
     let ep_json: Value = serde_json::from_str(&stdout_text(&up_ep)).expect("up json");
     assert!(
         !ep_json["endpoints"]
@@ -4109,11 +4165,11 @@ fn jobs_export_down_up_endpoints_and_list_status_cover_remaining_lifecycle_and_r
     );
 
     let local_dry = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "up",
             "-f",
-            compose_str,
+            fixture.compose_str(),
             "--local",
             "--dry-run",
             "--no-preflight",
@@ -4121,35 +4177,48 @@ fn jobs_export_down_up_endpoints_and_list_status_cover_remaining_lifecycle_and_r
         ],
         &envs,
     );
-    // On macOS --local fails host check after hitting the dry_run local branch; on Linux it succeeds.
-    let _ = local_dry;
+    #[cfg(target_os = "linux")]
+    assert_success(&local_dry);
+    #[cfg(not(target_os = "linux"))]
+    assert_failure(&local_dry);
+}
 
-    // 3. jobs export: missing job in --jobs, Text export with --ro-crate --badge, and --archive-root --jobs
+#[test]
+fn jobs_export_supports_missing_job_errors_text_metadata_and_archive_reexport() {
+    let fixture = LifecycleExtraFixture::build();
+    let envs = fixture.envs();
+    fixture.submit_tracked_job();
+
     let missing_jobs_exp = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "jobs",
             "export",
             "-f",
-            compose_str,
+            fixture.compose_str(),
             "--jobs",
             "99999",
             "--out",
-            tmpdir.path().join("missing-id-exp").to_str().expect("out"),
+            fixture
+                .tmpdir
+                .path()
+                .join("missing-id-exp")
+                .to_str()
+                .expect("out"),
         ],
         &envs,
     );
     assert_failure(&missing_jobs_exp);
     assert!(stderr_text(&missing_jobs_exp).contains("tracked job '99999' was not found"));
 
-    let text_bundle = tmpdir.path().join("text-bundle");
+    let text_bundle = fixture.tmpdir.path().join("text-bundle");
     let exp_text = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "jobs",
             "export",
             "-f",
-            compose_str,
+            fixture.compose_str(),
             "--ro-crate",
             "--badge",
             "--out",
@@ -4162,9 +4231,9 @@ fn jobs_export_down_up_endpoints_and_list_status_cover_remaining_lifecycle_and_r
     assert!(exp_stdout.contains("ro-crate:"), "{exp_stdout}");
     assert!(exp_stdout.contains("badge:"), "{exp_stdout}");
 
-    let reexport_bundle = tmpdir.path().join("reexport-bundle");
+    let reexport_bundle = fixture.tmpdir.path().join("reexport-bundle");
     let arch_exp = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "jobs",
             "export",
@@ -4178,28 +4247,33 @@ fn jobs_export_down_up_endpoints_and_list_status_cover_remaining_lifecycle_and_r
         &envs,
     );
     assert_success(&arch_exp);
+}
 
-    // 4. cancel --graceful on untracked job -> explicit tracked metadata error
+#[test]
+fn cancel_graceful_jobs_list_with_status_limit_and_down_purge_cache_handle_terminal_jobs() {
+    let fixture = LifecycleExtraFixture::build();
+    let envs = fixture.envs();
+    fixture.submit_tracked_job();
+
     let graceful_untracked = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "cancel",
             "-f",
-            compose_str,
+            fixture.compose_str(),
             "--job-id",
             "99988",
             "--graceful",
             "--yes",
             "--scancel-bin",
-            fake_scancel.to_str().expect("scancel"),
+            fixture.slurm.scancel_bin().to_str().expect("scancel"),
         ],
         &envs,
     );
     assert_failure(&graceful_untracked);
     assert!(stderr_text(&graceful_untracked).contains("--graceful requires tracked job metadata"));
 
-    // 5. Seed a failed runtime state + events + service log + second job, then run `jobs list --with-status --limit 1`
-    let jdir = root.join(".hpc-compose/88201");
+    let jdir = fixture.root.join(".hpc-compose/88201");
     fs::create_dir_all(&jdir).expect("jdir");
     fs::write(jdir.join("app.log"), "starting\nERROR: boom crashed\n").expect("app log");
     fs::write(
@@ -4225,24 +4299,23 @@ fn jobs_export_down_up_endpoints_and_list_status_cover_remaining_lifecycle_and_r
     )
     .expect("state");
 
-    // Second job so --limit 1 truncates
-    write_record(&compose, &root, "88200", 1_699_000_000);
+    write_record(&fixture.compose, &fixture.root, "88200", 1_699_000_000);
     let list_status = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "jobs",
             "list",
             "-f",
-            compose_str,
+            fixture.compose_str(),
             "--with-status",
             "--limit",
             "1",
             "--format",
             "json",
             "--squeue-bin",
-            fake_squeue.to_str().expect("squeue"),
+            fixture.slurm.squeue_bin().to_str().expect("squeue"),
             "--sacct-bin",
-            fake_sacct.to_str().expect("sacct"),
+            fixture.slurm.sacct_bin().to_str().expect("sacct"),
         ],
         &envs,
     );
@@ -4251,28 +4324,27 @@ fn jobs_export_down_up_endpoints_and_list_status_cover_remaining_lifecycle_and_r
     assert_eq!(list_json["jobs"].as_array().expect("jobs").len(), 1);
     assert!(list_json["jobs"][0]["failure"].is_object());
 
-    // 6. down on already-finished job in Text mode + --purge-cache with unverified artifact skipped notice
-    let mut rec = load_submission_record(&compose, Some("88201")).expect("load 88201");
+    let mut rec = load_submission_record(&fixture.compose, Some("88201")).expect("load 88201");
     rec.cached_artifacts
-        .push(cache_dir.join("missing-or-unverified.sqsh"));
+        .push(fixture.cache_dir.join("missing-or-unverified.sqsh"));
     fs::write(
-        jobs_dir_for(&compose).join("88201.json"),
+        jobs_dir_for(&fixture.compose).join("88201.json"),
         serde_json::to_string_pretty(&rec).expect("serialize 88201"),
     )
     .expect("rewrite 88201");
 
     let down_text = run_cli_with_env(
-        &root,
+        &fixture.root,
         &[
             "down",
             "-f",
-            compose_str,
+            fixture.compose_str(),
             "--job-id",
             "88201",
             "--purge-cache",
             "--yes",
             "--scancel-bin",
-            fake_scancel.to_str().expect("scancel"),
+            fixture.slurm.scancel_bin().to_str().expect("scancel"),
         ],
         &envs,
     );
