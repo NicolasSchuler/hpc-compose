@@ -285,11 +285,13 @@ impl<'r> WatchSession<'r> {
         if self.telemetry.finished_run.is_some() {
             return false;
         }
+        let mut gap_changed = false;
         if let Some(gap_state) = gap_state {
+            gap_changed = self.telemetry.sampler_gap_state != gap_state;
             self.telemetry.sampler_gap_state = gap_state;
         }
         if ticks.is_empty() {
-            return false;
+            return gap_changed;
         }
         if !self.telemetry.tail_has_data {
             // Refresh-built buckets carry no per-device readings; the

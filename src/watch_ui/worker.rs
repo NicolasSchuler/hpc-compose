@@ -363,6 +363,7 @@ pub(super) fn run_watch_worker(
     let mut final_metrics_sent = false;
     let mut metrics_tail = WatchMetricsTail::new(record.clone());
     let mut sampler_tail = SamplerTail::new(record.clone());
+    let mut last_sent_gap_state = sampler_tail.gap_state();
     let mut last_sampler_tail: Option<Instant> = None;
     let mut final_sampler_flushed = false;
     while !shutdown.load(Ordering::Relaxed) {
@@ -485,19 +486,17 @@ pub(super) fn run_watch_worker(
                 || terminal_confirmed
                 || last_sampler_tail.is_none_or(|at| at.elapsed() >= SAMPLER_TAIL_INTERVAL))
         {
-            let ticks = sampler_tail.poll(terminal_confirmed);
+            let batch = poll_sampler_tail_batch(
+                &mut sampler_tail,
+                &mut last_sent_gap_state,
+                terminal_confirmed,
+            );
             last_sampler_tail = Some(Instant::now());
             if terminal_confirmed {
                 final_sampler_flushed = true;
             }
-            if !ticks.is_empty()
-                && !send(
-                    &tx,
-                    WatchWorkerMsg::SamplerTicks(SamplerTailBatch {
-                        ticks,
-                        gap_state: sampler_tail.gap_state(),
-                    }),
-                )
+            if let Some(batch) = batch
+                && !send(&tx, WatchWorkerMsg::SamplerTicks(batch))
             {
                 return;
             }
@@ -506,6 +505,21 @@ pub(super) fn run_watch_worker(
             }
         }
         std::thread::sleep(WORKER_POLL_INTERVAL);
+    }
+}
+
+fn poll_sampler_tail_batch(
+    sampler_tail: &mut SamplerTail,
+    last_sent_gap_state: &mut SamplerGapState,
+    terminal_confirmed: bool,
+) -> Option<SamplerTailBatch> {
+    let ticks = sampler_tail.poll(terminal_confirmed);
+    let gap_state = sampler_tail.gap_state();
+    if !ticks.is_empty() || gap_state != *last_sent_gap_state {
+        *last_sent_gap_state = gap_state.clone();
+        Some(SamplerTailBatch { ticks, gap_state })
+    } else {
+        None
     }
 }
 
@@ -523,9 +537,9 @@ fn update_final_metrics_sent(
 mod tests {
     use super::{
         SamplerTailBatch, WatchWorker, WatchWorkerMsg, WorkerSignals, drain_worker_messages,
-        update_final_metrics_sent,
+        poll_sampler_tail_batch, update_final_metrics_sent,
     };
-    use crate::watch_ui::sampler::SamplerGapState;
+    use crate::watch_ui::sampler::{SamplerGapState, SamplerTail};
     use crate::watch_ui::telemetry::TelemetryTickSample;
     use std::sync::mpsc;
 
@@ -664,6 +678,92 @@ mod tests {
             "worker must stream sampler ticks over WatchWorkerMsg::SamplerTicks"
         );
         assert_eq!(streamed_ticks[0].gpu_util_pct, Some(55.0));
+    }
+
+    #[test]
+    fn poll_sampler_tail_batch_emits_gap_state_reset_across_requeue_without_ticks() {
+        use crate::job::repository::{SubmissionBackend, SubmissionKind, SubmissionRecord};
+        use std::collections::BTreeMap;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        let runtime_root = root.join("runtime");
+        let record = SubmissionRecord {
+            schema_version: 3,
+            backend: SubmissionBackend::Slurm,
+            kind: SubmissionKind::Main,
+            job_id: "90042".to_string(),
+            submitted_at: 1_765_100_000,
+            compose_file: root.join("compose.yaml"),
+            overlay_files: Vec::new(),
+            submit_dir: root.to_path_buf(),
+            script_path: root.join("job.sbatch"),
+            cache_dir: root.join("cache"),
+            runtime_root: Some(runtime_root.clone()),
+            batch_log: root.join("batch.out"),
+            batch_log_managed: false,
+            service_logs: BTreeMap::new(),
+            artifact_export_dir: None,
+            resume_dir: None,
+            service_name: None,
+            command_override: None,
+            requested_walltime: None,
+            slurm_array: None,
+            config_snapshot_yaml: None,
+            cached_artifacts: Vec::new(),
+            provenance: None,
+            script_sha256: None,
+            archived_script_path: None,
+            lineage: None,
+            cluster_profile: None,
+        };
+        let job_root = runtime_root.join("90042");
+        let attempt0_metrics = job_root.join("attempts/0/metrics");
+        std::fs::create_dir_all(&attempt0_metrics).expect("attempt 0 metrics");
+        std::fs::write(
+            attempt0_metrics.join("gpu.jsonl"),
+            concat!(
+                "{\"sampled_at\":\"2025-12-07T09:33:20Z\",\"node\":\"n1\",\"index\":\"0\",\"uuid\":\"GPU-1\",\"utilization_gpu\":\"55\",\"memory_used_mib\":\"1024\",\"memory_total_mib\":\"81920\",\"power_draw_w\":\"150.0\",\"power_limit_w\":\"400.0\"}\n",
+                "{\"sampled_at\":\"2025-12-07T09:33:25Z\",\"node\":\"n1\",\"index\":\"0\",\"uuid\":\"GPU-1\",\"utilization_gpu\":\"75\",\"memory_used_mib\":\"2048\",\"memory_total_mib\":\"81920\",\"power_draw_w\":\"220.0\",\"power_limit_w\":\"400.0\"}\n"
+            ),
+        )
+        .expect("write attempt 0 gpu.jsonl");
+
+        let mut sampler_tail = SamplerTail::new(record);
+        let mut last_sent_gap_state = sampler_tail.gap_state();
+        let probe_now = 1_765_100_060;
+
+        let first = poll_sampler_tail_batch(&mut sampler_tail, &mut last_sent_gap_state, false)
+            .expect("attempt 0 emits ticks and records node last_seen");
+        assert_eq!(first.ticks.len(), 1);
+        assert!(
+            first
+                .gap_state
+                .max_per_node_gap_seconds(true, Some(probe_now))
+                > 0,
+            "attempt 0 should record node last_seen timestamp"
+        );
+        assert!(
+            poll_sampler_tail_batch(&mut sampler_tail, &mut last_sent_gap_state, false).is_none(),
+            "unchanged state with no new ticks must not emit empty batches"
+        );
+
+        // Requeue transitions to attempt 1 before attempt 1 has emitted any ticks.
+        std::fs::create_dir_all(job_root.join("attempts/1/metrics")).expect("attempt 1 metrics");
+        let requeue = poll_sampler_tail_batch(&mut sampler_tail, &mut last_sent_gap_state, false)
+            .expect("requeue reset must emit updated gap_state even with zero ticks");
+        assert!(requeue.ticks.is_empty());
+        assert_eq!(
+            requeue
+                .gap_state
+                .max_per_node_gap_seconds(true, Some(probe_now)),
+            0,
+            "reset gap_state must clear attempt 0 last_seen timestamps"
+        );
+        assert!(
+            poll_sampler_tail_batch(&mut sampler_tail, &mut last_sent_gap_state, false).is_none(),
+            "subsequent empty polls on attempt 1 must not re-send identical gap_state"
+        );
     }
 
     #[test]
