@@ -219,7 +219,7 @@ pub(in crate::watch_ui) fn header_gauge_row(
             }
         }
     }
-    if let Some(run) = m.finished {
+    if let Some(run) = m.telemetry.finished {
         if let Some(text) = run.gpu_util.as_ref().and_then(|gpu| {
             let mean = gpu.mean?;
             let bar = gauge_bar(mean.round() as u64, 8, g, style, StyleContext::metric_gpu);
@@ -246,13 +246,17 @@ pub(in crate::watch_ui) fn header_gauge_row(
                 segments.push(format!("IDLE {idle}"));
             }
         }
-        if let Some(rss) = m.telemetry.and_then(|telemetry| telemetry.max_rss_bytes) {
+        if let Some(rss) = m
+            .telemetry
+            .current
+            .and_then(|telemetry| telemetry.max_rss_bytes)
+        {
             segments.push(format!("RSS {}", format_bytes_compact(rss)));
         }
         let sep = format!(" {} ", style.muted(g.vbar));
         return fit_segments(&segments, &sep, width, g, style);
     }
-    if let Some(telemetry) = m.telemetry {
+    if let Some(telemetry) = m.telemetry.current {
         // Readings older than the sampler cadence are not current: say how
         // old they are before stating them (the chart's `now` is empty then).
         if let Some(age) = metrics_age_seconds(m).filter(|age| *age > metrics_current_limit(m)) {

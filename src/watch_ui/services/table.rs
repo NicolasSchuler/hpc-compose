@@ -417,7 +417,7 @@ fn service_row(
         row.push_str(&format!(" {}", style.muted(ENDS_JOB_LABEL)));
     }
     let row = fit_line(&row, width);
-    if m.newly_ready.contains(&service.service_name)
+    if m.status.newly_ready.contains(&service.service_name)
         && style.color()
         && service_is_live_ready(service)
     {
@@ -443,7 +443,7 @@ fn services_title(m: &WatchFrameModel<'_>, g: &Glyphs, count: usize) -> String {
             style.warning(&format!("filter: {}", sanitize_plain_text(filter)))
         ));
     }
-    let title = pane_title(style, "Services", m.focus == PaneFocus::Services);
+    let title = pane_title(style, "Services", m.overlays.focus == PaneFocus::Services);
     format!("{title}{extra}")
 }
 
@@ -477,7 +477,7 @@ pub(in crate::watch_ui) fn render_services_column(
             PanelChrome {
                 title: &title,
                 right: "",
-                focused: m.focus == PaneFocus::Services,
+                focused: m.overlays.focus == PaneFocus::Services,
             },
             content,
             opts.size,

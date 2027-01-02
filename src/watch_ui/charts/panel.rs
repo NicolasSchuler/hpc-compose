@@ -77,7 +77,7 @@ fn resolve_live_now_samples<'a>(
     view: &ChartView<'_>,
     used_live_tick: bool,
 ) -> LiveNowSamples<'a> {
-    let settled = m.finished.is_some();
+    let settled = m.telemetry.finished.is_some();
     let nominal = sampler_interval_seconds(m)
         .or_else(|| (samples.len() >= 2).then_some(view.interval))
         .unwrap_or(DEFAULT_SAMPLER_INTERVAL_SECONDS)
@@ -91,10 +91,10 @@ fn resolve_live_now_samples<'a>(
         };
     }
     let max_age = nominal.saturating_mul(2);
-    let live_pool: &[TelemetryTickSample] = if m.telemetry_window != TelemetryWindow::WholeRun {
+    let live_pool: &[TelemetryTickSample] = if m.telemetry.window != TelemetryWindow::WholeRun {
         samples
-    } else if !m.telemetry_recent.is_empty() {
-        m.telemetry_recent
+    } else if !m.telemetry.recent.is_empty() {
+        m.telemetry.recent
     } else {
         samples
     };
@@ -103,8 +103,8 @@ fn resolve_live_now_samples<'a>(
         .rev()
         .find_map(TelemetryTickSample::newest_at);
     let refresh_sample = if !used_live_tick
-        && m.telemetry_window == TelemetryWindow::WholeRun
-        && let Some(telemetry) = m.telemetry
+        && m.telemetry.window == TelemetryWindow::WholeRun
+        && let Some(telemetry) = m.telemetry.current
         && let Some(sampled_at) = telemetry.sampled_at
     {
         let ref_ts = pool_newest_ts
@@ -115,7 +115,7 @@ fn resolve_live_now_samples<'a>(
             .is_some_and(|s| s.is_gap() && s.newest_at().is_some_and(|at| at > sampled_at));
         let fresh = ref_ts.saturating_sub(sampled_at) <= max_age;
         let preferred =
-            pool_newest_ts.is_none_or(|p| sampled_at >= p) || !m.telemetry_recent.is_empty();
+            pool_newest_ts.is_none_or(|p| sampled_at >= p) || !m.telemetry.recent.is_empty();
         (fresh && !newer_gap && preferred).then(|| telemetry.to_tick_sample())
     } else {
         None
@@ -332,7 +332,7 @@ fn compute_panel_layout(
     view: &ChartView<'_>,
     inner: usize,
 ) -> PanelLayout {
-    let settled = m.finished.is_some();
+    let settled = m.telemetry.finished.is_some();
     let stats_width = stats
         .iter()
         .map(|(_, text)| visible_width(text))
@@ -482,9 +482,15 @@ fn append_nodes_and_ruler_rows(
         widen: layout.widen,
         total_cells: layout.wave_cells,
     };
-    let gpu_primary = gpu_is_primary(m.finished.map_or(m.telemetry_history, |run| &run.ticks));
-    let (track, any_partial) = if let Some(run) =
-        m.finished.filter(|run| !run.coverage_windows.is_empty())
+    let gpu_primary = gpu_is_primary(
+        m.telemetry
+            .finished
+            .map_or(m.telemetry.history, |run| &run.ticks),
+    );
+    let (track, any_partial) = if let Some(run) = m
+        .telemetry
+        .finished
+        .filter(|run| !run.coverage_windows.is_empty())
         && let Some(start_unix) = view.start_unix
     {
         render_finished_nodes_track(run, start_unix, view.span, track_geom, rs)
@@ -551,16 +557,17 @@ pub(in crate::watch_ui) fn render_telemetry_panel(
     let style = &m.style;
     let view = chart_view(m);
     let samples = view.samples.as_ref();
-    let settled = m.finished.is_some();
+    let settled = m.telemetry.finished.is_some();
     let inner = width.saturating_sub(PANEL_FRAME_INSET_X);
 
     let whole_finished = m
+        .telemetry
         .finished
-        .filter(|_| m.telemetry_window == TelemetryWindow::WholeRun);
+        .filter(|_| m.telemetry.window == TelemetryWindow::WholeRun);
     let raw_samples: &[TelemetryTickSample] = whole_finished.map_or(samples, |run| &run.ticks);
-    let live_whole = m
-        .live_run_stats
-        .filter(|_| m.finished.is_none() && m.telemetry_window == TelemetryWindow::WholeRun);
+    let live_whole = m.telemetry.live_run_stats.filter(|_| {
+        m.telemetry.finished.is_none() && m.telemetry.window == TelemetryWindow::WholeRun
+    });
     let live_now = resolve_live_now_samples(m, samples, &view, used_live_tick);
     let series = build_metric_series(
         samples,
@@ -605,7 +612,7 @@ pub(in crate::watch_ui) fn render_telemetry_panel(
         "{} {} {} {} {} per {unit}",
         style.heading("Telemetry"),
         g.dot,
-        m.telemetry_window.label(),
+        m.telemetry.window.label(),
         g.dot,
         format_duration_human(per_column),
     );

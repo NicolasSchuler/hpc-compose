@@ -34,7 +34,7 @@ fn help_groups(m: &WatchFrameModel<'_>) -> Vec<HelpGroup> {
         ("/", "filter services"),
         ("o", "sort: graph / triage"),
     ];
-    if m.jobs.len() >= 2 {
+    if m.jobs.jobs.len() >= 2 {
         nav.push(("< > J", "prev / next / job list"));
     }
     let quit = if m.archive_mode || m.hold_state.is_some() {
@@ -237,7 +237,7 @@ pub(in crate::watch_ui) fn overlay_help(
     };
     if height < 5 || width < 30 {
         // No room for a frame: list the bindings from the scroll position.
-        let (lines, scroll) = scrolled_rows(plain_lines(), height, m.overlay_scroll, g, style);
+        let (lines, scroll) = scrolled_rows(plain_lines(), height, m.overlays.scroll, g, style);
         let mut lines = lines
             .into_iter()
             .map(|line| fit_line(&line, width))
@@ -265,7 +265,7 @@ pub(in crate::watch_ui) fn overlay_help(
         .cloned()
         .unwrap_or_else(|| (plain_lines(), max_inner));
     let scroll;
-    (content, scroll) = scrolled_rows(content, max_rows, m.overlay_scroll, g, style);
+    (content, scroll) = scrolled_rows(content, max_rows, m.overlays.scroll, g, style);
     let box_width = inner + 4;
     let title = ellipsize(" Keybindings ", box_width.saturating_sub(3), g);
     let top_fill = box_width.saturating_sub(2 + visible_width(&title) + 1);

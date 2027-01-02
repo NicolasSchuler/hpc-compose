@@ -34,7 +34,7 @@ pub(super) fn collect_attention_alert_count(m: &WatchFrameModel<'_>) -> usize {
     if m.snapshot.scheduler.failed || m.snapshot.services.iter().any(service_matches_failure) {
         count += 1;
     }
-    if m.error_banner.is_some() {
+    if m.status.error_banner.is_some() {
         count += 1;
     }
     if m.walltime_progress
@@ -42,7 +42,7 @@ pub(super) fn collect_attention_alert_count(m: &WatchFrameModel<'_>) -> usize {
     {
         count += 1;
     }
-    if let Some(telemetry) = m.telemetry {
+    if let Some(telemetry) = m.telemetry.current {
         count += telemetry.warnings.len();
         if metrics_age_seconds(m).is_some_and(|age| age >= METRICS_STALE_AFTER_SECONDS) {
             count += 1;
@@ -128,7 +128,7 @@ fn toned_lead_row(
 /// Whether the attention row states the error banner: it ranks below a
 /// finished job and failing services. The footer then does not repeat it.
 pub(in crate::watch_ui) fn attention_row_shows_error(m: &WatchFrameModel<'_>) -> bool {
-    m.error_banner.is_some()
+    m.status.error_banner.is_some()
         && !m.snapshot.scheduler.terminal
         && !m.snapshot.services.iter().any(service_matches_failure)
 }
@@ -222,7 +222,7 @@ pub(in crate::watch_ui) fn header_attention_row(
     }
 
     // 3. Live probe / refresh / log read errors (never hidden behind 4s notices).
-    if let Some(error) = m.error_banner.as_deref() {
+    if let Some(error) = m.status.error_banner.as_deref() {
         let error = sanitize_plain_text(error);
         let text = format!(
             "{error} {} {} {} Ctrl-L retry",
@@ -289,7 +289,7 @@ fn terminal_attention_row(
         unobserved_seconds,
         major_gpu_waste_reason,
         metrics_enabled,
-    ) = if let Some(run) = m.finished {
+    ) = if let Some(run) = m.telemetry.finished {
         let waste = run
             .findings
             .iter()
@@ -300,7 +300,7 @@ fn terminal_attention_row(
                 )
             })
             .map(|f| f.title.clone());
-        let has_metrics_signal = m.telemetry.is_some()
+        let has_metrics_signal = m.telemetry.current.is_some()
             || run.headline.telemetry_uptime_pct.is_some()
             || run.headline.sample_count > 0;
         (
@@ -312,10 +312,12 @@ fn terminal_attention_row(
         )
     } else if let Some(summary) = m
         .telemetry
+        .current
         .and_then(|telemetry| telemetry.terminal_summary.as_ref())
     {
         let energy_ev = m
             .telemetry
+            .current
             .map(|t| fallback_terminal_summary_evidence(summary, t).0);
         (
             summary.uptime_pct,
@@ -378,7 +380,7 @@ fn terminal_attention_row(
     if let Some(waste) = major_gpu_waste_reason {
         parts.push(sanitize_plain_text(&waste).into_owned());
     }
-    if let Some(run) = m.finished {
+    if let Some(run) = m.telemetry.finished {
         // The shared derivation: the numbers the HTML report states.
         if let Some(wall) = run.wall_seconds {
             parts.push(format_duration_human(wall));
@@ -386,6 +388,7 @@ fn terminal_attention_row(
         parts.extend(headline_segments(&run.headline, g));
     } else if let Some(summary) = m
         .telemetry
+        .current
         .and_then(|telemetry| telemetry.terminal_summary.as_ref())
     {
         if let Some(dur) = summary.duration_seconds {
@@ -400,7 +403,8 @@ fn terminal_attention_row(
             if let Some(gap) = summary.gap_seconds.filter(|gap| *gap > 0) {
                 parts.push(format!("{} unobserved", format_duration_human(gap)));
             }
-            if let Some((reporting, expected)) = m.telemetry.and_then(WatchTelemetry::node_coverage)
+            if let Some((reporting, expected)) =
+                m.telemetry.current.and_then(WatchTelemetry::node_coverage)
             {
                 parts.push(format!("nodes {reporting}/{expected}"));
             }
@@ -475,7 +479,7 @@ fn compact_walltime_warning_row(
 }
 
 fn telemetry_warning_row(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> Option<String> {
-    let telemetry = m.telemetry?;
+    let telemetry = m.telemetry.current?;
     let mut warnings: Vec<String> = telemetry
         .warnings
         .iter()

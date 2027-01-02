@@ -179,7 +179,7 @@ pub(super) fn prepare_gpu_node_lines(
     width: usize,
     has_preceding_details: bool,
 ) -> Option<PreparedGpuNodes> {
-    let telemetry = m.telemetry?;
+    let telemetry = m.telemetry.current?;
     if (telemetry.gpu_nodes.is_empty() && !telemetry.has_partial_gpu_coverage_now())
         || job_is_cpu_only(m)
     {
@@ -188,7 +188,7 @@ pub(super) fn prepare_gpu_node_lines(
     let style = &m.style;
     // These are the newest readings; a finished run's means are in the
     // header and the telemetry panel.
-    let settled = m.finished.is_some()
+    let settled = m.telemetry.finished.is_some()
         || (m.archive_mode && m.replay_badge.is_none())
         || m.snapshot.scheduler.terminal;
     let bar_cells = if width >= 44 { 10 } else { 6 };

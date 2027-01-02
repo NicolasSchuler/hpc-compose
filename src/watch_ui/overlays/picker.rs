@@ -33,7 +33,7 @@ pub(in crate::watch_ui) fn overlay_job_picker(
             None => project,
         }
     };
-    let places = m.jobs.iter().map(place).collect::<Vec<_>>();
+    let places = m.jobs.jobs.iter().map(place).collect::<Vec<_>>();
     let show_place = places.iter().any(|place| *place != places[0]);
     let place_width = if show_place {
         places
@@ -47,11 +47,13 @@ pub(in crate::watch_ui) fn overlay_job_picker(
     };
     let id_width = m
         .jobs
+        .jobs
         .iter()
         .map(|job| visible_width(&sanitize_plain_text(&job.record.job_id)))
         .max()
         .unwrap_or(5);
     let name_width = m
+        .jobs
         .jobs
         .iter()
         .map(|job| visible_width(&sanitize_plain_text(&job.name)))
@@ -59,9 +61,13 @@ pub(in crate::watch_ui) fn overlay_job_picker(
         .unwrap_or(4)
         .min(24);
     // Two frame rows, and the route to the full list when this one is cut.
-    let below = if m.jobs_total > m.jobs.len() { 4 } else { 2 };
+    let below = if m.jobs.total > m.jobs.jobs.len() {
+        4
+    } else {
+        2
+    };
     let visible = body.len().saturating_sub(below).max(1);
-    let first = service_viewport_start(m.job_picker_index, m.jobs.len(), visible);
+    let first = service_viewport_start(m.jobs.picker_index, m.jobs.jobs.len(), visible);
     // The watched job's state is live; the others were read from their
     // state files, so they say how old that reading is: `as of 3m ago`, or
     // `3m ago` where that does not fit, never a cut number.
@@ -72,6 +78,7 @@ pub(in crate::watch_ui) fn overlay_job_picker(
             .map(|at| format_age_seconds(m.now.saturating_sub(at)))
     };
     let widest_age = m
+        .jobs
         .jobs
         .iter()
         .filter(|job| !same_job(&job.record, current))
@@ -99,11 +106,11 @@ pub(in crate::watch_ui) fn overlay_job_picker(
         }
     };
     let mut lines = Vec::new();
-    if m.jobs.is_empty() {
+    if m.jobs.jobs.is_empty() {
         lines.push(style.muted("no tracked jobs found"));
     }
-    for (index, job) in m.jobs.iter().enumerate().skip(first).take(visible) {
-        let cursor = if index == m.job_picker_index {
+    for (index, job) in m.jobs.jobs.iter().enumerate().skip(first).take(visible) {
+        let cursor = if index == m.jobs.picker_index {
             g.select
         } else {
             " "
@@ -131,27 +138,27 @@ pub(in crate::watch_ui) fn overlay_job_picker(
             )
         };
         // The state glyph carries the colour; the row's text stays plain.
-        lines.push(if index == m.job_picker_index && style.color() {
+        lines.push(if index == m.jobs.picker_index && style.color() {
             style.highlight(&row(job.state.glyph(g).to_string()))
         } else {
             row(job.state.styled(style, job.state.glyph(g)))
         });
     }
-    if m.jobs_total > m.jobs.len() {
+    if m.jobs.total > m.jobs.jobs.len() {
         // The route to the jobs this list leaves out.
         lines.push(String::new());
         lines.push(style.muted("all tracked jobs: hpc-compose jobs list"));
     }
     // The list holds the most recent tracked jobs; say so when it is cut.
-    let title = if m.jobs_total > m.jobs.len() {
+    let title = if m.jobs.total > m.jobs.jobs.len() {
         format!(
             " Recent jobs {} {} of {} ",
             g.dot,
-            m.jobs.len(),
-            m.jobs_total
+            m.jobs.jobs.len(),
+            m.jobs.total
         )
     } else {
-        format!(" Recent jobs ({}) ", m.jobs.len())
+        format!(" Recent jobs ({}) ", m.jobs.jobs.len())
     };
     overlay_centered_box(body, &title, lines, g, style, width)
 }

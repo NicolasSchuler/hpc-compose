@@ -7,7 +7,7 @@ use super::header::{
     attention_row_shows_error, failure_advice_rows, header_attention_row, header_gauge_row,
     header_status_row, header_title_row, render_jobs_strip, render_phase_strip,
 };
-use super::input::{BandMode, InputMode, PaneFocus};
+use super::input::{ActiveOverlay, BandMode, BodyView, InputMode, PaneFocus};
 use super::log_pane::{LogPaneOpts, render_logs_pane};
 #[cfg(test)]
 use super::model::WatchModel;
@@ -64,10 +64,9 @@ pub(super) fn render_watch_frame_model(
     let live_model;
     let m = match &live {
         Some(telemetry) => {
-            live_model = WatchFrameModel {
-                telemetry: Some(telemetry),
-                ..m.clone()
-            };
+            let mut cloned = m.clone();
+            cloned.telemetry.current = Some(telemetry);
+            live_model = cloned;
             &live_model
         }
         None => m,
@@ -94,7 +93,7 @@ pub(super) fn render_watch_frame_model(
     let mut chart_seconds_per_column = None;
     // The keybinding help is modal: it takes the whole body so it never
     // has to cut a binding to fit beside the telemetry panel.
-    if full_chrome && !m.show_help {
+    if full_chrome && !m.overlays.help_open {
         rows.push(fit_line(&header_gauge_row(m, &g, width), width));
         rows.push(fit_line(&header_status_row(m, &g, width), width));
         attention_rendered = true;
@@ -111,7 +110,7 @@ pub(super) fn render_watch_frame_model(
         } else {
             usize::MAX
         };
-        let show_phase = match m.band_mode {
+        let show_phase = match m.overlays.band_mode {
             BandMode::Off => false,
             BandMode::On => height >= FULL_CHROME_MIN_HEIGHT,
             BandMode::Auto => height >= PHASE_STRIP_MIN_HEIGHT,
@@ -124,7 +123,7 @@ pub(super) fn render_watch_frame_model(
             .then(|| render_phase_strip(m, &g, width.saturating_sub(indent)))
             .flatten();
         extra_rows = extra_rows.saturating_sub(usize::from(phases.is_some()));
-        if m.jobs.len() >= 2 && height >= JOBS_STRIP_MIN_HEIGHT && extra_rows > 0 {
+        if m.jobs.jobs.len() >= 2 && height >= JOBS_STRIP_MIN_HEIGHT && extra_rows > 0 {
             rows.push(fit_line(&render_jobs_strip(m, &g, width), width));
             extra_rows -= 1;
         }
@@ -139,7 +138,7 @@ pub(super) fn render_watch_frame_model(
         } else if extra_rows > 0 && show_telemetry_digest(m, width, height) {
             rows.push(fit_line(&render_telemetry_digest(m, &g, width), width));
         }
-    } else if height >= COMPACT_ATTENTION_MIN_HEIGHT && !m.show_help {
+    } else if height >= COMPACT_ATTENTION_MIN_HEIGHT && !m.overlays.help_open {
         rows.push(fit_line(&header_attention_row(m, &g, width, false), width));
         attention_rendered = true;
     }
@@ -152,10 +151,9 @@ pub(super) fn render_watch_frame_model(
     );
     let body_height = height.saturating_sub(rows.len() + footer.len());
 
-    let (mut body, log_view) = if m.show_dag {
-        (render_dag_view(m, selected, &g, width, body_height), None)
-    } else {
-        match selected.filter(|_| m.show_detail) {
+    let (mut body, log_view) = match m.overlays.body_view {
+        BodyView::Dag => (render_dag_view(m, selected, &g, width, body_height), None),
+        BodyView::ServiceDetail => match selected {
             Some(service) => {
                 let detail = if full_chrome {
                     let inner = width.saturating_sub(PANEL_FRAME_INSET_X);
@@ -187,27 +185,38 @@ pub(super) fn render_watch_frame_model(
                 PaneSize::new(width, body_height),
                 full_chrome,
             ),
-        }
+        },
+        BodyView::Panes => render_body(
+            m,
+            &effective,
+            selected,
+            &g,
+            PaneSize::new(width, body_height),
+            full_chrome,
+        ),
     };
     body.resize_with(body_height, || pad_line("", width));
     let mut overlay_scroll = None;
-    if m.show_files {
-        let scroll;
-        (body, scroll) = overlay_files_drawer(body, m, &g, width);
-        overlay_scroll = Some(scroll);
+    match m.overlays.active_overlay {
+        ActiveOverlay::Files => {
+            let scroll;
+            (body, scroll) = overlay_files_drawer(body, m, &g, width);
+            overlay_scroll = Some(scroll);
+        }
+        ActiveOverlay::Evidence => {
+            let scroll;
+            (body, scroll) = overlay_evidence(body, m, &g, width, chart_seconds_per_column);
+            overlay_scroll = Some(scroll);
+        }
+        ActiveOverlay::None => {}
     }
-    if m.show_evidence {
-        let scroll;
-        (body, scroll) = overlay_evidence(body, m, &g, width, chart_seconds_per_column);
-        overlay_scroll = Some(scroll);
-    }
-    if m.show_help {
+    if m.overlays.help_open {
         let scroll;
         (body, scroll) = overlay_help(body, m, &g, width);
         overlay_scroll = Some(scroll);
     }
     let mut confirm_shown = false;
-    match m.input_mode {
+    match m.overlays.input_mode {
         InputMode::Confirm(action) => {
             (body, confirm_shown) = overlay_confirm(body, m, action, &g, width);
         }
@@ -229,9 +238,9 @@ pub(super) fn render_watch_frame_model(
 /// Whether the framed telemetry panel fits: `P` cycles auto (wide and tall
 /// terminals), on, and off. It needs telemetry to show.
 fn show_telemetry_panel(m: &WatchFrameModel<'_>, width: usize, height: usize) -> bool {
-    let has_data = !m.telemetry_history.is_empty() || m.telemetry.is_some();
+    let has_data = !m.telemetry.history.is_empty() || m.telemetry.current.is_some();
     has_data
-        && match m.band_mode {
+        && match m.overlays.band_mode {
             BandMode::Off => false,
             BandMode::On => {
                 width >= TELEMETRY_PANEL_FORCED_MIN_WIDTH
@@ -257,9 +266,9 @@ const fn telemetry_chart_rows(height: usize) -> usize {
 /// Whether one telemetry row stands in for the panel: on auto, where the
 /// panel would fit only if forced on (`P`), so the log keeps the room.
 fn show_telemetry_digest(m: &WatchFrameModel<'_>, width: usize, height: usize) -> bool {
-    let has_data = !m.telemetry_history.is_empty() || m.telemetry.is_some();
+    let has_data = !m.telemetry.history.is_empty() || m.telemetry.current.is_some();
     has_data
-        && m.band_mode == BandMode::Auto
+        && m.overlays.band_mode == BandMode::Auto
         && width >= TELEMETRY_PANEL_FORCED_MIN_WIDTH
         && height >= TELEMETRY_PANEL_FORCED_MIN_HEIGHT
 }
@@ -268,7 +277,7 @@ fn show_telemetry_digest(m: &WatchFrameModel<'_>, width: usize, height: usize) -
 /// first: what `q` does to the job is never cut for the word `resize`. A
 /// text prompt types `q` and a menu closes on it, so they offer `Esc`.
 fn too_small_hint(m: &WatchFrameModel<'_>) -> &'static str {
-    match m.input_mode {
+    match m.overlays.input_mode {
         InputMode::Search | InputMode::LogSearch => "Esc cancel",
         InputMode::CopyMenu | InputMode::JobPicker => "Esc close",
         InputMode::Confirm(_) => "n/Esc cancel",
@@ -296,7 +305,7 @@ fn render_too_small_watch_frame(m: &WatchFrameModel<'_>, width: usize, height: u
     }
     // A notice (such as a dismissed prompt) outranks the title.
     let spare = height.saturating_sub(1);
-    if let Some(notice) = m.notice {
+    if let Some(notice) = m.status.notice {
         if info.len() + 1 > spare {
             info.remove(0);
         }
@@ -336,7 +345,7 @@ enum BodyLayout {
 }
 
 fn body_layout(m: &WatchFrameModel<'_>, width: usize) -> BodyLayout {
-    match (m.zoomed, m.focus) {
+    match (m.overlays.zoomed, m.overlays.focus) {
         (true, PaneFocus::Logs) => BodyLayout::ZoomLogs,
         (true, PaneFocus::Services) => BodyLayout::ZoomServices,
         _ if width >= SPLIT_LAYOUT_MIN_WIDTH => BodyLayout::Split,

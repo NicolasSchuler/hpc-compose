@@ -56,9 +56,9 @@ pub(in crate::watch_ui) fn overlay_copy_menu(
     }
     // The line `y` copies is named for what it is: the cursor line, the
     // newest line on screen while paused, or the latest line.
-    let copy_target = m.log_copy.or_else(|| {
-        let total = m.log_lines.len() + m.log_partials.len();
-        (total > 0).then(|| match m.log_cursor {
+    let copy_target = m.logs.copy.or_else(|| {
+        let total = m.logs.lines.len() + m.logs.partials.len();
+        (total > 0).then(|| match m.logs.cursor {
             Some(cursor) => (cursor.min(total - 1), "cursor line"),
             None => (total - 1, "latest line"),
         })
@@ -66,7 +66,7 @@ pub(in crate::watch_ui) fn overlay_copy_menu(
     let (log_label, log_preview) = match copy_target {
         None => ("log line", style.muted("no log lines yet")),
         Some((index, label)) => {
-            let line = strip_ansi(log_line_at(m.log_lines, m.log_partials, index));
+            let line = strip_ansi(log_line_at(m.logs.lines, m.logs.partials, index));
             (
                 label,
                 style.muted(&ellipsize(line.trim_end(), preview_width, g)),

@@ -30,7 +30,7 @@ fn confirm_lines(m: &WatchFrameModel<'_>, action: ConfirmAction, inner: usize) -
     let job_id = sanitize_plain_text(&m.snapshot.record.job_id);
     let (mut target, explanation, keys) = match action {
         ConfirmAction::RestartService => {
-            let service = sanitize_plain_text(m.pending_confirm_service.unwrap_or(""));
+            let service = sanitize_plain_text(m.overlays.pending_confirm_service.unwrap_or(""));
             (
                 format!("Restart {service} in job {job_id}"),
                 "The other services and the job keep running.",
@@ -89,7 +89,7 @@ pub(in crate::watch_ui) fn overlay_confirm(
         ConfirmAction::GracefulCancel => " Confirm stop ",
         ConfirmAction::WithdrawQueued => " Confirm withdrawal ",
     };
-    if action == ConfirmAction::RestartService && m.pending_confirm_service.is_none() {
+    if action == ConfirmAction::RestartService && m.overlays.pending_confirm_service.is_none() {
         return (body, false);
     }
     // A framed box: borders and one cell of padding on each side.

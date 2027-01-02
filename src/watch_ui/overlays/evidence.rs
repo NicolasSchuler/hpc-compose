@@ -126,11 +126,13 @@ pub(in crate::watch_ui) fn overlay_evidence(
     append_collectors_section(&mut lines, m, running, g, inner);
 
     lines.push(String::new());
-    lines.push(style.heading(if m.finished.is_some() || !running {
-        "Patterns (heuristic, whole run)"
-    } else {
-        "Patterns (heuristic, run so far)"
-    }));
+    lines.push(
+        style.heading(if m.telemetry.finished.is_some() || !running {
+            "Patterns (heuristic, whole run)"
+        } else {
+            "Patterns (heuristic, run so far)"
+        }),
+    );
 
     // The box shrinks to its height: wrapped summaries give way to their
     // one-line forms, and the full form scrolls when that is not enough.
@@ -140,7 +142,7 @@ pub(in crate::watch_ui) fn overlay_evidence(
         .map(|wrap| [lines.clone(), evidence_pattern_lines(m, g, inner, wrap)].concat())
         .find(|assembled| assembled.len() <= rows)
         .unwrap_or_else(|| [lines.clone(), evidence_pattern_lines(m, g, inner, true)].concat());
-    let (assembled, scroll) = scrolled_rows(assembled, rows, m.overlay_scroll, g, style);
+    let (assembled, scroll) = scrolled_rows(assembled, rows, m.overlays.scroll, g, style);
     (
         overlay_centered_box(
             body,
@@ -163,7 +165,7 @@ fn append_telemetry_section(
     chart_seconds_per_column: Option<u64>,
 ) {
     let style = &m.style;
-    let mut sampling = match m.finished {
+    let mut sampling = match m.telemetry.finished {
         Some(run) => {
             lines.extend(segment_lines(
                 &headline_segments(&run.headline, g),
@@ -204,7 +206,7 @@ fn append_telemetry_section(
                         segments.push("no gaps".to_string());
                     }
                     if let Some((reporting, expected)) =
-                        m.telemetry.and_then(WatchTelemetry::node_coverage)
+                        m.telemetry.current.and_then(WatchTelemetry::node_coverage)
                     {
                         segments.push(format!("nodes {reporting}/{expected}"));
                     }
@@ -220,13 +222,13 @@ fn append_telemetry_section(
         sampling.get_or_insert_with(Vec::new).push(format!(
             "charts: one point per {} ({})",
             format_duration_human(per_column),
-            m.telemetry_window.label()
+            m.telemetry.window.label()
         ));
     }
     if let Some(segments) = sampling {
         lines.extend(segment_lines(&segments, sep, inner, g));
     }
-    if let Some(run) = m.finished {
+    if let Some(run) = m.telemetry.finished {
         const SHOWN_STRETCHES: usize = 3;
         for stretch in run.partial_stretches.iter().take(SHOWN_STRETCHES) {
             lines.push(format!(
@@ -258,7 +260,7 @@ fn append_totals_section(
     if job_is_cpu_only(m) {
         return;
     }
-    if let Some(run) = m.finished {
+    if let Some(run) = m.telemetry.finished {
         let uptime = run.headline.telemetry_uptime_pct;
         let unobserved = run.headline.unobserved_seconds.unwrap_or(0.0);
         let total = |label: &str, value: Option<String>, evidence: AllocationEvidence| {
@@ -279,7 +281,7 @@ fn append_totals_section(
             run.idle_gpu_seconds.map(format_gpu_time),
             run.idle_evidence,
         ));
-    } else if let Some(telemetry) = m.telemetry
+    } else if let Some(telemetry) = m.telemetry.current
         && let Some(summary) = telemetry.terminal_summary.as_ref()
     {
         let (energy_ev, idle_ev) = fallback_terminal_summary_evidence(summary, telemetry);
@@ -321,7 +323,7 @@ fn append_collectors_section(
     let style = &m.style;
     lines.push(String::new());
     lines.push(style.heading("Collectors"));
-    match m.telemetry {
+    match m.telemetry.current {
         Some(telemetry) if !telemetry.collector_coverages.is_empty() => {
             for summary in &telemetry.collector_coverages {
                 lines.extend(collector_status_lines(summary, running, g, style, inner));
@@ -346,15 +348,17 @@ fn evidence_pattern_lines(
     wrap: bool,
 ) -> Vec<String> {
     let style = &m.style;
-    let history = m.telemetry_history;
+    let history = m.telemetry.history;
     let findings = shown_findings(m);
     let mut out = Vec::new();
     if findings.is_empty() {
-        out.push(style.muted(if m.finished.is_none() && history.len() < 3 {
-            "  needs at least 3 telemetry samples"
-        } else {
-            "  none detected"
-        }));
+        out.push(
+            style.muted(if m.telemetry.finished.is_none() && history.len() < 3 {
+                "  needs at least 3 telemetry samples"
+            } else {
+                "  none detected"
+            }),
+        );
         return out;
     }
     // Without room to wrap, each finding takes its one-line form.
@@ -364,7 +368,7 @@ fn evidence_pattern_lines(
         inner.min(FINDING_WRAP_MIN_WIDTH - 1)
     };
     out.extend(pattern_finding_lines(findings, g, style, width));
-    let interval = m.finished.map_or_else(
+    let interval = m.telemetry.finished.map_or_else(
         || telemetry_history_interval(history, sampler_interval_seconds(m)),
         |run| run.pattern_interval_seconds,
     );

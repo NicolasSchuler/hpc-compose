@@ -1,6 +1,9 @@
 //! Immutable view data shared by the frame and its panels.
 
-use super::input::{BandMode, InputMode, LogViewMode, PaneFocus, TelemetryWindow, WatchHoldState};
+use super::input::{
+    ActiveOverlay, BandMode, BodyView, InputMode, LogViewMode, PaneFocus, TelemetryWindow,
+    WatchHoldState,
+};
 use super::jobs::ListedJob;
 use super::liveness::LivenessBadge;
 use super::preferences::{QuitAction, ServiceSort};
@@ -94,6 +97,79 @@ pub(super) struct RenderedFrame {
     pub(super) overlay_scroll: Option<usize>,
 }
 
+/// Owned log display state for test frame snapshots.
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(super) struct ModelLogState {
+    pub(super) lines: Vec<String>,
+    pub(super) partials: Vec<String>,
+    pub(super) prefix_cells: usize,
+    pub(super) follow: bool,
+    pub(super) scroll: usize,
+    /// While paused, the record the pane starts at; it takes precedence
+    /// over `scroll` (see [`LogAnchor`]).
+    pub(super) anchor: Option<LogAnchor>,
+    pub(super) view_mode: LogViewMode,
+    pub(super) query: Option<String>,
+    pub(super) wrap: bool,
+    pub(super) unseen_while_paused: usize,
+    pub(super) cursor: Option<usize>,
+    pub(super) copy: Option<(usize, &'static str)>,
+}
+
+/// Owned telemetry display state for test frame snapshots.
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(super) struct ModelTelemetryState {
+    pub(super) current: Option<WatchTelemetry>,
+    pub(super) history: Vec<TelemetryTickSample>,
+    pub(super) recent: Vec<TelemetryTickSample>,
+    pub(super) window: TelemetryWindow,
+    pub(super) max_node_gap_s: u64,
+    pub(super) finished: Option<FinishedRun>,
+    pub(super) live_findings: Vec<PatternFinding>,
+    pub(super) gpu_requested: Option<bool>,
+    pub(super) requested_resources: Vec<String>,
+    pub(super) live_run_stats: Option<LiveRunStats>,
+}
+
+/// Owned overlay, body view, and modal input state for test frame snapshots.
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(super) struct ModelOverlayState {
+    pub(super) body_view: BodyView,
+    pub(super) active_overlay: ActiveOverlay,
+    pub(super) help_open: bool,
+    pub(super) band_mode: BandMode,
+    pub(super) input_mode: InputMode,
+    pub(super) pending_confirm_service: Option<String>,
+    pub(super) search_buffer: String,
+    pub(super) focus: PaneFocus,
+    pub(super) zoomed: bool,
+    pub(super) files: Option<JobFilesInventory>,
+    pub(super) scroll: usize,
+}
+
+/// Owned tracked-job strip and picker state for test frame snapshots.
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(super) struct ModelJobListState {
+    pub(super) jobs: Vec<ListedJob>,
+    pub(super) total: usize,
+    pub(super) picker_index: usize,
+}
+
+/// Owned transient notice, error, and liveness state for test frame snapshots.
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(super) struct ModelStatusState {
+    pub(super) notice: Option<String>,
+    pub(super) error_banner: Option<String>,
+    pub(super) state_age_seconds: Option<u64>,
+    pub(super) liveness: Option<LivenessBadge>,
+    pub(super) newly_ready: Vec<String>,
+}
+
 /// Owned render input used by tests to snapshot frames without a live loop.
 #[cfg(test)]
 #[derive(Debug, Clone)]
@@ -101,90 +177,58 @@ pub(super) struct WatchModel {
     pub(super) snapshot: PsSnapshot,
     pub(super) selected_index: usize,
     pub(super) walltime_progress: Option<WalltimeProgress>,
-    pub(super) log_lines: Vec<String>,
-    pub(super) log_partials: Vec<String>,
-    pub(super) log_prefix_cells: usize,
-    pub(super) follow_logs: bool,
-    pub(super) log_scroll: usize,
-    /// While paused, the record the pane starts at; it takes precedence
-    /// over `log_scroll` (see [`LogAnchor`]).
-    pub(super) log_anchor: Option<LogAnchor>,
-    pub(super) log_view_mode: LogViewMode,
     pub(super) hold_state: Option<WatchHoldState>,
-    pub(super) telemetry: Option<WatchTelemetry>,
-    pub(super) telemetry_history: Vec<TelemetryTickSample>,
-    pub(super) telemetry_recent: Vec<TelemetryTickSample>,
-    pub(super) telemetry_window: TelemetryWindow,
-    pub(super) telemetry_max_node_gap_s: u64,
-    pub(super) finished: Option<FinishedRun>,
-    pub(super) live_findings: Vec<PatternFinding>,
-    pub(super) gpu_requested: Option<bool>,
-    pub(super) requested_resources: Vec<String>,
-    pub(super) newly_ready: Vec<String>,
-    pub(super) show_help: bool,
-    pub(super) show_evidence: bool,
-    pub(super) band_mode: BandMode,
     pub(super) readonly: bool,
     pub(super) archive_mode: bool,
     pub(super) replay_badge: Option<ReplayBadge>,
-    pub(super) pending_confirm_service: Option<String>,
     pub(super) hint_context: HintContext,
     pub(super) filter: Option<String>,
-    pub(super) search_buffer: String,
-    pub(super) input_mode: InputMode,
-    pub(super) log_query: Option<String>,
-    pub(super) log_wrap: bool,
     pub(super) sort_mode: ServiceSort,
-    pub(super) notice: Option<String>,
-    pub(super) error_banner: Option<String>,
-    pub(super) state_age_seconds: Option<u64>,
-    pub(super) show_detail: bool,
-    pub(super) focus: PaneFocus,
-    pub(super) zoomed: bool,
     pub(super) mouse_enabled: bool,
-    pub(super) unseen_while_paused: usize,
-    pub(super) log_cursor: Option<usize>,
-    pub(super) log_copy: Option<(usize, &'static str)>,
-    pub(super) liveness: Option<LivenessBadge>,
     pub(super) quit_action: QuitAction,
     pub(super) now: u64,
     pub(super) style: StyleContext,
     pub(super) service_graph: Option<ServiceGraph>,
-    pub(super) jobs: Vec<ListedJob>,
-    pub(super) jobs_total: usize,
-    pub(super) job_picker_index: usize,
-    pub(super) show_dag: bool,
-    pub(super) show_files: bool,
-    pub(super) files: Option<JobFilesInventory>,
-    pub(super) overlay_scroll: usize,
-    pub(super) live_run_stats: Option<LiveRunStats>,
+    pub(super) logs: ModelLogState,
+    pub(super) telemetry: ModelTelemetryState,
+    pub(super) overlays: ModelOverlayState,
+    pub(super) jobs: ModelJobListState,
+    pub(super) status: ModelStatusState,
 }
 
-/// Borrowed render input; the loop builds one per frame without cloning logs.
-#[derive(Clone)]
-pub(super) struct WatchFrameModel<'a> {
-    pub(super) snapshot: &'a PsSnapshot,
-    pub(super) selected_index: usize,
-    pub(super) walltime_progress: Option<&'a WalltimeProgress>,
-    pub(super) log_lines: &'a [String],
-    pub(super) log_partials: &'a [String],
+/// Borrowed log pane view passed into frame renderers.
+#[derive(Clone, Copy)]
+pub(super) struct FrameLogView<'a> {
+    pub(super) lines: &'a [String],
+    pub(super) partials: &'a [String],
     /// Cells of the `[service]` prefix in the merged view (0 otherwise).
-    pub(super) log_prefix_cells: usize,
-    pub(super) follow_logs: bool,
-    pub(super) log_scroll: usize,
+    pub(super) prefix_cells: usize,
+    pub(super) follow: bool,
+    pub(super) scroll: usize,
     /// While paused, the record the pane starts at; it takes precedence
-    /// over `log_scroll` (see [`LogAnchor`]).
-    pub(super) log_anchor: Option<LogAnchor>,
-    pub(super) log_view_mode: LogViewMode,
-    pub(super) hold_state: Option<WatchHoldState>,
-    pub(super) telemetry: Option<&'a WatchTelemetry>,
-    pub(super) telemetry_history: &'a [TelemetryTickSample],
+    /// over `scroll` (see [`LogAnchor`]).
+    pub(super) anchor: Option<LogAnchor>,
+    pub(super) view_mode: LogViewMode,
+    pub(super) query: Option<&'a str>,
+    pub(super) wrap: bool,
+    pub(super) unseen_while_paused: usize,
+    pub(super) cursor: Option<usize>,
+    /// The log line `y y` copies and how it is named: the cursor line, the
+    /// newest line on screen while paused, else the latest line.
+    pub(super) copy: Option<(usize, &'static str)>,
+}
+
+/// Borrowed telemetry view passed into header, charts, and evidence renderers.
+#[derive(Clone, Copy)]
+pub(super) struct FrameTelemetryView<'a> {
+    pub(super) current: Option<&'a WatchTelemetry>,
+    pub(super) history: &'a [TelemetryTickSample],
     /// Raw sampler ticks of the last 15 minutes, oldest first.
-    pub(super) telemetry_recent: &'a [TelemetryTickSample],
+    pub(super) recent: &'a [TelemetryTickSample],
     /// Window the telemetry charts show.
-    pub(super) telemetry_window: TelemetryWindow,
-    /// Longest per-node telemetry silence tracked by [`SamplerTail`], in seconds.
-    pub(super) telemetry_max_node_gap_s: u64,
+    pub(super) window: TelemetryWindow,
+    /// Longest per-node telemetry silence tracked by the sampler tail, in seconds.
+    pub(super) max_node_gap_s: u64,
     /// Shared derivation of a finished or archived run.
     pub(super) finished: Option<&'a FinishedRun>,
     /// Pattern findings of the live history.
@@ -193,53 +237,73 @@ pub(super) struct WatchFrameModel<'a> {
     pub(super) gpu_requested: Option<bool>,
     /// What the job asked Slurm for; empty when the spec does not say.
     pub(super) requested_resources: &'a [String],
-    /// Services that became ready a moment ago: their rows light up briefly.
-    pub(super) newly_ready: &'a [String],
-    pub(super) show_help: bool,
-    pub(super) show_evidence: bool,
+    /// Exact whole-run statistics of a live run, kept beside the chart's
+    /// merged buckets.
+    pub(super) live_run_stats: Option<&'a LiveRunStats>,
+}
+
+/// Borrowed overlay, body-view, and modal-input state passed into renderers.
+#[derive(Clone, Copy)]
+pub(super) struct FrameOverlayView<'a> {
+    pub(super) body_view: BodyView,
+    pub(super) active_overlay: ActiveOverlay,
+    pub(super) help_open: bool,
     pub(super) band_mode: BandMode,
-    pub(super) readonly: bool,
-    pub(super) archive_mode: bool,
-    pub(super) replay_badge: Option<ReplayBadge>,
-    pub(super) pending_confirm_service: Option<&'a str>,
-    pub(super) hint_context: &'a HintContext,
-    pub(super) filter: Option<&'a str>,
-    pub(super) search_buffer: &'a str,
     pub(super) input_mode: InputMode,
-    pub(super) log_query: Option<&'a str>,
-    pub(super) log_wrap: bool,
-    pub(super) sort_mode: ServiceSort,
+    pub(super) pending_confirm_service: Option<&'a str>,
+    pub(super) search_buffer: &'a str,
+    pub(super) focus: PaneFocus,
+    pub(super) zoomed: bool,
+    pub(super) files: Option<&'a JobFilesInventory>,
+    /// First content row of the help, quality or files overlay (`j`/`k`).
+    pub(super) scroll: usize,
+}
+
+/// Borrowed tracked-job strip and picker state passed into header and picker.
+#[derive(Clone, Copy)]
+pub(super) struct FrameJobListView<'a> {
+    pub(super) jobs: &'a [ListedJob],
+    /// Tracked jobs found before the list was cut to the most recent ones.
+    pub(super) total: usize,
+    pub(super) picker_index: usize,
+}
+
+/// Borrowed notice, error banner, liveness badge, and newly-ready highlight state.
+#[derive(Clone)]
+pub(super) struct FrameStatusView<'a> {
     pub(super) notice: Option<&'a str>,
     pub(super) error_banner: Option<String>,
     /// Seconds since the last good runtime-state read while the newest read
     /// failed (the screen shows that older state); `None` when it succeeded.
     pub(super) state_age_seconds: Option<u64>,
-    pub(super) show_detail: bool,
-    pub(super) focus: PaneFocus,
-    pub(super) zoomed: bool,
-    pub(super) mouse_enabled: bool,
-    pub(super) unseen_while_paused: usize,
-    pub(super) log_cursor: Option<usize>,
-    /// The log line `y y` copies and how it is named: the cursor line, the
-    /// newest line on screen while paused, else the latest line.
-    pub(super) log_copy: Option<(usize, &'static str)>,
     pub(super) liveness: Option<&'a LivenessBadge>,
+    /// Services that became ready a moment ago: their rows light up briefly.
+    pub(super) newly_ready: &'a [String],
+}
+
+/// Borrowed render input; the loop builds one per frame without cloning logs.
+#[derive(Clone)]
+pub(super) struct WatchFrameModel<'a> {
+    pub(super) snapshot: &'a PsSnapshot,
+    pub(super) selected_index: usize,
+    pub(super) walltime_progress: Option<&'a WalltimeProgress>,
+    pub(super) hold_state: Option<WatchHoldState>,
+    pub(super) readonly: bool,
+    pub(super) archive_mode: bool,
+    pub(super) replay_badge: Option<ReplayBadge>,
+    pub(super) hint_context: &'a HintContext,
+    pub(super) filter: Option<&'a str>,
+    pub(super) sort_mode: ServiceSort,
+    pub(super) mouse_enabled: bool,
     pub(super) quit_action: QuitAction,
     pub(super) now: u64,
     pub(super) style: StyleContext,
     pub(super) service_graph: Option<&'a ServiceGraph>,
-    pub(super) jobs: &'a [ListedJob],
-    /// Tracked jobs found before the list was cut to the most recent ones.
-    pub(super) jobs_total: usize,
-    pub(super) job_picker_index: usize,
-    pub(super) show_dag: bool,
-    pub(super) show_files: bool,
-    pub(super) files: Option<&'a JobFilesInventory>,
-    /// First content row of the help, quality or files overlay (`j`/`k`).
-    pub(super) overlay_scroll: usize,
-    /// Exact whole-run statistics of a live run, kept beside the chart's
-    /// merged buckets.
-    pub(super) live_run_stats: Option<&'a LiveRunStats>,
+    pub(super) logs: FrameLogView<'a>,
+    pub(super) telemetry: FrameTelemetryView<'a>,
+    pub(super) overlays: FrameOverlayView<'a>,
+    pub(super) jobs: FrameJobListView<'a>,
+    pub(super) status: FrameStatusView<'a>,
 }
 
 #[cfg(test)]
@@ -249,61 +313,69 @@ impl<'a> From<&'a WatchModel> for WatchFrameModel<'a> {
             snapshot: &model.snapshot,
             selected_index: model.selected_index,
             walltime_progress: model.walltime_progress.as_ref(),
-            log_lines: &model.log_lines,
-            log_partials: &model.log_partials,
-            log_prefix_cells: model.log_prefix_cells,
-            follow_logs: model.follow_logs,
-            log_scroll: model.log_scroll,
-            log_anchor: model.log_anchor,
-            log_view_mode: model.log_view_mode,
             hold_state: model.hold_state,
-            telemetry: model.telemetry.as_ref(),
-            telemetry_history: &model.telemetry_history,
-            telemetry_recent: &model.telemetry_recent,
-            telemetry_window: model.telemetry_window,
-            telemetry_max_node_gap_s: model.telemetry_max_node_gap_s,
-            finished: model.finished.as_ref(),
-            live_findings: &model.live_findings,
-            gpu_requested: model.gpu_requested,
-            requested_resources: &model.requested_resources,
-            newly_ready: &model.newly_ready,
-            show_help: model.show_help,
-            show_evidence: model.show_evidence,
-            band_mode: model.band_mode,
             readonly: model.readonly,
             archive_mode: model.archive_mode,
             replay_badge: model.replay_badge.clone(),
-            pending_confirm_service: model.pending_confirm_service.as_deref(),
             hint_context: &model.hint_context,
             filter: model.filter.as_deref(),
-            search_buffer: &model.search_buffer,
-            input_mode: model.input_mode,
-            log_query: model.log_query.as_deref(),
-            log_wrap: model.log_wrap,
             sort_mode: model.sort_mode,
-            notice: model.notice.as_deref(),
-            error_banner: model.error_banner.clone(),
-            state_age_seconds: model.state_age_seconds,
-            show_detail: model.show_detail,
-            focus: model.focus,
-            zoomed: model.zoomed,
             mouse_enabled: model.mouse_enabled,
-            unseen_while_paused: model.unseen_while_paused,
-            log_cursor: model.log_cursor,
-            log_copy: model.log_copy,
-            liveness: model.liveness.as_ref(),
             quit_action: model.quit_action,
             now: model.now,
             style: model.style,
             service_graph: model.service_graph.as_ref(),
-            jobs: &model.jobs,
-            jobs_total: model.jobs_total,
-            job_picker_index: model.job_picker_index,
-            show_dag: model.show_dag,
-            show_files: model.show_files,
-            files: model.files.as_ref(),
-            overlay_scroll: model.overlay_scroll,
-            live_run_stats: model.live_run_stats.as_ref(),
+            logs: FrameLogView {
+                lines: &model.logs.lines,
+                partials: &model.logs.partials,
+                prefix_cells: model.logs.prefix_cells,
+                follow: model.logs.follow,
+                scroll: model.logs.scroll,
+                anchor: model.logs.anchor,
+                view_mode: model.logs.view_mode,
+                query: model.logs.query.as_deref(),
+                wrap: model.logs.wrap,
+                unseen_while_paused: model.logs.unseen_while_paused,
+                cursor: model.logs.cursor,
+                copy: model.logs.copy,
+            },
+            telemetry: FrameTelemetryView {
+                current: model.telemetry.current.as_ref(),
+                history: &model.telemetry.history,
+                recent: &model.telemetry.recent,
+                window: model.telemetry.window,
+                max_node_gap_s: model.telemetry.max_node_gap_s,
+                finished: model.telemetry.finished.as_ref(),
+                live_findings: &model.telemetry.live_findings,
+                gpu_requested: model.telemetry.gpu_requested,
+                requested_resources: &model.telemetry.requested_resources,
+                live_run_stats: model.telemetry.live_run_stats.as_ref(),
+            },
+            overlays: FrameOverlayView {
+                body_view: model.overlays.body_view,
+                active_overlay: model.overlays.active_overlay,
+                help_open: model.overlays.help_open,
+                band_mode: model.overlays.band_mode,
+                input_mode: model.overlays.input_mode,
+                pending_confirm_service: model.overlays.pending_confirm_service.as_deref(),
+                search_buffer: &model.overlays.search_buffer,
+                focus: model.overlays.focus,
+                zoomed: model.overlays.zoomed,
+                files: model.overlays.files.as_ref(),
+                scroll: model.overlays.scroll,
+            },
+            jobs: FrameJobListView {
+                jobs: &model.jobs.jobs,
+                total: model.jobs.total,
+                picker_index: model.jobs.picker_index,
+            },
+            status: FrameStatusView {
+                notice: model.status.notice.as_deref(),
+                error_banner: model.status.error_banner.clone(),
+                state_age_seconds: model.status.state_age_seconds,
+                liveness: model.status.liveness.as_ref(),
+                newly_ready: &model.status.newly_ready,
+            },
         }
     }
 }
@@ -326,11 +398,11 @@ pub(super) fn job_is_queued(scheduler: &SchedulerStatus) -> bool {
 /// has no fleet sums, so a degraded job keeps the refresh and its `≥` lower
 /// bounds.
 pub(super) fn live_telemetry_view(m: &WatchFrameModel<'_>) -> Option<WatchTelemetry> {
-    if m.finished.is_some() || m.archive_mode {
+    if m.telemetry.finished.is_some() || m.archive_mode {
         return None;
     }
-    let telemetry = m.telemetry?;
-    let last = m.telemetry_recent.last()?;
+    let telemetry = m.telemetry.current?;
+    let last = m.telemetry.recent.last()?;
     // Never skip past an active gap or degraded tick at the tail of the stream:
     // keep the refresh (and its `≥` lower bounds) instead.
     if last.is_gap() || last.degraded_or_missing {
@@ -345,7 +417,7 @@ pub(super) fn live_telemetry_view(m: &WatchFrameModel<'_>) -> Option<WatchTeleme
     // look back within `<= 2 * nominal` for the matching GPU tick.
     let tick = if !telemetry.gpu_nodes.is_empty() && !last.has_gpu_reading() {
         let last_at = last.at?;
-        m.telemetry_recent.iter().rev().find(|candidate| {
+        m.telemetry.recent.iter().rev().find(|candidate| {
             candidate.has_gpu_reading()
                 && candidate
                     .at
@@ -389,8 +461,8 @@ pub(super) fn live_telemetry_view(m: &WatchFrameModel<'_>) -> Option<WatchTeleme
 /// The findings the screen shows: the finished run's from the shared
 /// derivation, else the live ones.
 pub(super) fn shown_findings<'a>(m: &'a WatchFrameModel<'_>) -> &'a [PatternFinding] {
-    match m.finished {
+    match m.telemetry.finished {
         Some(run) => &run.findings,
-        None => m.live_findings,
+        None => m.telemetry.live_findings,
     }
 }

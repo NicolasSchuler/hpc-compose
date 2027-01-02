@@ -153,6 +153,31 @@ pub(super) enum BandMode {
     Off,
 }
 
+/// Mutually exclusive full-body content views beneath modal drawers and help.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum BodyView {
+    /// Standard split or stacked services + logs panes.
+    #[default]
+    Panes,
+    /// Full-body detail panel for the selected service (`Enter`).
+    ServiceDetail,
+    /// Full-body service dependency graph and lifecycle timeline (`D`).
+    Dag,
+}
+
+/// Mutually exclusive scrollable modal drawers stacked over the body view.
+/// Help (`?`) stays independently stackable above both the body and drawers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum ActiveOverlay {
+    /// No drawer open.
+    #[default]
+    None,
+    /// Telemetry evidence and pattern quality drawer (`v`).
+    Evidence,
+    /// Job files, artifacts, and logs drawer (`F`).
+    Files,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum InputMode {
     Normal,

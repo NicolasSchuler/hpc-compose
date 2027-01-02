@@ -111,25 +111,28 @@ fn render_anchored_ruler(span_seconds: f64, cells: usize, anchor: RulerAnchor) -
 /// Sampler interval in seconds: the finished run's, else the live
 /// sampler's.
 pub(super) fn sampler_interval_seconds(m: &WatchFrameModel<'_>) -> Option<u64> {
-    m.finished
+    m.telemetry
+        .finished
         .map(|run| run.headline.interval_seconds)
-        .or_else(|| m.telemetry.and_then(|t| t.interval_seconds))
+        .or_else(|| m.telemetry.current.and_then(|t| t.interval_seconds))
         .filter(|interval| *interval > 0)
 }
 
 /// Whether the job has no GPU to chart: no GPU reading exists anywhere and
 /// the spec does not ask for GPUs (or cannot be read).
 pub(super) fn job_is_cpu_only(m: &WatchFrameModel<'_>) -> bool {
-    if m.gpu_requested == Some(true) {
+    if m.telemetry.gpu_requested == Some(true) {
         return false;
     }
     let gpu_reading = |sample: &TelemetryTickSample| {
         sample.gpu_util_pct.is_some() || sample.vram_pct.is_some() || sample.power_w.is_some()
     };
-    !(m.telemetry_history.iter().any(gpu_reading)
-        || m.telemetry_recent.iter().any(gpu_reading)
-        || m.telemetry.is_some_and(|t| !t.gpu_nodes.is_empty())
-        || m.finished.is_some_and(|run| run.gpu_util.is_some()))
+    !(m.telemetry.history.iter().any(gpu_reading)
+        || m.telemetry.recent.iter().any(gpu_reading)
+        || m.telemetry.current.is_some_and(|t| !t.gpu_nodes.is_empty())
+        || m.telemetry
+            .finished
+            .is_some_and(|run| run.gpu_util.is_some()))
 }
 
 /// Telemetry uptime in whole percent, never rounded up (as the report
@@ -152,7 +155,7 @@ pub(super) fn floor_uptime_percent(percent: f64, unobserved_seconds: f64) -> u64
 /// live wall-clock time for active stalls, and the per-node max gap tracked
 /// by the sampler tail.
 pub(super) fn live_uptime_for_model(m: &WatchFrameModel<'_>) -> Option<LiveUptime> {
-    let history = m.telemetry_history;
+    let history = m.telemetry.history;
     let interval = telemetry_history_interval(history, sampler_interval_seconds(m));
     let origin = m.snapshot.job_started_at_unix.filter(|&start| start > 0);
     let now_if_live = (!m.snapshot.scheduler.terminal && !m.archive_mode).then_some(m.now);
@@ -161,13 +164,14 @@ pub(super) fn live_uptime_for_model(m: &WatchFrameModel<'_>) -> Option<LiveUptim
         interval,
         origin,
         now_if_live,
-        m.telemetry_max_node_gap_s,
+        m.telemetry.max_node_gap_s,
     )
 }
 
 fn live_telemetry_node_counts(m: &WatchFrameModel<'_>) -> (usize, usize) {
-    let history = m.telemetry_history;
+    let history = m.telemetry.history;
     m.telemetry
+        .current
         .and_then(|telemetry| telemetry.uptime_node_coverage(gpu_is_primary(history)))
         .or_else(|| {
             history
@@ -182,7 +186,7 @@ fn live_telemetry_node_counts(m: &WatchFrameModel<'_>) -> (usize, usize) {
 /// uptime, from the shared derivation for a finished run and from the
 /// history so far for a live one.
 pub(super) fn telemetry_nodes_text(m: &WatchFrameModel<'_>, g: &Glyphs) -> String {
-    if let Some(run) = m.finished {
+    if let Some(run) = m.telemetry.finished {
         let nodes = format!(
             "{}/{}",
             run.headline.observed_nodes, run.headline.expected_nodes
@@ -229,7 +233,7 @@ pub(super) fn telemetry_nodes_text(m: &WatchFrameModel<'_>, g: &Glyphs) -> Strin
 /// plain, a partly measured one is a warning. Coverage is judged on its own
 /// here; whether the job failed is the status row's message.
 fn toned_coverage(m: &WatchFrameModel<'_>, text: &str) -> String {
-    let (uptime, evidence, unobserved, nodes) = match m.finished {
+    let (uptime, evidence, unobserved, nodes) = match m.telemetry.finished {
         Some(run) => (
             run.headline.telemetry_uptime_pct,
             Some(run.energy_evidence),
@@ -268,17 +272,20 @@ fn toned_coverage(m: &WatchFrameModel<'_>, text: &str) -> String {
 /// which is where a problem in the hidden charts shows first.
 pub(super) fn render_telemetry_digest(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
     let style = &m.style;
-    let live = m.live_run_stats.filter(|_| m.finished.is_none());
+    let live = m
+        .telemetry
+        .live_run_stats
+        .filter(|_| m.telemetry.finished.is_none());
     let p95_label = if live.is_some_and(|stats| stats.approximate()) {
         format!("p95{}", g.approx)
     } else {
         "p95".to_string()
     };
-    let history = m.telemetry_history;
+    let history = m.telemetry.history;
     let p95 = |finished: Option<&UtilizationSummary>,
                series: LiveSeries,
                pick: fn(&TelemetryTickSample) -> Option<f64>| {
-        match m.finished {
+        match m.telemetry.finished {
             Some(_) => finished.and_then(|summary| summary.p95),
             None => live.and_then(|stats| stats.summary(series).1).or_else(|| {
                 percentile_linear(&history.iter().filter_map(pick).collect::<Vec<_>>(), 95.0)
@@ -288,7 +295,7 @@ pub(super) fn render_telemetry_digest(m: &WatchFrameModel<'_>, g: &Glyphs, width
     let mut parts = Vec::new();
     if !job_is_cpu_only(m) {
         let value = p95(
-            m.finished.and_then(|run| run.gpu_util.as_ref()),
+            m.telemetry.finished.and_then(|run| run.gpu_util.as_ref()),
             LiveSeries::GpuUtil,
             |sample| sample.gpu_util_pct,
         );
@@ -298,7 +305,7 @@ pub(super) fn render_telemetry_digest(m: &WatchFrameModel<'_>, g: &Glyphs, width
         ));
     }
     let value = p95(
-        m.finished.and_then(|run| run.cpu_util.as_ref()),
+        m.telemetry.finished.and_then(|run| run.cpu_util.as_ref()),
         LiveSeries::CpuUtil,
         |sample| sample.cpu_util_pct,
     );
@@ -307,7 +314,7 @@ pub(super) fn render_telemetry_digest(m: &WatchFrameModel<'_>, g: &Glyphs, width
         format_metric_value(value, "%", g)
     ));
     let nodes = telemetry_nodes_text(m, g);
-    parts.push(if m.finished.is_some() {
+    parts.push(if m.telemetry.finished.is_some() {
         format!("nodes {}", toned_coverage(m, &nodes))
     } else {
         toned_coverage(m, &nodes)

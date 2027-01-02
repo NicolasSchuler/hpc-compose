@@ -297,7 +297,7 @@ pub(in crate::watch_ui) fn header_status_row(
     let declared = has_declared_phases(m);
     // A run that ended well passed every stage.
     let done = m.snapshot.scheduler.terminal && !m.snapshot.scheduler.failed;
-    if declared || done || m.band_mode == BandMode::Off {
+    if declared || done || m.overlays.band_mode == BandMode::Off {
         return status;
     }
     let trail = stage_trail(m, g);

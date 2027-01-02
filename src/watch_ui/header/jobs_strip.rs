@@ -35,19 +35,20 @@ pub(in crate::watch_ui) fn render_jobs_strip(
             format!("{} {label}", job.state.styled(style, glyph))
         }
     };
-    let total = m.jobs.len();
+    let total = m.jobs.jobs.len();
     let current_index = m
+        .jobs
         .jobs
         .iter()
         .position(|job| same_job(&job.record, current))
         .unwrap_or(0);
     // The footer has the keys that switch jobs.
     let hint = style.muted("J list");
-    let of = if m.jobs_total > total {
+    let of = if m.jobs.total > total {
         format!(
             "job {} of {total} recent ({} tracked)",
             current_index + 1,
-            m.jobs_total
+            m.jobs.total
         )
     } else {
         format!("job {} of {total}", current_index + 1)
@@ -63,6 +64,7 @@ pub(in crate::watch_ui) fn render_jobs_strip(
     let earlier_text = |count: usize| style.muted(&format!("{} {count} earlier", g.earlier));
     let later_text = |count: usize| style.muted(&format!("{} {count} later", g.more));
     let segments = m
+        .jobs
         .jobs
         .iter()
         .map(|job| segment(job, true))
@@ -91,7 +93,7 @@ pub(in crate::watch_ui) fn render_jobs_strip(
     };
     // The watched job with its name if that fits, else its ID alone.
     let named = segments[current_index].clone();
-    let id_only = segment(&m.jobs[current_index], false);
+    let id_only = segment(&m.jobs.jobs[current_index], false);
     let budget = budget_for(&hint);
     let current_segment = if used(current_index, current_index + 1, &named) <= budget {
         named

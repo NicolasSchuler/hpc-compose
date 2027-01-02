@@ -24,12 +24,13 @@ use super::worker::WatchWorker;
 use crate::cli::HoldOnExit;
 use crate::job::lifecycle::withdraw_queued_job;
 use crate::job::observations::{
-    SchedulerOptions, SchedulerStatus, ServiceRuntimeStateFile, WalltimeProgress, WatchOutcome,
-    load_runtime_state_bounded, walltime_progress,
+    PsServiceRow, SchedulerOptions, SchedulerStatus, ServiceRuntimeStateFile, WalltimeProgress,
+    WatchOutcome, load_runtime_state_bounded, walltime_progress,
 };
 use crate::job::repository::SubmissionRecord;
-use crate::term::{JobTransitionNotifier, StyleContext};
+use crate::term::{JobTransitionNotifier, StyleContext, TerminalNotificationMode};
 use anyhow::{Result, bail};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 const LOG_TAIL_INTERVAL: Duration = Duration::from_millis(250);
@@ -275,20 +276,29 @@ pub(super) fn run_watch_ui_loop(
     }
 }
 
-/// Draws one frame of `session` at `size` and hands back what it showed.
+/// Snapshot of timing and viewport inputs for drawing a single frame.
+#[derive(Clone, Copy)]
+struct FrameTick<'a> {
+    now: u64,
+    walltime: Option<&'a WalltimeProgress>,
+    badge: &'a LivenessBadge,
+    size: (usize, usize),
+}
+
+/// Draws one frame of `session` at `tick.size` and hands back what it showed.
 /// Returns whether another frame is needed right away (a confirmation the
 /// frame could not show in full was dismissed).
 fn draw(
     session: &mut WatchSession<'_>,
     renderer: &mut FrameRenderer,
-    now: u64,
-    walltime: Option<&WalltimeProgress>,
-    badge: &LivenessBadge,
-    size: (usize, usize),
+    tick: FrameTick<'_>,
 ) -> Result<bool> {
-    let frame =
-        render_watch_frame_model(&session.frame_model(now, walltime, badge), size.0, size.1);
-    renderer.render(&frame.text, size)?;
+    let frame = render_watch_frame_model(
+        &session.frame_model(tick.now, tick.walltime, tick.badge),
+        tick.size.0,
+        tick.size.1,
+    );
+    renderer.render(&frame.text, tick.size)?;
     Ok(session.after_render(frame.log_view, frame.confirm_shown, frame.overlay_scroll))
 }
 
@@ -307,6 +317,13 @@ enum SessionEnd<'a> {
     Switch(Box<SessionSwitch<'a>>),
 }
 
+/// Next step after applying a single user input effect.
+enum InputStep<'a> {
+    Continue,
+    Exit(WatchOutcome),
+    Switch(Box<SessionSwitch<'a>>),
+}
+
 /// Prepares the session for `target`: a fresh snapshot (an offline rebuild
 /// in archive replay, one scheduler probe live), the carried-over display
 /// preferences, and the jobs list with refreshed `state.json` states.
@@ -317,9 +334,10 @@ pub(super) fn switch_config<'a>(
 ) -> Result<WatchLoopConfig<'a>> {
     let mut prefs = session.prefs.clone();
     prefs.sort = session.sort_mode;
-    prefs.wrap = session.log_wrap;
+    prefs.wrap = session.logs.wrap;
     prefs.mouse = session.mouse_enabled;
     let archive_root = session
+        .replay
         .archive_root
         .as_deref()
         .filter(|_| session.archive_mode);
@@ -327,6 +345,7 @@ pub(super) fn switch_config<'a>(
     let jobs = {
         let muted = ServiceRuntimeStateFile::mute_read_warnings_on_this_thread();
         let refreshed = session
+            .jobs
             .jobs
             .iter()
             .cloned()
@@ -352,33 +371,25 @@ pub(super) fn switch_config<'a>(
         hold_on_exit: HoldOnExit::Always,
         prefs,
         style: session.style,
-        jobs_total: session.jobs_total,
+        jobs_total: session.jobs.total,
         jobs,
     })
 }
 
-fn run_watch_session<'a>(
-    record: &SubmissionRecord,
-    options: &SchedulerOptions,
-    config: WatchLoopConfig<'_>,
-    events: &mut dyn WatchEventSource,
-    renderer: &mut FrameRenderer,
-) -> Result<SessionEnd<'a>> {
-    let mut session = WatchSession::new(record, config)?;
-    let worker = WatchWorker::start(&session.snapshot, &session.prefs, options)?;
+fn services_all_ready(services: &[PsServiceRow]) -> bool {
+    !services.is_empty()
+        && services
+            .iter()
+            .any(|s| s.readiness_configured == Some(true))
+        && services
+            .iter()
+            .filter(|s| s.readiness_configured == Some(true))
+            .all(|s| s.healthy == Some(true))
+}
 
-    // Redraw gate: the loop wakes every input tick, but the frame only changes
-    // on worker data, log growth, input, a notice or badge change, a resize, or
-    // the per-second clock. Idle wake-ups skip formatting entirely.
-    let mut dirty = true;
-    let mut last_tail = Instant::now();
-    let mut last_replay_tick = Instant::now();
-    let mut last_walltime: Option<WalltimeProgress> = None;
-    let mut last_badge: Option<LivenessBadge> = None;
-    let mut last_now = 0u64;
-    let mut last_render_size: Option<(usize, usize)> = None;
+fn init_notifier(session: &WatchSession<'_>, record: &SubmissionRecord) -> JobTransitionNotifier {
     let notify_mode = if session.archive_mode {
-        crate::term::TerminalNotificationMode::Off
+        TerminalNotificationMode::Off
     } else {
         session.prefs.notify
     };
@@ -387,18 +398,7 @@ fn run_watch_session<'a>(
     } else {
         JobTransitionNotifier::new(notify_mode, &record.job_id)
     };
-    let seed_ready = !session.snapshot.services.is_empty()
-        && session
-            .snapshot
-            .services
-            .iter()
-            .any(|s| s.readiness_configured == Some(true))
-        && session
-            .snapshot
-            .services
-            .iter()
-            .filter(|s| s.readiness_configured == Some(true))
-            .all(|s| s.healthy == Some(true));
+    let seed_ready = services_all_ready(&session.snapshot.services);
     let seed_alert = session.notification_alert();
     if session.prefs.assume_new_submission {
         notifier.notify_on_change(
@@ -417,6 +417,149 @@ fn run_watch_session<'a>(
             seed_alert.as_deref(),
         );
     }
+    notifier
+}
+
+fn run_open_pager(
+    path: &Path,
+    session: &mut WatchSession<'_>,
+    worker: Option<&WatchWorker>,
+    renderer: &mut FrameRenderer,
+) -> Result<()> {
+    // Nothing drains the channel while the pager owns the terminal, possibly
+    // for hours: pause the worker so no backlog of snapshots builds up. Its
+    // refresh timers keep running, so data is refreshed right after the pager.
+    if let Some(worker) = worker {
+        worker.pause(true);
+    }
+    let pager = open_log_in_pager(path, session.mouse_enabled);
+    if let Some(worker) = worker {
+        worker.pause(false);
+    }
+    // A terminal error ends the loop (`?`); a failing pager command is only a notice.
+    if let PagerOutcome::CommandFailed(message) = pager? {
+        session.set_notice(format!("pager: {message}"));
+    }
+    renderer.invalidate();
+    Ok(())
+}
+
+/// Paints the withdrawal notice immediately and runs `scancel` + re-probe on a
+/// background thread so Ctrl-C and signals stay live; returns an exit outcome
+/// if the user interrupted while waiting.
+fn run_withdraw_job(
+    record: &SubmissionRecord,
+    options: &SchedulerOptions,
+    session: &mut WatchSession<'_>,
+    worker: Option<&WatchWorker>,
+    events: &mut dyn WatchEventSource,
+    renderer: &mut FrameRenderer,
+    tick: FrameTick<'_>,
+) -> Result<Option<WatchOutcome>> {
+    draw(session, renderer, tick)?;
+    if let Some(worker) = worker {
+        worker.pause(true);
+    }
+    let job_id = record.job_id.clone();
+    let scancel_bin = session.prefs.scancel_bin.clone();
+    let probe_options = options.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let outcome = withdraw_queued_job(&job_id, &scancel_bin, &probe_options);
+        let _ = tx.send(outcome);
+    });
+    let interrupted = loop {
+        if let Some(signum) = pending_terminal_signal() {
+            if let Some(worker) = worker {
+                worker.pause(false);
+            }
+            return Err(anyhow::Error::new(WatchTerminatedBySignal { signum }));
+        }
+        match rx.try_recv() {
+            Ok(result) => {
+                session.report_withdrawal(result);
+                break false;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                session.set_notice("withdraw interrupted before Slurm replied");
+                break false;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+        if events.poll_interrupt(Duration::from_millis(25))? {
+            break true;
+        }
+    };
+    if let Some(worker) = worker {
+        worker.pause(false);
+        worker.refresh();
+    }
+    if interrupted
+        && let InputEffect::Exit(outcome) =
+            session.handle_input(WatchInput::Normal(WatchKey::Interrupt))
+    {
+        return Ok(Some(outcome));
+    }
+    Ok(None)
+}
+
+fn run_switch_job<'a>(
+    index: usize,
+    options: &SchedulerOptions,
+    session: &mut WatchSession<'_>,
+    renderer: &mut FrameRenderer,
+    tick: FrameTick<'_>,
+) -> Result<InputStep<'a>> {
+    let Some(target) = session.jobs.jobs.get(index).map(|job| job.record.clone()) else {
+        return Ok(InputStep::Continue);
+    };
+    // Say what is happening before the (possibly slow) scheduler probe for the new job.
+    session.set_notice(format!(
+        "loading job {}{}",
+        target.job_id,
+        Glyphs::for_style(&session.style).ellipsis
+    ));
+    let frame = render_watch_frame_model(
+        &session.frame_model(tick.now, tick.walltime, tick.badge),
+        tick.size.0,
+        tick.size.1,
+    );
+    renderer.render(&frame.text, tick.size)?;
+    match switch_config(session, &target, options) {
+        Ok(config) => Ok(InputStep::Switch(Box::new(SessionSwitch {
+            previous_status: session.snapshot.scheduler.clone(),
+            command_hint: session.command_hint.clone(),
+            record: target,
+            config,
+        }))),
+        Err(err) => {
+            session.set_notice(format!("switch to job {} failed: {err:#}", target.job_id));
+            Ok(InputStep::Continue)
+        }
+    }
+}
+
+fn run_watch_session<'a>(
+    record: &SubmissionRecord,
+    options: &SchedulerOptions,
+    config: WatchLoopConfig<'_>,
+    events: &mut dyn WatchEventSource,
+    renderer: &mut FrameRenderer,
+) -> Result<SessionEnd<'a>> {
+    let mut session = WatchSession::new(record, config)?;
+    let worker = WatchWorker::start(&session.snapshot, &session.prefs, options)?;
+    let mut notifier = init_notifier(&session, record);
+
+    // Redraw gate: the loop wakes every input tick, but the frame only changes
+    // on worker data, log growth, input, a notice or badge change, a resize, or
+    // the per-second clock. Idle wake-ups skip formatting entirely.
+    let mut dirty = true;
+    let mut last_tail = Instant::now();
+    let mut last_replay_tick = Instant::now();
+    let mut last_walltime: Option<WalltimeProgress> = None;
+    let mut last_badge: Option<LivenessBadge> = None;
+    let mut last_now = 0u64;
+    let mut last_render_size: Option<(usize, usize)> = None;
 
     let outcome = loop {
         if let Some(signum) = pending_terminal_signal() {
@@ -428,25 +571,14 @@ fn run_watch_session<'a>(
             dirty |= session.advance_replay(replay_dt);
         }
         if let Some(worker) = &worker {
-            let had_status_error = session.status_error.is_some();
+            let had_status_error = session.notices.status_error.is_some();
             dirty |= session.apply_worker(worker.drain()?, Instant::now());
-            if had_status_error && session.status_error.is_none() {
+            if had_status_error && session.notices.status_error.is_none() {
                 // Recovery repaints every row, so nothing of the error state
                 // (or anything else that reached the terminal) survives.
                 renderer.invalidate();
             }
-            let all_ready = !session.snapshot.services.is_empty()
-                && session
-                    .snapshot
-                    .services
-                    .iter()
-                    .any(|s| s.readiness_configured == Some(true))
-                && session
-                    .snapshot
-                    .services
-                    .iter()
-                    .filter(|s| s.readiness_configured == Some(true))
-                    .all(|s| s.healthy == Some(true));
+            let all_ready = services_all_ready(&session.snapshot.services);
             let alert = session.notification_alert();
             notifier.notify_on_change(
                 &session.snapshot.scheduler.state,
@@ -483,11 +615,11 @@ fn run_watch_session<'a>(
         }
         if !was_held && session.terminal_outcome.is_some() {
             dirty = true;
-            if !session.archive_mode {
+            if !session.archive_mode
+                && let Some(run) = load_finished_run(record, None)
+            {
                 // Preserve the live history if the recorded summary cannot be read.
-                if let Some(run) = load_finished_run(record, None) {
-                    session.adopt_finished_run(run);
-                }
+                session.adopt_finished_run(run);
             }
         }
         dirty |= session.expire_transients(Instant::now());
@@ -502,135 +634,74 @@ fn run_watch_session<'a>(
             dirty = true;
         }
 
+        let tick = FrameTick {
+            now,
+            walltime: walltime.as_ref(),
+            badge: &badge,
+            size,
+        };
         if dirty {
-            dirty = draw(&mut session, renderer, now, walltime.as_ref(), &badge, size)?;
+            dirty = draw(&mut session, renderer, tick)?;
             last_render_size = Some(size);
         }
 
-        if let Some(input) = events.poll_event(INPUT_POLL_INTERVAL, session.input_mode)? {
+        if let Some(input) = events.poll_event(INPUT_POLL_INTERVAL, session.overlays.input_mode)? {
             // A key that arrives after a resize answers what is on screen
             // now: draw the current size first (which dismisses a
             // confirmation the new size cannot show) before handling it.
             let size = terminal_size();
+            let tick = FrameTick { size, ..tick };
             if last_render_size != Some(size) {
                 session.note_terminal_size(size.0, size.1);
-                draw(&mut session, renderer, now, walltime.as_ref(), &badge, size)?;
+                draw(&mut session, renderer, tick)?;
                 last_render_size = Some(size);
             }
             dirty = true;
-            match session.handle_input(input) {
-                InputEffect::None => {}
-                InputEffect::Exit(outcome) => break outcome,
-                InputEffect::Redraw => renderer.invalidate(),
+            let step = match session.handle_input(input) {
+                InputEffect::None => InputStep::Continue,
+                InputEffect::Exit(outcome) => InputStep::Exit(outcome),
+                InputEffect::Redraw => {
+                    renderer.invalidate();
+                    InputStep::Continue
+                }
                 InputEffect::Refresh => {
                     renderer.invalidate();
                     if let Some(worker) = &worker {
                         worker.refresh();
                     }
+                    InputStep::Continue
                 }
                 InputEffect::OpenPager(path) => {
-                    // Nothing drains the channel while the pager owns the
-                    // terminal, possibly for hours: pause the worker so no
-                    // backlog of snapshots builds up. Its refresh timers keep
-                    // running, so data is refreshed right after the pager.
-                    if let Some(worker) = &worker {
-                        worker.pause(true);
-                    }
-                    let pager = open_log_in_pager(&path, session.mouse_enabled);
-                    if let Some(worker) = &worker {
-                        worker.pause(false);
-                    }
-                    // A terminal error ends the loop (`?`); a failing pager
-                    // command is only a notice.
-                    if let PagerOutcome::CommandFailed(message) = pager? {
-                        session.set_notice(format!("pager: {message}"));
-                    }
-                    renderer.invalidate();
+                    run_open_pager(&path, &mut session, worker.as_ref(), renderer)?;
+                    InputStep::Continue
                 }
                 InputEffect::SetMouse(enabled) => {
                     if let Err(err) = set_mouse_capture(enabled) {
                         session.mouse_enabled = !enabled;
                         session.set_notice(format!("mouse capture: {err:#}"));
                     }
+                    InputStep::Continue
                 }
-                InputEffect::WithdrawJob => {
-                    // Paint the notice immediately and run scancel + re-probe
-                    // on a background thread so Ctrl-C and signals stay live.
-                    draw(&mut session, renderer, now, walltime.as_ref(), &badge, size)?;
-                    if let Some(worker) = &worker {
-                        worker.pause(true);
-                    }
-                    let job_id = record.job_id.clone();
-                    let scancel_bin = session.prefs.scancel_bin.clone();
-                    let probe_options = options.clone();
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    std::thread::spawn(move || {
-                        let outcome = withdraw_queued_job(&job_id, &scancel_bin, &probe_options);
-                        let _ = tx.send(outcome);
-                    });
-                    let interrupted = loop {
-                        if let Some(signum) = pending_terminal_signal() {
-                            if let Some(worker) = &worker {
-                                worker.pause(false);
-                            }
-                            return Err(anyhow::Error::new(WatchTerminatedBySignal { signum }));
-                        }
-                        match rx.try_recv() {
-                            Ok(result) => {
-                                session.report_withdrawal(result);
-                                break false;
-                            }
-                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                                session.set_notice("withdraw interrupted before Slurm replied");
-                                break false;
-                            }
-                            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                        }
-                        if events.poll_interrupt(Duration::from_millis(25))? {
-                            break true;
-                        }
-                    };
-                    if let Some(worker) = &worker {
-                        worker.pause(false);
-                        worker.refresh();
-                    }
-                    if interrupted
-                        && let InputEffect::Exit(outcome) =
-                            session.handle_input(WatchInput::Normal(WatchKey::Interrupt))
-                    {
-                        break outcome;
-                    }
-                }
+                InputEffect::WithdrawJob => match run_withdraw_job(
+                    record,
+                    options,
+                    &mut session,
+                    worker.as_ref(),
+                    events,
+                    renderer,
+                    tick,
+                )? {
+                    Some(outcome) => InputStep::Exit(outcome),
+                    None => InputStep::Continue,
+                },
                 InputEffect::SwitchJob(index) => {
-                    let Some(target) = session.jobs.get(index).map(|job| job.record.clone()) else {
-                        continue;
-                    };
-                    // Say what is happening before the (possibly slow)
-                    // scheduler probe for the new job.
-                    session.set_notice(format!(
-                        "loading job {}{}",
-                        target.job_id,
-                        Glyphs::for_style(&session.style).ellipsis
-                    ));
-                    let frame = render_watch_frame_model(
-                        &session.frame_model(now, walltime.as_ref(), &badge),
-                        size.0,
-                        size.1,
-                    );
-                    renderer.render(&frame.text, size)?;
-                    match switch_config(&session, &target, options) {
-                        Ok(config) => {
-                            return Ok(SessionEnd::Switch(Box::new(SessionSwitch {
-                                previous_status: session.snapshot.scheduler.clone(),
-                                command_hint: session.command_hint.clone(),
-                                record: target,
-                                config,
-                            })));
-                        }
-                        Err(err) => session
-                            .set_notice(format!("switch to job {} failed: {err:#}", target.job_id)),
-                    }
+                    run_switch_job(index, options, &mut session, renderer, tick)?
                 }
+            };
+            match step {
+                InputStep::Continue => {}
+                InputStep::Exit(outcome) => break outcome,
+                InputStep::Switch(switch) => return Ok(SessionEnd::Switch(switch)),
             }
         }
     };

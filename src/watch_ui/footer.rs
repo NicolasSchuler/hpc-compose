@@ -1,7 +1,7 @@
 //! Queue information, status and keyboard shortcuts.
 
 use super::actions::{StopMode, stop_mode};
-use super::input::{InputMode, PaneFocus};
+use super::input::{ActiveOverlay, BodyView, InputMode, PaneFocus};
 use super::logs::count_log_matches;
 use super::model::{WatchFrameModel, job_is_queued};
 use super::preferences::QuitAction;
@@ -47,7 +47,7 @@ pub(super) fn estimated_start_label(start: &str, now: u64) -> String {
 /// `showing state from 12s ago` while a runtime-state read fails, else
 /// `showing last known state`.
 pub(super) fn last_known_state(m: &WatchFrameModel<'_>) -> String {
-    match m.state_age_seconds {
+    match m.status.state_age_seconds {
         Some(age) => format!("showing state from {} ago", format_compact_duration(age)),
         None => "showing last known state".to_string(),
     }
@@ -64,9 +64,9 @@ pub(super) fn footer_rows(
 ) -> Vec<String> {
     let status = footer_status(m, g).filter(|_| {
         !(error_shown_above
-            && m.notice.is_none()
+            && m.status.notice.is_none()
             && matches!(
-                m.input_mode,
+                m.overlays.input_mode,
                 InputMode::Normal | InputMode::CopyMenu | InputMode::JobPicker
             ))
     });
@@ -86,28 +86,30 @@ pub(super) fn footer_rows(
 /// The footer status line: an open prompt, a transient notice, or an error.
 pub(super) fn footer_status(m: &WatchFrameModel<'_>, g: &Glyphs) -> Option<String> {
     let style = &m.style;
-    match m.input_mode {
+    match m.overlays.input_mode {
         // The dialog says what happens and which keys answer it.
         InputMode::Confirm(_) => return None,
         InputMode::Search => {
             return Some(format!(
                 "{} {}{}",
                 style.heading("filter services:"),
-                sanitize_plain_text(m.search_buffer),
+                sanitize_plain_text(m.overlays.search_buffer),
                 g.caret
             ));
         }
         InputMode::LogSearch => {
             let count = m
-                .log_query
+                .logs
+                .query
                 .map(|query| {
-                    count_log_matches(m.log_lines, query) + count_log_matches(m.log_partials, query)
+                    count_log_matches(m.logs.lines, query)
+                        + count_log_matches(m.logs.partials, query)
                 })
                 .unwrap_or(0);
             return Some(format!(
                 "{} {}{}  {}",
                 style.heading("find in logs:"),
-                sanitize_plain_text(m.search_buffer),
+                sanitize_plain_text(m.overlays.search_buffer),
                 g.caret,
                 style.muted(&format!(
                     "{count} matching line{}",
@@ -118,10 +120,10 @@ pub(super) fn footer_status(m: &WatchFrameModel<'_>, g: &Glyphs) -> Option<Strin
         InputMode::Normal | InputMode::CopyMenu | InputMode::JobPicker => {}
     }
     // Only the glyph carries the tone; the text stays plain.
-    if let Some(notice) = m.notice {
+    if let Some(notice) = m.status.notice {
         return Some(sanitize_plain_text(notice).into_owned());
     }
-    m.error_banner.as_deref().map(|error| {
+    m.status.error_banner.as_deref().map(|error| {
         format!(
             "{} {} {} {} {} Ctrl-L retry",
             style.danger(g.warn),
@@ -175,7 +177,7 @@ fn footer_keys(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
             .collect::<Vec<_>>();
         fit_segments(&owned, "  ", width, g, style)
     };
-    match m.input_mode {
+    match m.overlays.input_mode {
         InputMode::Confirm(_) => return simple(&["Ctrl-C quit"]),
         InputMode::Search | InputMode::LogSearch => {
             return simple(&[
@@ -190,30 +192,34 @@ fn footer_keys(m: &WatchFrameModel<'_>, g: &Glyphs, width: usize) -> String {
         InputMode::JobPicker => return simple(&["j/k move", "Enter switch", "Esc close"]),
         InputMode::Normal => {}
     }
-    if m.show_help {
+    if m.overlays.help_open {
         return simple(&["? close help", "Esc close", quit]);
     }
-    if m.show_evidence {
-        return simple(&["v close quality", "Esc close", "y copy menu", quit]);
+    match m.overlays.active_overlay {
+        ActiveOverlay::Evidence => {
+            return simple(&["v close quality", "Esc close", "y copy menu", quit]);
+        }
+        ActiveOverlay::Files => {
+            return simple(&["F close files", "Esc close", "y copy menu", quit]);
+        }
+        ActiveOverlay::None => {}
     }
-    if m.show_files {
-        return simple(&["F close files", "Esc close", "y copy menu", quit]);
-    }
-    if m.show_dag {
-        return simple(&["D close DAG", "Esc close", "j/k service", quit]);
-    }
-    if m.show_detail {
-        return simple(&["Esc back", "j/k service", "y copy menu", "L pager", quit]);
+    match m.overlays.body_view {
+        BodyView::Dag => return simple(&["D close DAG", "Esc close", "j/k service", quit]),
+        BodyView::ServiceDetail => {
+            return simple(&["Esc back", "j/k service", "y copy menu", "L pager", quit]);
+        }
+        BodyView::Panes => {}
     }
 
     // Categorized keycaps; help and quit stay pinned to the right edge.
     let arrows = g.nav_vertical;
     let failed = m.snapshot.scheduler.failed;
     let mut nav: Vec<(&str, &str)> = Vec::new();
-    if m.jobs.len() >= 2 {
+    if m.jobs.jobs.len() >= 2 {
         nav.push(("< >", "job"));
     }
-    if m.focus == PaneFocus::Logs {
+    if m.overlays.focus == PaneFocus::Logs {
         nav.extend([(arrows, "scroll"), ("f", "find"), ("e/E", "error")]);
     } else {
         nav.push((arrows, "svc"));

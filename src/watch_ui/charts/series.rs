@@ -194,18 +194,19 @@ pub(super) struct ChartView<'a> {
 
 /// What the telemetry charts show for the selected window (`t`).
 pub(super) fn chart_view<'a>(m: &'a WatchFrameModel<'_>) -> ChartView<'a> {
-    let history: Cow<'a, [TelemetryTickSample]> = if m.telemetry_history.is_empty() {
+    let history: Cow<'a, [TelemetryTickSample]> = if m.telemetry.history.is_empty() {
         Cow::Owned(
             m.telemetry
+                .current
                 .map(WatchTelemetry::to_tick_sample)
                 .into_iter()
                 .collect(),
         )
     } else {
-        Cow::Borrowed(m.telemetry_history)
+        Cow::Borrowed(m.telemetry.history)
     };
     let sampler = sampler_interval_seconds(m);
-    let origin = match m.finished {
+    let origin = match m.telemetry.finished {
         Some(run) => Some(run.t0_unix),
         None => live_chart_origin(m.snapshot, &history),
     };
@@ -214,8 +215,8 @@ pub(super) fn chart_view<'a>(m: &'a WatchFrameModel<'_>) -> ChartView<'a> {
         .rev()
         .find_map(TelemetryTickSample::newest_at);
     let tick = sampler.unwrap_or_else(|| telemetry_history_interval(&history, None));
-    let settled = m.finished.is_some() || m.archive_mode || m.snapshot.scheduler.terminal;
-    let end_unix = match m.finished {
+    let settled = m.telemetry.finished.is_some() || m.archive_mode || m.snapshot.scheduler.terminal;
+    let end_unix = match m.telemetry.finished {
         Some(run) => Some(run.t_end_unix.max(newest.unwrap_or(0))),
         None => newest.map(|newest| {
             let end = newest + tick;
@@ -227,7 +228,7 @@ pub(super) fn chart_view<'a>(m: &'a WatchFrameModel<'_>) -> ChartView<'a> {
             }
         }),
     };
-    match m.telemetry_window.span_seconds() {
+    match m.telemetry.window.span_seconds() {
         None => {
             let interval = telemetry_history_interval(&history, sampler);
             let offsets = history_offsets_from(&history, interval, origin);
@@ -248,10 +249,10 @@ pub(super) fn chart_view<'a>(m: &'a WatchFrameModel<'_>) -> ChartView<'a> {
         Some(window) => {
             let end = end_unix.unwrap_or(m.now);
             let start = end.saturating_sub(window).max(origin.unwrap_or(0));
-            let source: &[TelemetryTickSample] = if m.telemetry_recent.is_empty() {
+            let source: &[TelemetryTickSample] = if m.telemetry.recent.is_empty() {
                 &history
             } else {
-                m.telemetry_recent
+                m.telemetry.recent
             };
             let samples = source
                 .iter()

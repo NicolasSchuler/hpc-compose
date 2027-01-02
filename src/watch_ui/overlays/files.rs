@@ -145,7 +145,7 @@ pub(in crate::watch_ui) fn overlay_files_drawer(
     let mut commands = Vec::new();
     let mut content = Vec::new();
     let mut right = String::new();
-    match m.files {
+    match m.overlays.files {
         None => content.push(style.muted("no file inventory loaded")),
         Some(inventory) => {
             let total = inventory.entries.len() + inventory.omitted_artifact_files;
@@ -258,7 +258,7 @@ pub(in crate::watch_ui) fn overlay_files_drawer(
         content.push(style.heading("Commands (y opens the copy menu)"));
         content.extend(commands);
     }
-    let (content, scroll) = scrolled_rows(content, rows, m.overlay_scroll, g, style);
+    let (content, scroll) = scrolled_rows(content, rows, m.overlays.scroll, g, style);
     let title = style.heading(&format!(
         "Files, Artifacts & Logs {} job {}",
         g.dot,

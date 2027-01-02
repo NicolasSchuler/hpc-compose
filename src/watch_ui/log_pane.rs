@@ -68,7 +68,7 @@ pub(super) fn render_logs_pane(
     } else {
         (width, height - 1)
     };
-    let total_lines = m.log_lines.len() + m.log_partials.len();
+    let total_lines = m.logs.lines.len() + m.logs.partials.len();
     let gutter = if opts.rail { 2 } else { 0 };
     let text_width = content_width.saturating_sub(gutter).max(1);
     let row_layout = LogRowLayout {
@@ -94,7 +94,7 @@ pub(super) fn render_logs_pane(
         } else {
             body.push(fit_line(
                 &style.muted(&empty_log_message(
-                    m.log_view_mode,
+                    m.logs.view_mode,
                     selected,
                     m.archive_mode,
                 )),
@@ -112,7 +112,7 @@ pub(super) fn render_logs_pane(
         }
     } else {
         let rows = log_display_rows(m, text_width);
-        clipped = !m.log_wrap
+        clipped = !m.logs.wrap
             && rows
                 .iter()
                 .any(|row| visible_width(&strip_ansi(&row.text)) > text_width);
@@ -130,8 +130,8 @@ pub(super) fn render_logs_pane(
             view.end_line = rows[start + visible - 1].line + 1;
         }
         let matching = |index: usize| {
-            m.log_query.is_some_and(|query| {
-                line_matches_query(log_line_at(m.log_lines, m.log_partials, index), query)
+            m.logs.query.is_some_and(|query| {
+                line_matches_query(log_line_at(m.logs.lines, m.logs.partials, index), query)
             })
         };
         for row in &rows[start..start + visible] {
@@ -158,7 +158,7 @@ pub(super) fn render_logs_pane(
                 PanelChrome {
                     title: &title,
                     right: "",
-                    focused: m.focus == PaneFocus::Logs,
+                    focused: m.overlays.focus == PaneFocus::Logs,
                 },
                 body,
                 opts.size,
@@ -183,11 +183,11 @@ fn paused_start_row(
     max_scroll: usize,
 ) -> usize {
     let last_start = rows.len() - visible;
-    if m.follow_logs {
+    if m.logs.follow {
         return last_start;
     }
-    let Some(anchor) = m.log_anchor else {
-        return last_start - m.log_scroll.min(max_scroll);
+    let Some(anchor) = m.logs.anchor else {
+        return last_start - m.logs.scroll.min(max_scroll);
     };
     let first_row_of = |line: usize| {
         rows.iter()
@@ -200,7 +200,7 @@ fn paused_start_row(
         .take_while(|row| row.line == anchor.line)
         .count();
     let mut start = line_start + anchor.row.min(line_rows.saturating_sub(1));
-    if let Some(cursor) = m.log_cursor {
+    if let Some(cursor) = m.logs.cursor {
         let cursor_row = first_row_of(cursor);
         if cursor_row >= start + visible.max(1) {
             start = cursor_row + 1 - visible.max(1);
@@ -212,9 +212,9 @@ fn paused_start_row(
 }
 
 fn log_display_rows<'a>(m: &'a WatchFrameModel<'_>, text_width: usize) -> Vec<DisplayRow<'a>> {
-    let mut rows = Vec::with_capacity(m.log_lines.len() + m.log_partials.len());
-    for (index, line) in m.log_lines.iter().chain(m.log_partials).enumerate() {
-        if m.log_wrap {
+    let mut rows = Vec::with_capacity(m.logs.lines.len() + m.logs.partials.len());
+    for (index, line) in m.logs.lines.iter().chain(m.logs.partials).enumerate() {
+        if m.logs.wrap {
             let plain = strip_ansi(line);
             for (segment_index, segment) in wrap_cells(&plain, text_width).into_iter().enumerate() {
                 rows.push(DisplayRow {
@@ -246,13 +246,13 @@ fn render_log_row(
     let style = &m.style;
     let plain = strip_ansi(&row.text);
     let severity = if row.first {
-        let full_line = log_line_at(m.log_lines, m.log_partials, row.line);
-        log_severity(skip_cells(&strip_ansi(full_line), m.log_prefix_cells))
+        let full_line = log_line_at(m.logs.lines, m.logs.partials, row.line);
+        log_severity(skip_cells(&strip_ansi(full_line), m.logs.prefix_cells))
     } else {
         None
     };
-    let is_cursor = row.first && m.log_cursor == Some(row.line);
-    let query = m.log_query.filter(|query| !query.is_empty());
+    let is_cursor = row.first && m.logs.cursor == Some(row.line);
+    let query = m.logs.query.filter(|query| !query.is_empty());
 
     let content: String = if let Some(highlighted) =
         query.and_then(|query| highlight_matches(&plain, query, style))
@@ -303,7 +303,7 @@ fn log_pane_title(
     ctx: LogTitleContext<'_>,
 ) -> String {
     let style = &m.style;
-    let name = match m.log_view_mode {
+    let name = match m.logs.view_mode {
         LogViewMode::All => "all services".to_string(),
         LogViewMode::Selected => selected
             .map(|service| sanitize_plain_text(&service.service_name).into_owned())
@@ -312,12 +312,12 @@ fn log_pane_title(
     let title = pane_title(
         style,
         &format!("Logs {} {name}", g.dot),
-        m.focus == PaneFocus::Logs,
+        m.overlays.focus == PaneFocus::Logs,
     );
     let mut parts = vec![title];
     // A replay's log never grows: its bottom is the end of the recording,
     // not a live tail being followed.
-    parts.push(match (m.archive_mode, m.follow_logs) {
+    parts.push(match (m.archive_mode, m.logs.follow) {
         (true, true) => style.muted("END OF RECORDED LOG"),
         (true, false) => style.warning("SCROLLED"),
         (false, true) => style.success("FOLLOW"),
@@ -326,13 +326,13 @@ fn log_pane_title(
     // Each poll appends what every log gained since the last one, service
     // by service: adjacent merged lines need not be in time order.
     let order_note = parts.len();
-    if m.log_view_mode == LogViewMode::All {
+    if m.logs.view_mode == LogViewMode::All {
         parts.push(style.muted(MERGED_ORDER_NOTE));
     }
-    if !m.follow_logs && m.unseen_while_paused > 0 {
-        parts.push(style.warning(&format!("+{} new", m.unseen_while_paused)));
+    if !m.logs.follow && m.logs.unseen_while_paused > 0 {
+        parts.push(style.warning(&format!("+{} new", m.logs.unseen_while_paused)));
     }
-    if m.log_wrap {
+    if m.logs.wrap {
         parts.push("WRAP".to_string());
     } else if ctx.clipped {
         parts.push(style.muted("w wrap"));
@@ -346,9 +346,9 @@ fn log_pane_title(
             ctx.total_lines
         )));
     }
-    if let Some(query) = m.log_query.filter(|query| !query.is_empty()) {
+    if let Some(query) = m.logs.query.filter(|query| !query.is_empty()) {
         let count =
-            count_log_matches(m.log_lines, query) + count_log_matches(m.log_partials, query);
+            count_log_matches(m.logs.lines, query) + count_log_matches(m.logs.partials, query);
         parts.push(style.info(&format!(
             "/{} {count} match{}",
             sanitize_plain_text(query),
@@ -364,7 +364,7 @@ fn log_pane_title(
     let fits = |parts: &[String]| {
         visible_width(&parts[..=order_note].join("  ")) + frame_cells <= ctx.width
     };
-    if m.log_view_mode == LogViewMode::All && !fits(&parts) {
+    if m.logs.view_mode == LogViewMode::All && !fits(&parts) {
         parts[order_note] = style.muted(MERGED_ORDER_NOTE_SHORT);
         if !fits(&parts) {
             parts.remove(order_note);
@@ -400,7 +400,7 @@ fn queued_panel_lines(
 ) -> Vec<String> {
     let prose_width = width.saturating_sub(2).max(1);
     let mut text = vec![String::new()];
-    text.extend(request_lines(m.requested_resources, g, width));
+    text.extend(request_lines(m.telemetry.requested_resources, g, width));
     for line in wrap_words("Logs appear here when the job starts.", prose_width) {
         text.push(format!("  {line}"));
     }

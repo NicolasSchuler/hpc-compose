@@ -174,8 +174,9 @@ pub(super) fn data_state_badge(m: &WatchFrameModel<'_>, g: &Glyphs) -> String {
     }
     let delayed =
         |detail: String| style.warning(&format!("{} DELAYED {} {detail}", g.delayed, g.dot));
-    let age = m.liveness.and_then(|badge| badge.data_age_seconds);
+    let age = m.status.liveness.and_then(|badge| badge.data_age_seconds);
     if let Some(badge) = m
+        .status
         .liveness
         .filter(|badge| matches!(badge.state, LivenessState::Failed { .. }))
     {
@@ -186,7 +187,7 @@ pub(super) fn data_state_badge(m: &WatchFrameModel<'_>, g: &Glyphs) -> String {
         return delayed(detail);
     }
     // The newest runtime-state read failed: the services shown are older.
-    if let Some(age) = m.state_age_seconds {
+    if let Some(age) = m.status.state_age_seconds {
         return delayed(format!(
             "state {} old {} read failed",
             format_compact_duration(age),
@@ -201,11 +202,11 @@ pub(super) fn data_state_badge(m: &WatchFrameModel<'_>, g: &Glyphs) -> String {
         };
         return style.muted(&format!("{} FINAL {} {outcome}", g.final_state, g.dot));
     }
-    let age = match m.liveness.map(|badge| &badge.state) {
+    let age = match m.status.liveness.map(|badge| &badge.state) {
         Some(LivenessState::Waiting) | None => {
             return delayed(format!(
                 "waiting for {}",
-                m.liveness.map_or("state", |badge| badge.label)
+                m.status.liveness.map_or("state", |badge| badge.label)
             ));
         }
         Some(LivenessState::Ok { age_seconds }) => Some(*age_seconds),
@@ -245,17 +246,18 @@ pub(super) fn data_state_badge(m: &WatchFrameModel<'_>, g: &Glyphs) -> String {
 /// Seconds since the newest telemetry reading (a stats refresh or a sampler
 /// tick) of a running job; `None` without one or once the job ended.
 pub(super) fn metrics_age_seconds(m: &WatchFrameModel<'_>) -> Option<u64> {
-    if m.archive_mode || m.finished.is_some() || m.snapshot.scheduler.terminal {
+    if m.archive_mode || m.telemetry.finished.is_some() || m.snapshot.scheduler.terminal {
         return None;
     }
-    let refresh = m.telemetry.and_then(|telemetry| {
+    let refresh = m.telemetry.current.and_then(|telemetry| {
         telemetry
             .sampled_at
             .map(|at| m.now.saturating_sub(at))
             .or(telemetry.sample_age_seconds)
     });
     let tick = m
-        .telemetry_recent
+        .telemetry
+        .recent
         .iter()
         .rev()
         .filter(|tick| !tick.is_gap())
