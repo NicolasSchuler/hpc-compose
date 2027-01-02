@@ -59,6 +59,33 @@ pub(crate) fn write(
     }
 }
 
+/// Opens `path` for appending (`O_CREAT | O_APPEND`), creating it with
+/// owner-only `0o600` permissions and tightening any pre-existing file to
+/// `0o600` on Unix.
+///
+/// Use this for append-only logs or JSONL records that may carry private
+/// notes on shared filesystems. On non-Unix targets this opens with
+/// `create(true).append(true)`.
+pub(crate) fn open_append_owner_only(path: impl AsRef<Path>) -> io::Result<fs::File> {
+    let path = path.as_ref();
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Force owner-only permissions even if the file pre-existed with looser
+        // mode bits, since OpenOptions::mode only applies on creation.
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
 /// Creates a new file at `path` and writes `contents`, refusing to replace or
 /// follow any pre-existing entry.
 ///
@@ -645,6 +672,49 @@ mod tests {
         write(&path, b"secret", true).expect("write");
         let mode = fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "restricted write must be owner-only");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_append_owner_only_creates_and_tightens_to_0600() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let created = dir.path().join("notes.jsonl");
+        let mut file = open_append_owner_only(&created).expect("create append file");
+        writeln!(file, "first").expect("write first");
+        drop(file);
+        let mode = fs::metadata(&created).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "newly created append file must be owner-only");
+
+        let mut file = open_append_owner_only(&created).expect("reopen append file");
+        writeln!(file, "second").expect("write second");
+        drop(file);
+        assert_eq!(
+            fs::read_to_string(&created).expect("read"),
+            "first\nsecond\n"
+        );
+
+        let preexisting = dir.path().join("loose.jsonl");
+        fs::write(&preexisting, "existing\n").expect("seed");
+        fs::set_permissions(&preexisting, fs::Permissions::from_mode(0o644)).expect("seed mode");
+        let mut file = open_append_owner_only(&preexisting).expect("tighten append file");
+        writeln!(file, "appended").expect("write appended");
+        drop(file);
+        let mode = fs::metadata(&preexisting)
+            .expect("meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "pre-existing append file must be tightened to 0o600"
+        );
+        assert_eq!(
+            fs::read_to_string(&preexisting).expect("read"),
+            "existing\nappended\n"
+        );
     }
 
     #[cfg(unix)]

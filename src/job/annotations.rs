@@ -11,7 +11,7 @@
 //!   reference fails deterministic verification and is quarantined by renderers.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 
@@ -221,10 +221,7 @@ pub fn append_annotation_jsonl(path: &Path, record: &JobAnnotationRecord) -> Res
             .with_context(|| format!("failed to create annotations dir {}", parent.display()))?;
     }
     let line = serde_json::to_string(record).context("failed to serialize annotation record")?;
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
+    let mut file = crate::secure_io::open_append_owner_only(path)
         .with_context(|| format!("failed to open annotations file {}", path.display()))?;
     writeln!(file, "{line}")
         .with_context(|| format!("failed to append annotation to {}", path.display()))?;
@@ -940,6 +937,36 @@ mod tests {
         assert_eq!(ProvenanceClass::Declared.as_str(), "declared");
         assert_eq!(ProvenanceClass::AppReported.as_str(), "app_reported");
         assert_eq!(ProvenanceClass::Inferred.as_str(), "inferred");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn append_annotation_jsonl_enforces_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let path = tmp.path().join("annotations.jsonl");
+        let first = sample_triage_record("First note [ref:energy].");
+        append_annotation_jsonl(&path, &first).expect("append first");
+        let created_mode = fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(
+            created_mode, 0o600,
+            "new annotations.jsonl must be created with owner-only 0o600 permissions"
+        );
+
+        // Simulate a pre-existing world-readable file and verify append tightens it.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("loosen mode");
+        let second = sample_triage_record("Second note [ref:energy].");
+        append_annotation_jsonl(&path, &second).expect("append second");
+        let tightened_mode = fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(
+            tightened_mode, 0o600,
+            "pre-existing annotations.jsonl must be tightened to 0o600 on append"
+        );
+
+        let (loaded, skipped) = load_annotations_jsonl(&path).expect("load both");
+        assert_eq!(skipped, 0);
+        assert_eq!(loaded, vec![first, second]);
     }
 
     #[test]
