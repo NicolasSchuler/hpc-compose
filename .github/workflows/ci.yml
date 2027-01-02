@@ -470,6 +470,20 @@ jobs:
         with:
           tool: nextest@${{ env.CARGO_NEXTEST_VERSION }}
 
+      - name: Ensure Bash 4+ for rendered sbatch tests
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          set -euo pipefail
+          for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash)"; do
+            if [ -x "$candidate" ] && "$candidate" -c 'declare -A h=([x]=y)' >/dev/null 2>&1; then
+              exit 0
+            fi
+          done
+          brew install bash
+
       - name: Run authoring-focused tests
         run: cargo test --workspace --locked --test cli_authoring --test project_contracts
 
