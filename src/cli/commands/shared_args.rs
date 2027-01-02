@@ -16,6 +16,7 @@ pub(crate) const TOOL_OVERRIDES_HEADING: &str = "Tool overrides";
 /// Container runtime executable overrides (`enroot`, `apptainer`, `singularity`).
 #[derive(Debug, Default, Clone, clap::Args)]
 pub struct ContainerBinArgs {
+    /// Path to the `enroot` executable.
     #[arg(
         long,
         value_name = "PATH",
@@ -23,6 +24,7 @@ pub struct ContainerBinArgs {
         help = "Path to the enroot executable (default: enroot)"
     )]
     pub enroot_bin: Option<String>,
+    /// Path to the `apptainer` executable.
     #[arg(
         long,
         value_name = "PATH",
@@ -30,6 +32,7 @@ pub struct ContainerBinArgs {
         help = "Path to the apptainer executable (default: apptainer)"
     )]
     pub apptainer_bin: Option<String>,
+    /// Path to the `singularity` executable.
     #[arg(
         long,
         value_name = "PATH",
@@ -68,6 +71,7 @@ impl ContainerBinArgs {
 /// Slurm submission executable overrides (`sbatch`, `srun`).
 #[derive(Debug, Default, Clone, clap::Args)]
 pub struct SlurmSubmitBinArgs {
+    /// Path to the `sbatch` executable.
     #[arg(
         long,
         value_name = "PATH",
@@ -75,6 +79,7 @@ pub struct SlurmSubmitBinArgs {
         help = "Path to the sbatch executable (default: sbatch)"
     )]
     pub sbatch_bin: Option<String>,
+    /// Path to the `srun` executable.
     #[arg(
         long,
         value_name = "PATH",
@@ -99,6 +104,7 @@ impl SlurmSubmitBinArgs {
 /// Slurm scheduler query executable overrides (`squeue`, `sacct`).
 #[derive(Debug, Default, Clone, clap::Args)]
 pub struct SlurmQueryBinArgs {
+    /// Path to the `squeue` executable.
     #[arg(
         long,
         value_name = "PATH",
@@ -106,6 +112,7 @@ pub struct SlurmQueryBinArgs {
         help = "Path to the squeue executable (default: squeue)"
     )]
     pub squeue_bin: Option<String>,
+    /// Path to the `sacct` executable.
     #[arg(
         long,
         value_name = "PATH",
@@ -140,6 +147,7 @@ impl SlurmQueryBinArgs {
 /// Global tool overrides scoped to `doctor` and all `doctor <subcommand>` invocations.
 #[derive(Debug, Default, Clone, clap::Args)]
 pub struct DoctorBinArgs {
+    /// Path to the `sbatch` executable.
     #[arg(
         long,
         global = true,
@@ -148,6 +156,7 @@ pub struct DoctorBinArgs {
         help = "Path to the sbatch executable (default: sbatch)"
     )]
     pub sbatch_bin: Option<String>,
+    /// Path to the `srun` executable.
     #[arg(
         long,
         global = true,
@@ -156,6 +165,7 @@ pub struct DoctorBinArgs {
         help = "Path to the srun executable (default: srun)"
     )]
     pub srun_bin: Option<String>,
+    /// Path to the `scontrol` executable.
     #[arg(
         long,
         global = true,
@@ -164,6 +174,7 @@ pub struct DoctorBinArgs {
         help = "Path to the scontrol executable (default: scontrol)"
     )]
     pub scontrol_bin: Option<String>,
+    /// Path to the `enroot` executable.
     #[arg(
         long,
         global = true,
@@ -172,6 +183,7 @@ pub struct DoctorBinArgs {
         help = "Path to the enroot executable (default: enroot)"
     )]
     pub enroot_bin: Option<String>,
+    /// Path to the `apptainer` executable.
     #[arg(
         long,
         global = true,
@@ -180,6 +192,7 @@ pub struct DoctorBinArgs {
         help = "Path to the apptainer executable (default: apptainer)"
     )]
     pub apptainer_bin: Option<String>,
+    /// Path to the `singularity` executable.
     #[arg(
         long,
         global = true,
@@ -210,32 +223,38 @@ impl DoctorBinArgs {
 /// `run`, and `notebook`.
 #[derive(Debug, Default, clap::Args)]
 pub struct RuntimeLaunchArgs {
+    /// Keep failed preparation state on disk for later inspection.
     #[arg(
         long,
         help_heading = LAUNCH_HEADING,
         help = "Keep failed preparation state on disk for later inspection"
     )]
     pub keep_failed_prep: bool,
+    /// Skip image import and prepare reuse checks.
     #[arg(
         long,
         help_heading = LAUNCH_HEADING,
         help = "Skip image import and prepare reuse checks"
     )]
     pub skip_prepare: bool,
+    /// Refresh imported and prepared artifacts before running.
     #[arg(
         long,
         help_heading = LAUNCH_HEADING,
         help = "Refresh imported and prepared artifacts before running"
     )]
     pub force_rebuild: bool,
+    /// Skip host and cluster preflight checks while keeping static findings.
     #[arg(
         long,
         help_heading = LAUNCH_HEADING,
         help = "Skip host and cluster preflight checks; up still reports static findings"
     )]
     pub no_preflight: bool,
+    /// Container runtime executable overrides.
     #[command(flatten)]
     pub container_bins: ContainerBinArgs,
+    /// Path to the `huggingface-cli` executable used by `hf://` stage-in.
     #[arg(
         long,
         value_name = "PATH",
@@ -259,6 +278,7 @@ impl RuntimeLaunchArgs {
 /// Shared `--job-id` and `--archive-root` flags for tracked-job inspection commands.
 #[derive(Debug, Default, clap::Args)]
 pub struct TrackedJobTargetArgs {
+    /// Tracked Slurm job id to inspect instead of the latest submission.
     #[arg(
         long,
         value_name = "JOB_ID",
@@ -266,6 +286,7 @@ pub struct TrackedJobTargetArgs {
         help = "Tracked Slurm job id to inspect instead of the latest recorded submission"
     )]
     pub job_id: Option<String>,
+    /// Read-only unpacked archive directory to inspect offline.
     #[arg(
         long,
         value_name = "DIR",
@@ -279,18 +300,25 @@ pub struct TrackedJobTargetArgs {
 /// Shared ephemeral Slurm allocation resource flags for `run`, `notebook`, and `shell`.
 #[derive(Debug, Default, clap::Args)]
 pub struct EphemeralResourceArgs {
+    /// Settings resource profile to apply.
     #[arg(long, value_name = "NAME", help = "Settings resource profile to apply")]
     pub resources: Option<String>,
+    /// Slurm time limit override.
     #[arg(long, value_name = "TIME", help = "Slurm time limit")]
     pub time: Option<String>,
+    /// Slurm memory request override.
     #[arg(long, value_name = "MEM", help = "Slurm memory request")]
     pub mem: Option<String>,
+    /// Slurm CPUs per task override.
     #[arg(long, value_name = "N", help = "Slurm CPUs per task")]
     pub cpus_per_task: Option<u32>,
+    /// Slurm GPU count override.
     #[arg(long, value_name = "N", help = "Slurm GPU count")]
     pub gpus: Option<u32>,
+    /// Slurm partition override.
     #[arg(long, value_name = "PARTITION", help = "Slurm partition")]
     pub partition: Option<String>,
+    /// Environment variables forwarded into the container (`KEY=VALUE`).
     #[arg(
         long = "env",
         value_name = "KEY=VALUE",
@@ -322,12 +350,14 @@ impl EphemeralResourceArgs {
 /// Shared SSHSIG signing and verification flags for `artifacts` and `jobs export`.
 #[derive(Debug, Default, clap::Args)]
 pub struct ArtifactSigningArgs {
+    /// Sign exported checksum manifests with SSHSIG.
     #[arg(
         long,
         conflicts_with = "verify",
         help = "Sign exported checksum manifests with SSHSIG (smart SSH key auto-discovery)"
     )]
     pub sign: bool,
+    /// Explicit SSH signing key path for `--sign`.
     #[arg(
         long,
         value_name = "PATH",
@@ -335,6 +365,7 @@ pub struct ArtifactSigningArgs {
         help = "Explicit SSH signing key path for --sign"
     )]
     pub sign_key: Option<PathBuf>,
+    /// OpenSSH public key path or inline key for fail-closed SSHSIG verification.
     #[arg(
         long,
         value_name = "PUB_OR_STR",
@@ -342,6 +373,7 @@ pub struct ArtifactSigningArgs {
         help = "Verify detached SSHSIG signatures against this OpenSSH public key path or inline key (implies fail-closed)"
     )]
     pub verify_key: Option<String>,
+    /// OpenSSH `allowed_signers` file for fail-closed SSHSIG verification.
     #[arg(
         long,
         value_name = "FILE",
@@ -358,6 +390,7 @@ pub struct ArtifactSigningArgs {
 /// delegation semantics, so it keeps its own field rather than flattening this.)
 #[derive(Debug, Default, clap::Args)]
 pub struct RemoteArgs {
+    /// Delegate execution to the login node's staged checkout over SSH.
     #[arg(
         long,
         value_name = "HOST",
@@ -374,6 +407,7 @@ pub struct RemoteArgs {
 /// hpc-workspace tool-path overrides shared by every `workspace` subcommand.
 #[derive(Debug, clap::Args)]
 pub struct WorkspaceToolArgs {
+    /// Path to the `ws_find` executable.
     #[arg(
         long,
         value_name = "PATH",
@@ -382,6 +416,7 @@ pub struct WorkspaceToolArgs {
         help = "Path to the ws_find executable"
     )]
     pub ws_find_bin: String,
+    /// Path to the `ws_allocate` executable.
     #[arg(
         long,
         value_name = "PATH",
@@ -390,6 +425,7 @@ pub struct WorkspaceToolArgs {
         help = "Path to the ws_allocate executable"
     )]
     pub ws_allocate_bin: String,
+    /// Path to the `ws_extend` executable.
     #[arg(
         long,
         value_name = "PATH",
@@ -398,6 +434,7 @@ pub struct WorkspaceToolArgs {
         help = "Path to the ws_extend executable"
     )]
     pub ws_extend_bin: String,
+    /// Path to the `ws_release` executable.
     #[arg(
         long,
         value_name = "PATH",
@@ -406,6 +443,7 @@ pub struct WorkspaceToolArgs {
         help = "Path to the ws_release executable"
     )]
     pub ws_release_bin: String,
+    /// Path to the `ws_list` executable.
     #[arg(
         long,
         value_name = "PATH",

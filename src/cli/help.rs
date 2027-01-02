@@ -1,3 +1,6 @@
+//! Shared CLI help text, workflow group tables, exit-code descriptions, and
+//! curated command examples.
+
 use std::fmt::Write as _;
 
 use clap::builder::StyledStr;
@@ -857,7 +860,7 @@ mod tests {
         }
     }
 
-    /// Phase 2 anti-drift: the structured `next_commands` hints printed after a
+    /// Anti-drift guard: the structured `next_commands` hints printed after a
     /// run/read only ever point at real commands, so a rename can't leave a
     /// dangling "Next:" suggestion (the discoverability analogue of the workflow
     /// group drift guard above).

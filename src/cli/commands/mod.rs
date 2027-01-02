@@ -56,6 +56,7 @@ pub use submission::{
     arg_required_else_help = true
 )]
 pub struct Cli {
+    /// Compose specification file(s) (`-f/--file`), merged left-to-right.
     #[arg(
         short = 'f',
         long,
@@ -68,6 +69,7 @@ pub struct Cli {
         long_help = FILE_ARG_LONG_HELP
     )]
     pub file: Vec<PathBuf>,
+    /// Terminal color output policy (`--color`).
     #[arg(
         long,
         global = true,
@@ -77,6 +79,7 @@ pub struct Cli {
         default_value = "auto"
     )]
     pub color: ColorPolicy,
+    /// Suppress progress indicators and non-essential labels (`-q/--quiet`).
     #[arg(
         short = 'q',
         long,
@@ -85,6 +88,7 @@ pub struct Cli {
         help = "Suppress progress indicators and non-essential labels"
     )]
     pub quiet: bool,
+    /// Diagnostic verbosity level counted from repeated `-v/--verbose` flags.
     #[arg(
         short = 'v',
         long,
@@ -94,6 +98,7 @@ pub struct Cli {
         help = "Increase diagnostic verbosity; repeat for debug-level logs"
     )]
     pub verbose: u8,
+    /// Enable debug-level diagnostics (`--debug`).
     #[arg(
         long,
         global = true,
@@ -101,6 +106,7 @@ pub struct Cli {
         help = "Enable debug-level diagnostics (equivalent to -vv unless RUST_LOG is set)"
     )]
     pub debug: bool,
+    /// Settings profile name selected from `.hpc-compose/settings.toml`.
     #[arg(
         long,
         global = true,
@@ -111,6 +117,7 @@ pub struct Cli {
         help = "Profile name to load from .hpc-compose/settings.toml"
     )]
     pub profile: Option<String>,
+    /// Explicit settings file path overriding upward `.hpc-compose/settings.toml` search.
     #[arg(
         long,
         global = true,
@@ -120,6 +127,7 @@ pub struct Cli {
         help = "Explicit settings file path; defaults to upward search for .hpc-compose/settings.toml"
     )]
     pub settings_file: Option<PathBuf>,
+    /// Forbid network, SSH, and Slurm scheduler contact (`--offline`).
     #[arg(
         long,
         global = true,
@@ -138,22 +146,30 @@ pub struct Cli {
     /// Original application arguments and workload tail, split at parse time.
     #[arg(skip)]
     pub(crate) invocation: super::Invocation,
+    /// Dispatched top-level subcommand.
     #[command(subcommand)]
     pub command: Commands,
 }
 
+/// Top-level subcommand enum grouped into six command families.
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Static authoring, validation, rendering, and diagnostic commands.
     #[command(flatten)]
     Authoring(AuthoringCommand),
+    /// Job submission and interactive launch commands.
     #[command(flatten)]
     Submission(SubmissionCommand),
+    /// Runtime observation, log streaming, and triage commands.
     #[command(flatten)]
     Observation(ObservationCommand),
+    /// Metrics, run comparison, and job history commands.
     #[command(flatten)]
     Reports(ReportsCommand),
+    /// Artifact export, restart, cancel, teardown, cache, and workspace commands.
     #[command(flatten)]
     Lifecycle(LifecycleCommand),
+    /// Remote session, artifact pull, shell, and tunnel commands.
     #[command(flatten)]
     Access(AccessCommand),
 }
@@ -193,13 +209,20 @@ impl Commands {
     }
 }
 
+/// Dynamic completion value category queried by generated shell completion scripts.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, ValueEnum)]
 pub enum CompletionValueKind {
+    /// Slurm partition names from the cluster profile.
     Partition,
+    /// Settings profile names from `.hpc-compose/settings.toml`.
     Profile,
+    /// Resource profile names from `.hpc-compose/settings.toml`.
     Resources,
+    /// Service names declared in the active compose file.
     Service,
+    /// Tracked Slurm job identifiers under `.hpc-compose/`.
     JobId,
+    /// Artifact bundle names declared in the compose file.
     Bundle,
 }
 

@@ -21,22 +21,28 @@ pub struct StatusArgs {
     /// Narrow internal transport for remote spec comparisons.
     #[arg(long, hide = true, requires = "format", conflicts_with_all = ["archive_root", "remote", "array", "verify"])]
     pub for_spec_diff: bool,
+    /// Tracked job or archive target selection.
     #[command(flatten)]
     pub target: TrackedJobTargetArgs,
+    /// Remote login-node delegation options.
     #[command(flatten)]
     pub remote: RemoteArgs,
+    /// Output format selector.
     #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
     pub format: Option<OutputFormat>,
+    /// Include Slurm array task rows from `squeue --array` and `sacct --array`.
     #[arg(
         long,
         help = "Include Slurm array task rows from squeue --array and sacct --array"
     )]
     pub array: bool,
+    /// Cross-check scheduler, runtime files, logs, checkpoints, and artifacts for drift.
     #[arg(
         long,
         help = "Cross-check scheduler, tracked runtime files, logs, checkpoints, and artifacts for drift"
     )]
     pub verify: bool,
+    /// Slurm query executable overrides (`squeue`, `sacct`).
     #[command(flatten)]
     pub query_bins: SlurmQueryBinArgs,
 }
@@ -44,14 +50,17 @@ pub struct StatusArgs {
 /// Arguments for `hpc-compose events`.
 #[derive(Debug, Default, clap::Args)]
 pub struct EventsArgs {
+    /// Tracked job or archive target selection.
     #[command(flatten)]
     pub target: TrackedJobTargetArgs,
+    /// Return only events with sequence number strictly greater than `since`.
     #[arg(
         long,
         value_name = "SEQ",
         help = "Return only events with sequence number strictly greater than SEQ"
     )]
     pub since: Option<u64>,
+    /// Filter events to a single service name.
     #[arg(
         long,
         value_name = "SERVICE",
@@ -59,26 +68,31 @@ pub struct EventsArgs {
         help = "Filter events to a single service name"
     )]
     pub service: Option<String>,
+    /// Filter events whose kind starts with this prefix.
     #[arg(
         long,
         value_name = "PREFIX",
         help = "Filter events whose kind starts with PREFIX (for example: service., job., phase.)"
     )]
     pub kind: Option<String>,
+    /// Read events from a specific resume attempt directory.
     #[arg(
         long,
         value_name = "ATTEMPT",
         help = "Read events from a specific resume attempt under attempts/<ATTEMPT>/events.jsonl"
     )]
     pub attempt: Option<u32>,
+    /// Maximum number of matching events to return.
     #[arg(
         long,
         value_name = "COUNT",
         help = "Maximum number of matching events to return"
     )]
     pub limit: Option<usize>,
+    /// Remote login-node delegation options.
     #[command(flatten)]
     pub remote: RemoteArgs,
+    /// Output format selector.
     #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
     pub format: Option<OutputFormat>,
 }
@@ -86,13 +100,16 @@ pub struct EventsArgs {
 /// Arguments for `hpc-compose logs`.
 #[derive(Debug, clap::Args)]
 pub struct LogsArgs {
+    /// Tracked job or archive target selection.
     #[command(flatten)]
     pub target: TrackedJobTargetArgs,
+    /// Positional service name whose log should be printed.
     #[arg(
         value_name = "SERVICE",
         help = "Service name whose log should be printed (same as --service)"
     )]
     pub service_name: Option<String>,
+    /// Named `--service` flag selecting the service whose log should be printed.
     #[arg(
         long,
         value_name = "SERVICE",
@@ -100,18 +117,21 @@ pub struct LogsArgs {
         help = "Service name whose log should be printed"
     )]
     pub service: Option<String>,
+    /// Follow appended log output until interrupted.
     #[arg(
         long,
         conflicts_with = "archive_root",
         help = "Follow appended log output until interrupted"
     )]
     pub follow: bool,
+    /// Filter printed log lines by Rust regular expression.
     #[arg(
         long = "grep",
         value_name = "PATTERN",
         help = "Only print log lines matching this Rust regex pattern"
     )]
     pub grep: Option<String>,
+    /// Restrict initial tails to log files updated within this duration.
     #[arg(
         long,
         value_name = "DURATION",
@@ -119,6 +139,7 @@ pub struct LogsArgs {
         long_help = "Only print initial log tails for files updated within this coarse duration, e.g. 30s, 15m, 2h, or 1d. Follow mode still streams every new line."
     )]
     pub since: Option<String>,
+    /// Number of trailing log lines to show before follow mode begins.
     #[arg(
         short = 'n',
         long,
@@ -127,12 +148,14 @@ pub struct LogsArgs {
         help = "Number of trailing log lines to show before follow mode begins"
     )]
     pub lines: usize,
+    /// Open a local `tmux` pane dashboard tailing tracked service logs.
     #[arg(
         long,
         conflicts_with_all = ["archive_root", "remote", "follow", "grep", "since"],
         help = "Open a local tmux pane dashboard tailing tracked service logs"
     )]
     pub tmux: bool,
+    /// Custom `tmux` session name when `--tmux` is set.
     #[arg(
         long,
         value_name = "NAME",
@@ -140,14 +163,17 @@ pub struct LogsArgs {
         help = "tmux session name; defaults to hpc-compose-<job-id>"
     )]
     pub session: Option<String>,
+    /// Create or update the `tmux` session without attaching.
     #[arg(
         long,
         requires = "tmux",
         help = "Create or update the tmux session without attaching"
     )]
     pub no_attach: bool,
+    /// Remote login-node delegation options.
     #[command(flatten)]
     pub remote: RemoteArgs,
+    /// Path to the `tmux` executable.
     #[arg(
         long,
         value_name = "PATH",
@@ -161,12 +187,16 @@ pub struct LogsArgs {
 /// Arguments for `hpc-compose ps`.
 #[derive(Debug, Default, clap::Args)]
 pub struct PsArgs {
+    /// Tracked job or archive target selection.
     #[command(flatten)]
     pub target: TrackedJobTargetArgs,
+    /// Remote login-node delegation options.
     #[command(flatten)]
     pub remote: RemoteArgs,
+    /// Output format selector.
     #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
     pub format: Option<OutputFormat>,
+    /// Slurm query executable overrides (`squeue`, `sacct`).
     #[command(flatten)]
     pub query_bins: SlurmQueryBinArgs,
 }
@@ -174,8 +204,10 @@ pub struct PsArgs {
 /// Arguments for `hpc-compose watch`.
 #[derive(Debug, clap::Args)]
 pub struct WatchArgs {
+    /// Tracked job or archive target selection.
     #[command(flatten)]
     pub target: TrackedJobTargetArgs,
+    /// Service to focus initially in the watch UI.
     #[arg(
         long,
         value_name = "SERVICE",
@@ -183,6 +215,7 @@ pub struct WatchArgs {
         help = "Service to focus initially in the watch UI"
     )]
     pub service: Option<String>,
+    /// Number of trailing log lines to seed into the watch view.
     #[arg(
         long,
         value_name = "LINES",
@@ -191,8 +224,10 @@ pub struct WatchArgs {
         help = "Number of trailing log lines to seed into the watch view"
     )]
     pub lines: usize,
+    /// Remote login-node delegation options.
     #[command(flatten)]
     pub remote: RemoteArgs,
+    /// Watch output mode (`auto`, `tui`, or `line`).
     #[arg(
         long,
         value_enum,
@@ -202,6 +237,7 @@ pub struct WatchArgs {
         help = "Watch output mode; use line to avoid alternate-screen controls for recording, piping, or assistive tools"
     )]
     pub watch_mode: WatchMode,
+    /// Policy for keeping the watch UI open after terminal job states.
     #[arg(
         long,
         value_enum,
@@ -211,12 +247,14 @@ pub struct WatchArgs {
         help = "Keep the watch UI open after terminal states"
     )]
     pub hold_on_exit: HoldOnExit,
+    /// Disable mutating TUI controls such as restart and graceful stop.
     #[arg(
         long,
         help_heading = WATCH_HEADING,
         help = "Disable mutating TUI controls (service restart and graceful stop)"
     )]
     pub readonly: bool,
+    /// Glyph set policy for the watch TUI (`auto`, `utf8`, or `ascii`).
     #[arg(
         long,
         value_enum,
@@ -226,6 +264,7 @@ pub struct WatchArgs {
         help = "Glyph set for the watch TUI (auto detects UTF-8 locale, ascii forces 7-bit ASCII)"
     )]
     pub glyphs: WatchGlyphMode,
+    /// Play back an archived run as an interactive timeline DVR.
     #[arg(
         long,
         requires = "archive_root",
@@ -234,6 +273,7 @@ pub struct WatchArgs {
         help = "Play back an archived run as a timeline DVR (Space play/pause, Left/Right step, +/- speed)"
     )]
     pub replay: bool,
+    /// Export a deterministic asciinema v2 (`.cast`) screencast from `--archive-root`.
     #[arg(
         long,
         value_name = "FILE",
@@ -243,6 +283,7 @@ pub struct WatchArgs {
         help = "Export an offline, byte-deterministic asciinema v2 (.cast) screencast from --archive-root"
     )]
     pub export_cast: Option<PathBuf>,
+    /// Playback speed multiplier for `--export-cast`.
     #[arg(
         long,
         value_name = "MULTIPLIER",
@@ -252,6 +293,7 @@ pub struct WatchArgs {
         help = "Playback speed multiplier for --export-cast relative to recorded wall time (0.05..=1000, e.g. 15)"
     )]
     pub cast_speed: f64,
+    /// Virtual terminal width in columns for `--export-cast`.
     #[arg(
         long,
         value_name = "COLS",
@@ -261,6 +303,7 @@ pub struct WatchArgs {
         help = "Virtual terminal width in columns for --export-cast (40..=300)"
     )]
     pub cast_cols: u16,
+    /// Virtual terminal height in rows for `--export-cast`.
     #[arg(
         long,
         value_name = "ROWS",
@@ -270,6 +313,7 @@ pub struct WatchArgs {
         help = "Virtual terminal height in rows for --export-cast (12..=120)"
     )]
     pub cast_rows: u16,
+    /// Terminal notification mode for job state transitions.
     #[arg(
         long,
         value_enum,
@@ -282,18 +326,23 @@ pub struct WatchArgs {
         help = "Emit terminal notifications (OSC 777/9 + bell) on job transitions (auto|osc|bell|off; env: HPC_COMPOSE_NOTIFY)"
     )]
     pub notify: Option<TerminalNotificationMode>,
+    /// Suppress printing the run receipt after reaching a terminal state.
     #[arg(
         long,
         help_heading = WATCH_HEADING,
         help = "Do not print the run receipt after the watched job reaches a terminal state"
     )]
     pub no_receipt: bool,
+    /// Hidden remote hint forwarded over SSH PTY sessions for local follow-up commands.
     #[arg(long = "hint-remote", hide = true)]
     pub hint_remote: Option<String>,
+    /// Hidden compose file hints forwarded over SSH PTY sessions.
     #[arg(long = "hint-file", hide = true)]
     pub hint_file: Vec<String>,
+    /// Hidden settings profile hint forwarded over SSH PTY sessions.
     #[arg(long = "hint-profile", hide = true)]
     pub hint_profile: Option<String>,
+    /// Slurm query executable overrides (`squeue`, `sacct`).
     #[command(flatten)]
     pub query_bins: SlurmQueryBinArgs,
 }
@@ -301,6 +350,7 @@ pub struct WatchArgs {
 /// Arguments for `hpc-compose prompt`.
 #[derive(Debug, clap::Args)]
 pub struct PromptArgs {
+    /// Prompt output format (`text`, `starship`, `tmux`, or `json`).
     #[arg(
         long,
         value_enum,
@@ -310,6 +360,7 @@ pub struct PromptArgs {
         help = "Prompt output format (text, starship, tmux, json)"
     )]
     pub format: PromptFormat,
+    /// Local state source read without contacting Slurm or SSH.
     #[arg(
         long,
         value_enum,
@@ -319,6 +370,7 @@ pub struct PromptArgs {
         help = "Local state source to read without contacting Slurm or SSH (auto, local, bar)"
     )]
     pub source: PromptSource,
+    /// Override `hpc-compose-bar` state directory containing `snapshot.json`.
     #[arg(
         long,
         value_name = "DIR",
@@ -326,16 +378,19 @@ pub struct PromptArgs {
         help = "Override hpc-compose-bar state directory containing snapshot.json (env: HPC_COMPOSE_BAR_STATE_DIR)"
     )]
     pub bar_state_dir: Option<PathBuf>,
+    /// Also render cleanly completed jobs rather than staying quiet when idle.
     #[arg(
         long,
         help = "Also render cleanly completed jobs (hidden by default so idle prompts stay quiet)"
     )]
     pub show_completed: bool,
+    /// Use 7-bit ASCII status glyphs instead of Unicode symbols.
     #[arg(
         long,
         help = "Use 7-bit ASCII status glyphs instead of Unicode symbols"
     )]
     pub ascii: bool,
+    /// Hide cached snapshots or pending records older than this many seconds.
     #[arg(
         long,
         value_name = "SECONDS",
@@ -348,8 +403,10 @@ pub struct PromptArgs {
 /// Arguments for `hpc-compose debug`.
 #[derive(Debug, clap::Args)]
 pub struct DebugArgs {
+    /// Tracked job or archive target selection.
     #[command(flatten)]
     pub target: TrackedJobTargetArgs,
+    /// Service whose log tail should be emphasized.
     #[arg(
         long,
         value_name = "SERVICE",
@@ -357,6 +414,7 @@ pub struct DebugArgs {
         help = "Service whose log tail should be emphasized"
     )]
     pub service: Option<String>,
+    /// Number of trailing log lines to include.
     #[arg(
         long,
         value_name = "LINES",
@@ -364,22 +422,29 @@ pub struct DebugArgs {
         help = "Number of trailing log lines to include"
     )]
     pub lines: usize,
+    /// Rerun preflight checks and include their findings in the triage report.
     #[arg(
         long,
         conflicts_with = "archive_root",
         help = "Rerun preflight and include its findings"
     )]
     pub preflight: bool,
+    /// Remote login-node delegation options.
     #[command(flatten)]
     pub remote: RemoteArgs,
+    /// Output format selector.
     #[arg(long, value_enum, value_name = "FORMAT", help_heading = OUTPUT_HEADING, help = "Output format")]
     pub format: Option<OutputFormat>,
+    /// Slurm query executable overrides (`squeue`, `sacct`).
     #[command(flatten)]
     pub query_bins: SlurmQueryBinArgs,
+    /// Container runtime executable overrides.
     #[command(flatten)]
     pub container_bins: ContainerBinArgs,
+    /// Slurm submission executable overrides (`sbatch`, `srun`).
     #[command(flatten)]
     pub submit_bins: SlurmSubmitBinArgs,
+    /// Path to the `scontrol` executable.
     #[arg(
         long,
         value_name = "PATH",
@@ -389,8 +454,11 @@ pub struct DebugArgs {
     pub scontrol_bin: Option<String>,
 }
 
+/// Observation-family top-level commands (`status`, `events`, `logs`, `ps`,
+/// `watch`, `prompt`, `debug`, and hidden `metrics-probe`).
 #[derive(Debug, Subcommand)]
 pub enum ObservationCommand {
+    /// Show tracked scheduler state and log locations.
     #[command(
         display_order = 220,
         about = "Show tracked scheduler state and log locations",
@@ -398,6 +466,7 @@ pub enum ObservationCommand {
         after_help = STATUS_HELP
     )]
     Status(Box<StatusArgs>),
+    /// Read append-only supervisor lifecycle events.
     #[command(
         display_order = 225,
         about = "Read append-only supervisor lifecycle events",
@@ -405,6 +474,7 @@ pub enum ObservationCommand {
         after_help = EVENTS_HELP
     )]
     Events(Box<EventsArgs>),
+    /// Print tracked service logs or open a `tmux` pane dashboard.
     #[command(
         display_order = 230,
         about = "Print tracked service logs or open a tmux pane dashboard",
@@ -412,6 +482,7 @@ pub enum ObservationCommand {
         after_help = LOGS_HELP
     )]
     Logs(Box<LogsArgs>),
+    /// Show tracked per-service runtime state.
     #[command(
         display_order = 240,
         about = "Show tracked per-service runtime state",
@@ -419,6 +490,7 @@ pub enum ObservationCommand {
         after_help = PS_HELP
     )]
     Ps(Box<PsArgs>),
+    /// Watch a tracked job in a live terminal UI.
     #[command(
         display_order = 210,
         about = "Watch a tracked job in a live terminal UI",
@@ -426,6 +498,7 @@ pub enum ObservationCommand {
         after_help = WATCH_HELP
     )]
     Watch(Box<WatchArgs>),
+    /// Print a local-only shell prompt segment.
     #[command(
         display_order = 212,
         about = "Print a fast, local-only shell prompt segment (Starship, zsh, fish, tmux)",
@@ -433,6 +506,7 @@ pub enum ObservationCommand {
         after_help = PROMPT_HELP
     )]
     Prompt(Box<PromptArgs>),
+    /// Diagnose the latest tracked run.
     #[command(
         display_order = 200,
         about = "Diagnose the latest tracked run",
@@ -440,8 +514,10 @@ pub enum ObservationCommand {
         after_help = DEBUG_HELP
     )]
     Debug(Box<DebugArgs>),
+    /// Hidden internal metrics overhead probe command.
     #[command(name = "metrics-probe", hide = true)]
     MetricsProbe {
+        /// Duration of the internal CPU workload in seconds.
         #[arg(
             long,
             value_name = "SECONDS",
@@ -449,6 +525,7 @@ pub enum ObservationCommand {
             help = "Duration of the internal CPU workload used for perf counter probing"
         )]
         duration_seconds: u64,
+        /// Output format selector.
         #[arg(
             long,
             value_enum,
@@ -457,6 +534,7 @@ pub enum ObservationCommand {
             help = "Output format"
         )]
         format: OutputFormat,
+        /// Also time one `nvidia-smi` query for overhead comparison.
         #[arg(
             long,
             help = "Also time one nvidia-smi query for rough overhead comparison"
