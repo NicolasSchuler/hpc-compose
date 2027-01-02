@@ -1,4 +1,4 @@
-//! Linux D-Bus StatusNotifierItem tray adapter (`ksni` 0.3, Unlicense,
+//! Linux D-Bus StatusNotifierItem tray adapter (`ksni` 0.4, Unlicense,
 //! pure-Rust `zbus` backend) reading `snapshot.json` and delegating actions to
 //! `launcher::launch_in_terminal`.
 
@@ -185,12 +185,13 @@ impl Tray for HpcComposeTray {
             .map(|entry| {
                 let enabled = entry.enabled();
                 let label = entry.label;
-                let activate: Box<dyn Fn(&mut Self) + Send + 'static> = match entry.handoff {
-                    Some(handoff) => {
-                        Box::new(move |tray: &mut Self| launch_handoff(tray, &handoff))
-                    }
-                    None => Box::new(|_: &mut Self| {}),
-                };
+                let activate: Box<dyn Fn(&mut Self, Option<String>) + Send + 'static> =
+                    match entry.handoff {
+                        Some(handoff) => {
+                            Box::new(move |tray: &mut Self, _| launch_handoff(tray, &handoff))
+                        }
+                        None => Box::new(|_: &mut Self, _| {}),
+                    };
                 StandardItem {
                     label,
                     enabled,
@@ -247,11 +248,11 @@ pub fn run_linux_tray(tray: HpcComposeTray) -> Result<()> {
     let mut last_loaded_key: Option<SnapshotFileKey> = None;
     let mut last_snapshot: Option<BarSnapshot> = None;
     loop {
-        if handle.is_closed() {
+        if handle.is_stopped() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
-        if handle.is_closed() {
+        if handle.is_stopped() {
             break;
         }
         let file_key = snapshot_file_key(&snap_path);

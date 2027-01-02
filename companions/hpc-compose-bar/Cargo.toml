@@ -19,7 +19,7 @@ sha2 = "0.11.0"
 toml = "1.1.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+ksni = { version = "0.4", default-features = false, features = ["blocking", "zruntime"] }
 
 [dev-dependencies]
 tempfile = "3.23.0"
