@@ -6,16 +6,23 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Cursor, Write};
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use regex::RegexBuilder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::policy::{MAX_EXTRACT_SCAN_BYTES, validate_ident, verify_compiled_argv};
+use crate::hex::encode_hex;
+use crate::policy::{
+    MAX_EXTRACT_SCAN_BYTES, MAX_EXTRACT_SERIES_POINTS, validate_ident, verify_compiled_argv,
+};
+use crate::process::run_command_bounded;
 
 const REGEX_SIZE_LIMIT_BYTES: usize = 1 << 20;
 const MAX_PHASE_DRAFT_LINE_BYTES: usize = 64 * 1024;
+const MAX_PHASE_NAME_LEN: usize = 64;
+const CACHE_STEM_HEX_BYTES: usize = 16;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct DraftCacheKey {
@@ -28,10 +35,9 @@ impl DraftCacheKey {
     pub(crate) fn from_image_and_command(image_digest: &str, command: &str) -> Self {
         let mut h = Sha256::new();
         h.update(command.as_bytes());
-        let cmd_hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
         Self {
             image_digest: image_digest.to_string(),
-            command_sha256: cmd_hex,
+            command_sha256: encode_hex(&h.finalize()),
         }
     }
 
@@ -41,12 +47,26 @@ impl DraftCacheKey {
         h.update(self.image_digest.as_bytes());
         h.update(b"|");
         h.update(self.command_sha256.as_bytes());
-        h.finalize()
-            .iter()
-            .take(16)
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        let digest = h.finalize();
+        encode_hex(&digest[..CACHE_STEM_HEX_BYTES])
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ExtractLimits {
+    pub(crate) max_bytes: usize,
+    pub(crate) max_points: usize,
+}
+
+impl ExtractLimits {
+    pub(crate) const MCP_DEFAULT: Self = Self {
+        max_bytes: MAX_EXTRACT_SCAN_BYTES,
+        max_points: MAX_EXTRACT_SERIES_POINTS,
+    };
+    pub(crate) const UNBOUNDED: Self = Self {
+        max_bytes: usize::MAX / 2,
+        max_points: usize::MAX,
+    };
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -90,12 +110,11 @@ pub(crate) struct ExtractSeriesResult {
 
 /// Runs a bounded streaming deterministic linear-time Rust `regex` extraction
 /// over `reader`, applying `scrub_line` before matching and enforcing both
-/// `max_bytes` and `max_points` caps.
+/// byte and point caps in `limits`.
 pub(crate) fn run_extract_rule_bounded<R, F>(
     reader: R,
     rule: &ExtractRuleSpec,
-    max_bytes: usize,
-    max_points: usize,
+    limits: ExtractLimits,
     scrub_line: F,
 ) -> Result<ExtractSeriesResult>
 where
@@ -132,7 +151,7 @@ where
     let mut total_bytes = 0usize;
     let mut line_no = 0usize;
 
-    let mut limited = reader.take((max_bytes as u64).saturating_add(1));
+    let mut limited = reader.take((limits.max_bytes as u64).saturating_add(1));
     let mut buf = Vec::new();
     loop {
         buf.clear();
@@ -140,7 +159,7 @@ where
         if n == 0 {
             break;
         }
-        if total_bytes.saturating_add(n) > max_bytes {
+        if total_bytes.saturating_add(n) > limits.max_bytes {
             truncated = true;
             break;
         }
@@ -166,7 +185,7 @@ where
                 None => Some(line_no as f64),
             };
             if let Some(x) = x_opt {
-                if series.len() >= max_points {
+                if series.len() >= limits.max_points {
                     truncated = true;
                     break;
                 }
@@ -202,8 +221,7 @@ fn run_extract_rule(rule: &ExtractRuleSpec, log_text: &str) -> Result<ExtractSer
     run_extract_rule_bounded(
         Cursor::new(log_text.as_bytes()),
         rule,
-        usize::MAX / 2,
-        usize::MAX,
+        ExtractLimits::UNBOUNDED,
         str::to_string,
     )
 }
@@ -385,10 +403,52 @@ pub(crate) struct PhaseTriggerDraft {
     pub(crate) pattern: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// Optional `hpc-compose doctor phases` target used to cross-check a phase draft.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DoctorCheckTarget<'a> {
+    pub(crate) hpc_compose_bin: &'a str,
+    pub(crate) compose_spec: &'a Path,
+    pub(crate) timeout: Duration,
+}
+
+impl<'a> DoctorCheckTarget<'a> {
+    pub(crate) fn from_optional(
+        hpc_compose_bin: Option<&'a str>,
+        compose_spec: Option<&'a Path>,
+        timeout: Duration,
+    ) -> Result<Option<Self>> {
+        match (hpc_compose_bin, compose_spec) {
+            (None, None) => Ok(None),
+            (Some(bin), Some(spec)) => Ok(Some(Self {
+                hpc_compose_bin: bin,
+                compose_spec: spec,
+                timeout,
+            })),
+            _ => bail!("doctor phases verification requires both hpc_compose_bin and compose_spec"),
+        }
+    }
+}
+
+/// Parameters controlling [`verify_phases_draft`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PhaseDraftOptions<'a> {
+    pub(crate) service: &'a str,
+    pub(crate) log_path: &'a Path,
+    pub(crate) doctor: Option<DoctorCheckTarget<'a>>,
+}
+
+/// Structured outcome returned by bounded `hpc-compose doctor phases` verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DoctorVerificationStatus {
+    pub(crate) ok: bool,
+    pub(crate) detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PhaseDraftVerification {
     pub(crate) verified: bool,
     pub(crate) matched_phases: Vec<String>,
+    pub(crate) doctor_status: Option<DoctorVerificationStatus>,
     pub(crate) summary: String,
     pub(crate) canonical_yaml: String,
 }
@@ -489,13 +549,11 @@ fn scan_phase_draft_log<R: BufRead>(
 }
 
 fn doctor_confirms_draft(
-    bin: &str,
-    spec: &Path,
+    target: &DoctorCheckTarget<'_>,
+    options: &PhaseDraftOptions<'_>,
     overlay: &str,
-    service: &str,
-    log: &Path,
     expected: &[String],
-) -> Result<bool> {
+) -> Result<DoctorVerificationStatus> {
     let mut draft = tempfile::NamedTempFile::new()?;
     draft.write_all(overlay.as_bytes())?;
     draft.flush()?;
@@ -503,37 +561,86 @@ fn doctor_confirms_draft(
         "doctor".into(),
         "phases".into(),
         "-f".into(),
-        spec.canonicalize()?.display().to_string(),
+        target.compose_spec.canonicalize()?.display().to_string(),
         "-f".into(),
         draft.path().display().to_string(),
         "--service".into(),
-        service.to_string(),
+        options.service.to_string(),
         "--log-file".into(),
-        log.canonicalize()?.display().to_string(),
+        options.log_path.canonicalize()?.display().to_string(),
         "--format".into(),
         "json".into(),
     ];
     verify_compiled_argv(&argv)?;
-    let Ok(result) = Command::new(bin).args(argv).output() else {
-        return Ok(false);
+
+    let mut cmd = Command::new(target.hpc_compose_bin);
+    cmd.args(&argv);
+    let out = match run_command_bounded(cmd, target.timeout) {
+        Ok(out) => out,
+        Err(err) => {
+            return Ok(DoctorVerificationStatus {
+                ok: false,
+                detail: format!("failed to execute doctor phases: {err}"),
+            });
+        }
     };
-    let Ok(report) = serde_json::from_slice::<serde_json::Value>(&result.stdout) else {
-        return Ok(false);
+    if out.timed_out {
+        return Ok(DoctorVerificationStatus {
+            ok: false,
+            detail: format!(
+                "doctor phases timed out after {}s",
+                target.timeout.as_secs().max(1)
+            ),
+        });
+    }
+    let Some(status) = out.status else {
+        return Ok(DoctorVerificationStatus {
+            ok: false,
+            detail: "doctor phases exited without status".to_string(),
+        });
+    };
+    if !status.success() {
+        return Ok(DoctorVerificationStatus {
+            ok: false,
+            detail: format!("doctor phases exited with {status}"),
+        });
+    }
+    let report = match serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+        Ok(report) => report,
+        Err(err) => {
+            return Ok(DoctorVerificationStatus {
+                ok: false,
+                detail: format!("doctor phases returned invalid JSON: {err}"),
+            });
+        }
     };
     let Some(transitions) = report["transitions"].as_array() else {
-        return Ok(false);
+        return Ok(DoctorVerificationStatus {
+            ok: false,
+            detail: "doctor phases output missing transitions array".to_string(),
+        });
     };
     let entered = transitions
         .iter()
         .filter(|t| t["event"] == "entered" && t["trigger_type"] == "log")
         .map(|t| t["phase"].as_str().unwrap_or_default());
-    Ok(result.status.success()
-        && report["schema_version"] == 1
+    let confirmed = report["schema_version"] == 1
         && report["ok"] == true
-        && report["service"] == service
+        && report["service"] == options.service
         && report["declared_log_phases"] == serde_json::json!(expected)
         && report["unmatched_phases"] == serde_json::json!([])
-        && entered.eq(expected.iter().map(String::as_str)))
+        && entered.eq(expected.iter().map(String::as_str));
+    if confirmed {
+        Ok(DoctorVerificationStatus {
+            ok: true,
+            detail: "confirmed".to_string(),
+        })
+    } else {
+        Ok(DoctorVerificationStatus {
+            ok: false,
+            detail: "doctor phases did not confirm all expected log transitions".to_string(),
+        })
+    }
 }
 
 /// Check the proposed ordered log triggers and, when requested, ask
@@ -541,19 +648,16 @@ fn doctor_confirms_draft(
 /// the supplied base spec. No project files are overwritten.
 pub(crate) fn verify_phases_draft(
     drafts: &[PhaseTriggerDraft],
-    service: &str,
-    log_path: &Path,
-    hpc_compose_bin: Option<&str>,
-    compose_spec: Option<&Path>,
+    options: &PhaseDraftOptions<'_>,
 ) -> Result<PhaseDraftVerification> {
     if drafts.is_empty() {
         bail!("phase draft list cannot be empty");
     }
-    validate_ident("service", service)?;
+    validate_ident("service", options.service)?;
     let mut names = BTreeSet::new();
     for d in drafts {
         if d.name.is_empty()
-            || d.name.len() > 64
+            || d.name.len() > MAX_PHASE_NAME_LEN
             || d.name == "unattributed"
             || d.name.starts_with('-')
             || !d
@@ -562,7 +666,7 @@ pub(crate) fn verify_phases_draft(
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
         {
             bail!(
-                "invalid phase name. Use at most 64 letters, digits, underscores or hyphens and avoid reserved names"
+                "invalid phase name. Use at most {MAX_PHASE_NAME_LEN} letters, digits, underscores or hyphens and avoid reserved names"
             );
         }
         if !names.insert(&d.name) {
@@ -570,7 +674,7 @@ pub(crate) fn verify_phases_draft(
         }
         validate_portable_phase_ere(&d.pattern, &format!("phase '{}' pattern", d.name))?;
     }
-    let canonical_yaml = phase_overlay(drafts, service)?;
+    let canonical_yaml = phase_overlay(drafts, options.service)?;
     let regexes = drafts
         .iter()
         .map(|d| {
@@ -582,10 +686,13 @@ pub(crate) fn verify_phases_draft(
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let file = File::open(log_path)
-        .with_context(|| format!("failed to open log {}", log_path.display()))?;
+    let file = File::open(options.log_path)
+        .with_context(|| format!("failed to open log {}", options.log_path.display()))?;
     if !file.metadata()?.is_file() {
-        bail!("log path '{}' is not a regular file", log_path.display());
+        bail!(
+            "log path '{}' is not a regular file",
+            options.log_path.display()
+        );
     }
     let first_matches = scan_phase_draft_log(
         BufReader::new(file),
@@ -607,33 +714,42 @@ pub(crate) fn verify_phases_draft(
         }
     }
 
-    let doctor_ok = match (hpc_compose_bin, compose_spec) {
-        (None, None) => None,
-        (Some(bin), Some(spec)) => Some(doctor_confirms_draft(
-            bin,
-            spec,
+    let doctor_status = match options.doctor.as_ref() {
+        None => None,
+        Some(target) => Some(doctor_confirms_draft(
+            target,
+            options,
             &canonical_yaml,
-            service,
-            log_path,
             &matched,
         )?),
-        _ => bail!("doctor phases verification requires both hpc_compose_bin and compose_spec"),
     };
-    let verified = matched.len() == drafts.len() && ordered && doctor_ok != Some(false);
-    let doctor_status = match doctor_ok {
-        Some(true) => "true",
-        Some(false) => "false",
-        None => "not_run",
+    let doctor_failed = doctor_status.as_ref().is_some_and(|status| !status.ok);
+    let verified = matched.len() == drafts.len() && ordered && !doctor_failed;
+    let summary = match doctor_status.as_ref() {
+        Some(status) if status.ok => format!(
+            "matched {}/{} phases (ordered={}, doctor_phases_ok=true)",
+            matched.len(),
+            drafts.len(),
+            ordered,
+        ),
+        Some(status) => format!(
+            "matched {}/{} phases (ordered={}, doctor_phases_ok=false: {})",
+            matched.len(),
+            drafts.len(),
+            ordered,
+            status.detail,
+        ),
+        None => format!(
+            "matched {}/{} phases (ordered={}, doctor_phases_ok=not_run)",
+            matched.len(),
+            drafts.len(),
+            ordered,
+        ),
     };
-    let summary = format!(
-        "matched {}/{} phases (ordered={}, doctor_phases_ok={doctor_status})",
-        matched.len(),
-        drafts.len(),
-        ordered,
-    );
     Ok(PhaseDraftVerification {
         verified,
         matched_phases: matched,
+        doctor_status,
         summary,
         canonical_yaml,
     })
@@ -653,626 +769,5 @@ pub(crate) fn load_cached_draft(cache_dir: &Path, key: &DraftCacheKey) -> Option
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extract_rule_and_phase_draft_self_verify_and_cache_by_image_and_command() {
-        let log = "step=1 loss=2.45\nstep=2 loss=1.80\nstep=3 loss=1.20\n";
-        let rule = ExtractRuleSpec {
-            name: "train_loss".into(),
-            service: "trainer".into(),
-            pattern: r"step=(\d+)\s+loss=([0-9.]+)".into(),
-            value_group: 2,
-            x_group: Some(1),
-            unit: Some("loss".into()),
-            monotone: true,
-        };
-        let res = verify_extract_draft(&rule, log).expect("valid extract");
-        assert_eq!(res.matched_count, 3);
-        assert!(res.monotone_x);
-        assert!(!res.truncated);
-        assert_eq!(res.value_last, Some(1.2));
-
-        let bad_log = "step=5 loss=2.45\nstep=2 loss=1.80\n";
-        assert!(verify_extract_draft(&rule, bad_log).is_err());
-
-        let tmp = tempfile::tempdir().unwrap();
-        let key = DraftCacheKey::from_image_and_command("sha256:abc", "python train.py");
-        save_cached_draft(tmp.path(), &key, "slurm:\n  phases: []\n").unwrap();
-        assert!(load_cached_draft(tmp.path(), &key).is_some());
-    }
-
-    #[test]
-    fn bounded_extract_enforces_byte_and_point_caps() {
-        let mut lines = String::new();
-        for i in 1..=20 {
-            lines.push_str(&format!("step={i} loss=1.{i}\n"));
-        }
-        let rule = ExtractRuleSpec {
-            name: "loss".into(),
-            service: "trainer".into(),
-            pattern: r"step=([0-9]+) loss=([0-9.]+)".into(),
-            value_group: 2,
-            x_group: Some(1),
-            unit: None,
-            monotone: true,
-        };
-
-        let capped_pts = run_extract_rule_bounded(
-            Cursor::new(lines.as_bytes()),
-            &rule,
-            8192,
-            5,
-            str::to_string,
-        )
-        .unwrap();
-        assert_eq!(capped_pts.matched_count, 5);
-        assert!(capped_pts.truncated);
-
-        let capped_bytes = run_extract_rule_bounded(
-            Cursor::new(lines.as_bytes()),
-            &rule,
-            32,
-            100,
-            str::to_string,
-        )
-        .unwrap();
-        assert!(capped_bytes.matched_count < 20);
-        assert!(capped_bytes.truncated);
-    }
-
-    #[test]
-    fn bounded_extract_drops_partial_line_crossing_max_bytes_instead_of_emitting_truncated_number()
-    {
-        let log = "step=1 loss=2.5000\nstep=2 loss=1.2345\n";
-        let rule = ExtractRuleSpec {
-            name: "loss".into(),
-            service: "trainer".into(),
-            pattern: r"step=([0-9]+) loss=([0-9.]+)".into(),
-            value_group: 2,
-            x_group: Some(1),
-            unit: None,
-            monotone: true,
-        };
-
-        // Line 1 is 19 bytes ("step=1 loss=2.5000\n"). A cap of 34 bytes cuts
-        // line 2 mid-number at "step=2 loss=1.2" and must NOT emit 1.2.
-        let res =
-            run_extract_rule_bounded(Cursor::new(log.as_bytes()), &rule, 34, 100, str::to_string)
-                .unwrap();
-        assert!(res.truncated);
-        assert_eq!(res.matched_count, 1);
-        assert_eq!(res.value_last, Some(2.5));
-
-        // Exact line boundary includes complete line 1 and stops cleanly before line 2.
-        let exact =
-            run_extract_rule_bounded(Cursor::new(log.as_bytes()), &rule, 19, 100, str::to_string)
-                .unwrap();
-        assert!(exact.truncated);
-        assert_eq!(exact.matched_count, 1);
-        assert_eq!(exact.value_last, Some(2.5));
-
-        // Complete EOF fitting exactly within max_bytes is NOT marked truncated.
-        let full = run_extract_rule_bounded(
-            Cursor::new(log.as_bytes()),
-            &rule,
-            log.len(),
-            100,
-            str::to_string,
-        )
-        .unwrap();
-        assert!(!full.truncated);
-        assert_eq!(full.matched_count, 2);
-        assert_eq!(full.value_last, Some(1.2345));
-    }
-
-    #[test]
-    fn portable_phase_ere_rejects_pcre_escapes_and_bracket_backslashes() {
-        for ok in [
-            "^Loading weights",
-            "^epoch[[:space:]]+[0-9]+$",
-            "[[:alnum:]][[:digit:]][[:xdigit:]]",
-            r"step \([0-9]+\) done",
-            "[^ ]+ ready",
-        ] {
-            assert!(
-                validate_portable_phase_ere(ok, "pattern").is_ok(),
-                "expected portable ERE {ok:?} to be accepted"
-            );
-        }
-
-        for bad in [
-            "",
-            r"step=\d+",
-            r"step\s+ready",
-            r"svc=\w+",
-            r"(?:warmup|train)",
-            r"(?i)ready",
-            r"(a)\0",
-            r"(a)\1",
-            r"(a)\9",
-            r"[\d]+",
-            r"[a\\b]",
-            r"[\]]",
-            r"load.*?done",
-            "line1\nline2",
-            "[[:word:]]+",
-            "[[:ascii:]]+",
-            "[[:digit",
-            "[[a-z]]",
-            "[a[.ch.]b]",
-            "[a[=e=]b]",
-            "[a-z&&[^bc]]",
-            "[a-z--[bc]]",
-            "[a-z~~[bc]]",
-        ] {
-            assert!(
-                validate_portable_phase_ere(bad, "pattern").is_err(),
-                "expected non-portable pattern {bad:?} to be rejected"
-            );
-        }
-    }
-
-    #[test]
-    fn phase_overlay_escapes_dollar_signs_for_compose_interpolation() {
-        let drafts = vec![
-            PhaseTriggerDraft {
-                name: "var".into(),
-                pattern: "^step $VAR done$".into(),
-            },
-            PhaseTriggerDraft {
-                name: "braced".into(),
-                pattern: "^config ${VAR} loaded".into(),
-            },
-            PhaseTriggerDraft {
-                name: "doubled".into(),
-                pattern: "cost $$5".into(),
-            },
-        ];
-        let yaml = phase_overlay(&drafts, "trainer").unwrap();
-        let parsed: serde_norway::Value = serde_norway::from_str(&yaml).unwrap();
-        let phases = match &parsed["slurm"]["phases"] {
-            serde_norway::Value::Tagged(tagged) => tagged.value.as_sequence().unwrap(),
-            other => panic!("expected !override tagged sequence, got {other:?}"),
-        };
-        assert_eq!(phases[0]["enter"]["pattern"], "^step $$VAR done$$");
-        assert_eq!(phases[1]["enter"]["pattern"], "^config $${VAR} loaded");
-        assert_eq!(phases[2]["enter"]["pattern"], "cost $$$$5");
-    }
-
-    #[test]
-    fn phase_draft_log_scanner_streams_with_line_and_total_byte_caps() {
-        let regexes = vec![
-            regex::bytes::RegexBuilder::new("^start")
-                .unicode(false)
-                .build()
-                .unwrap(),
-            regex::bytes::RegexBuilder::new("^after_long")
-                .unicode(false)
-                .build()
-                .unwrap(),
-            regex::bytes::RegexBuilder::new("^beyond_cap")
-                .unicode(false)
-                .build()
-                .unwrap(),
-        ];
-
-        // Line 0 matches `start`, line 1 is a huge line exceeding `max_line_bytes`,
-        // line 2 matches `after_long`, and line 3 sits past `max_total_bytes`.
-        let mut payload = Vec::new();
-        payload.extend_from_slice(b"[hpc-compose] start\n");
-        payload.extend_from_slice(b"start\r\n");
-        payload.extend_from_slice(&[b'x'; 200]);
-        payload.push(b'\n');
-        payload.extend_from_slice(b"after_long\n");
-        let after_long_end = payload.len();
-        payload.extend_from_slice(&[b'y'; 200]);
-        payload.push(b'\n');
-        payload.extend_from_slice(b"beyond_cap\n");
-
-        let hits =
-            scan_phase_draft_log(Cursor::new(&payload), &regexes, after_long_end, 32).unwrap();
-        assert_eq!(hits[0], Some(1));
-        assert!(hits[1].is_some() && hits[1] > hits[0]);
-        assert_eq!(
-            hits[2], None,
-            "bytes past max_total_bytes must not be scanned"
-        );
-    }
-
-    #[test]
-    fn proposed_phases_reject_duplicates_invalid_names_and_unfinished_lines() {
-        let tmp = tempfile::tempdir().unwrap();
-        let log = tmp.path().join("train.log");
-        fs::write(&log, "first\nlast").unwrap();
-        let draft = |name: &str, pattern: &str| PhaseTriggerDraft {
-            name: name.into(),
-            pattern: pattern.into(),
-        };
-        for name in ["unattributed", "invalid.name", "-invalid", &"a".repeat(65)] {
-            assert!(
-                verify_phases_draft(&[draft(name, "first")], "trainer", &log, None, None).is_err()
-            );
-        }
-        let dup = [draft("load", "first"), draft("load", "last")];
-        let error = verify_phases_draft(&dup, "trainer", &log, None, None).unwrap_err();
-        assert!(error.to_string().contains("duplicate phase"));
-        assert!(
-            !verify_phases_draft(&[draft("end", "last")], "trainer", &log, None, None)
-                .unwrap()
-                .verified
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn verify_phases_draft_fails_closed_on_spawn_error_or_doctor_not_ok() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let log_path = tmp.path().join("trainer.log");
-        let spec_path = tmp.path().join("compose.yaml");
-        fs::write(&log_path, "Loading weights\nEval done\n").unwrap();
-        fs::write(&spec_path, "services: {}\n").unwrap();
-        let drafts = vec![
-            PhaseTriggerDraft {
-                name: "load".into(),
-                pattern: "^Loading weights".into(),
-            },
-            PhaseTriggerDraft {
-                name: "eval".into(),
-                pattern: "^Eval done".into(),
-            },
-        ];
-
-        // Missing binary fails closed (verified == false).
-        let missing = verify_phases_draft(
-            &drafts,
-            "trainer",
-            &log_path,
-            Some("/nonexistent/hpc-compose-bin"),
-            Some(&spec_path),
-        )
-        .unwrap();
-        assert!(!missing.verified);
-        assert!(missing.summary.contains("doctor_phases_ok=false"));
-
-        // Fake doctor script exiting 0 with ok=false fails closed.
-        let bad_ok = tmp.path().join("fake-doctor-false.sh");
-        fs::write(&bad_ok, "#!/bin/sh\necho '{\"ok\":false}'\n").unwrap();
-        fs::set_permissions(&bad_ok, fs::Permissions::from_mode(0o755)).unwrap();
-        let res_false = verify_phases_draft(
-            &drafts,
-            "trainer",
-            &log_path,
-            Some(bad_ok.to_str().unwrap()),
-            Some(&spec_path),
-        )
-        .unwrap();
-        assert!(!res_false.verified);
-
-        // A successful response for unrelated phases does not verify this draft.
-        let good = tmp.path().join("fake-doctor-ok.sh");
-        fs::write(&good, "#!/bin/sh\necho '{\"ok\":true}'\n").unwrap();
-        fs::set_permissions(&good, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(
-            !verify_phases_draft(
-                &drafts,
-                "trainer",
-                &log_path,
-                Some(good.to_str().unwrap()),
-                Some(&spec_path)
-            )
-            .unwrap()
-            .verified
-        );
-
-        // Doctor must receive the generated file as a second -f. Check its
-        // contents independently of the local match result.
-        fs::write(&good, r#"#!/bin/sh
-set -eu
-[ "$3" = "-f" ] && [ "$5" = "-f" ] && [ "$4" != "$6" ]
-grep -Fq 'phases: !override' "$6"
-grep -Fq 'name: load' "$6"
-grep -Fq '^Eval done' "$6"
-echo '{"schema_version":1,"ok":true,"service":"trainer","declared_log_phases":["load","eval"],"unmatched_phases":[],"transitions":[{"event":"entered","trigger_type":"log","phase":"load"},{"event":"entered","trigger_type":"log","phase":"eval"}]}'
-"#).unwrap();
-        fs::set_permissions(&good, fs::Permissions::from_mode(0o755)).unwrap();
-        let res_ok = verify_phases_draft(
-            &drafts,
-            "trainer",
-            &log_path,
-            Some(good.to_str().unwrap()),
-            Some(&spec_path),
-        )
-        .unwrap();
-        assert!(res_ok.verified);
-        assert!(res_ok.summary.contains("doctor_phases_ok=true"));
-    }
-
-    #[cfg(unix)]
-    fn write_test_script(path: &Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
-
-        #[cfg(target_os = "macos")]
-        {
-            use std::sync::atomic::{AtomicU64, Ordering};
-            static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-            if body.starts_with("#!/bin/sh\n") {
-                let cache_dir = std::env::temp_dir().join("hpc-compose-test-trampolines-v1");
-                if fs::create_dir_all(&cache_dir).is_ok()
-                    && fs::symlink_metadata(&cache_dir)
-                        .map(|m| m.is_dir())
-                        .unwrap_or(false)
-                    && fs::set_permissions(&cache_dir, fs::Permissions::from_mode(0o700)).is_ok()
-                {
-                    let tramp = cache_dir.join("tramp-sh");
-                    if fs::symlink_metadata(&tramp).is_err() {
-                        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-                        let tmp =
-                            cache_dir.join(format!(".tramp-sh.tmp.{}.{seq}", std::process::id()));
-                        if fs::write(&tmp, "#!/bin/sh\nexec /bin/sh \"$0.body\" \"$@\"\n").is_ok()
-                            && fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).is_ok()
-                        {
-                            let _ =
-                                fs::hard_link(&tmp, &tramp).or_else(|_| fs::rename(&tmp, &tramp));
-                        }
-                        let _ = fs::remove_file(&tmp);
-                    }
-                    let mut body_os = path.as_os_str().to_os_string();
-                    body_os.push(".body");
-                    let body_path = std::path::PathBuf::from(body_os);
-                    if fs::write(&body_path, body).is_ok()
-                        && fs::set_permissions(&body_path, fs::Permissions::from_mode(0o644))
-                            .is_ok()
-                    {
-                        let _ = fs::remove_file(path);
-                        if fs::hard_link(&tramp, path).is_ok()
-                            || std::os::unix::fs::symlink(&tramp, path).is_ok()
-                        {
-                            return;
-                        }
-                        let _ = fs::remove_file(&body_path);
-                    }
-                }
-            }
-        }
-        let _ = fs::remove_file(path);
-        fs::write(path, body).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
-    #[test]
-    fn extract_rule_validates_capture_groups_defaults_and_empty_matches() {
-        let rule: ExtractRuleSpec = serde_json::from_value(serde_json::json!({
-            "name": "loss",
-            "service": "trainer",
-            "pattern": "loss=([0-9.]+)"
-        }))
-        .unwrap();
-        assert_eq!(rule.value_group, 1);
-
-        // When x_group is None, x defaults to 1-indexed line numbers.
-        let res = run_extract_rule(&rule, "loss=2.0\nnoise\nloss=1.5\n").unwrap();
-        assert_eq!(res.matched_count, 2);
-        assert_eq!(res.series[0].x, 1.0);
-        assert_eq!(res.series[1].x, 3.0);
-        assert!(res.monotone_x);
-
-        // Zero matches fail verify_extract_draft.
-        let zero_err = verify_extract_draft(&rule, "nothing to see here\n").unwrap_err();
-        assert!(zero_err.to_string().contains("matched 0 lines"));
-
-        // Invalid value_group (0 or out of range) is rejected.
-        for bad_vg in [0, 2] {
-            let mut bad = rule.clone();
-            bad.value_group = bad_vg;
-            let err = run_extract_rule(&bad, "loss=1.0\n").unwrap_err();
-            assert!(err.to_string().contains("value_group"), "{err}");
-        }
-
-        // Invalid x_group (Some(0) or out of range) is rejected.
-        for bad_xg in [0, 2] {
-            let mut bad = rule.clone();
-            bad.x_group = Some(bad_xg);
-            let err = run_extract_rule(&bad, "loss=1.0\n").unwrap_err();
-            assert!(err.to_string().contains("x_group"), "{err}");
-        }
-    }
-
-    #[test]
-    fn portable_phase_ere_rejects_null_trailing_backslash_and_all_escape_classes() {
-        for bad in [
-            "abc\0def",
-            "trailing\\",
-            r"\bword\b",
-            r"\Bmid",
-            r"\Astart",
-            r"end\z",
-            r"end\Z",
-            r"\p{L}",
-            r"\P{N}",
-            r"\x41",
-            r"\u0041",
-            r"\U00000041",
-            r"line\nbreak",
-            r"cr\r",
-            r"tab\t",
-            r"\k",
-            r"\a",
-            "(unclosed",
-        ] {
-            assert!(
-                validate_portable_phase_ere(bad, "pattern").is_err(),
-                "expected {bad:?} to be rejected"
-            );
-        }
-
-        // Escaped metacharacters are allowed in both POSIX ERE and Rust regex.
-        for ok in [r"v1\.0", r"a\+b", r"a\\b", r"foo\*bar"] {
-            assert!(
-                validate_portable_phase_ere(ok, "pattern").is_ok(),
-                "expected {ok:?} to be accepted"
-            );
-        }
-    }
-
-    #[test]
-    fn phase_draft_log_scanner_handles_interrupted_errors_and_small_chunks() {
-        struct FlakyReader<'a> {
-            data: &'a [u8],
-            pos: usize,
-            chunk: usize,
-            injected_eintr: bool,
-            fail_at_end: bool,
-        }
-
-        impl std::io::Read for FlakyReader<'_> {
-            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
-                unreachable!()
-            }
-        }
-
-        impl BufRead for FlakyReader<'_> {
-            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
-                if !self.injected_eintr {
-                    self.injected_eintr = true;
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::Interrupted,
-                        "retry",
-                    ));
-                }
-                if self.pos >= self.data.len() {
-                    if self.fail_at_end {
-                        return Err(std::io::Error::other("disk error"));
-                    }
-                    return Ok(&[]);
-                }
-                let end = (self.pos + self.chunk).min(self.data.len());
-                Ok(&self.data[self.pos..end])
-            }
-
-            fn consume(&mut self, amt: usize) {
-                self.pos = (self.pos + amt).min(self.data.len());
-            }
-        }
-
-        let re = vec![
-            regex::bytes::RegexBuilder::new("^match_me")
-                .unicode(false)
-                .build()
-                .unwrap(),
-            regex::bytes::RegexBuilder::new("^never_found")
-                .unicode(false)
-                .build()
-                .unwrap(),
-        ];
-
-        // Chunk size 4 splits lines across fill_buf calls, including an overlong line.
-        let payload = b"0123456789abcdef_overlong_line\nmatch_me_now\n";
-        let hits = scan_phase_draft_log(
-            FlakyReader {
-                data: payload,
-                pos: 0,
-                chunk: 4,
-                injected_eintr: false,
-                fail_at_end: false,
-            },
-            &re,
-            1024,
-            10,
-        )
-        .unwrap();
-        assert_eq!(hits[0], Some(1));
-        assert_eq!(hits[1], None);
-
-        // Fatal I/O errors propagate cleanly.
-        let err = scan_phase_draft_log(
-            FlakyReader {
-                data: b"no_match\n",
-                pos: 0,
-                chunk: 4,
-                injected_eintr: false,
-                fail_at_end: true,
-            },
-            &re,
-            1024,
-            32,
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("disk error"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn verify_phases_draft_edge_cases_and_doctor_json_failures() {
-        let tmp = tempfile::tempdir().unwrap();
-        let log_path = tmp.path().join("trainer.log");
-        let spec_path = tmp.path().join("compose.yaml");
-        fs::write(&log_path, "second phase\nfirst phase\n").unwrap();
-        fs::write(&spec_path, "services: {}\n").unwrap();
-
-        let draft = |name: &str, pattern: &str| PhaseTriggerDraft {
-            name: name.into(),
-            pattern: pattern.into(),
-        };
-
-        // Empty drafts rejected.
-        assert!(verify_phases_draft(&[], "trainer", &log_path, None, None).is_err());
-
-        // Non-regular file (directory) rejected.
-        let dir_err =
-            verify_phases_draft(&[draft("p1", "^first")], "trainer", tmp.path(), None, None)
-                .unwrap_err();
-        assert!(dir_err.to_string().contains("not a regular file"));
-
-        // Out-of-order phase matches yield verified=false.
-        let out_of_order = verify_phases_draft(
-            &[draft("first", "^first"), draft("second", "^second")],
-            "trainer",
-            &log_path,
-            None,
-            None,
-        )
-        .unwrap();
-        assert!(!out_of_order.verified);
-        assert!(out_of_order.summary.contains("ordered=false"));
-
-        // Partial doctor args (only bin or only spec) are rejected.
-        assert!(
-            verify_phases_draft(
-                &[draft("first", "^first")],
-                "trainer",
-                &log_path,
-                Some("hpc-compose"),
-                None,
-            )
-            .is_err()
-        );
-        assert!(
-            verify_phases_draft(
-                &[draft("first", "^first")],
-                "trainer",
-                &log_path,
-                None,
-                Some(&spec_path),
-            )
-            .is_err()
-        );
-
-        // Fake doctor returning invalid JSON fails closed.
-        let bad_json = tmp.path().join("fake-doctor-bad-json.sh");
-        write_test_script(&bad_json, "#!/bin/sh\necho 'not-json'\n");
-        let res = verify_phases_draft(
-            &[draft("second", "^second"), draft("first", "^first")],
-            "trainer",
-            &log_path,
-            Some(bad_json.to_str().unwrap()),
-            Some(&spec_path),
-        )
-        .unwrap();
-        assert!(!res.verified);
-        assert!(res.summary.contains("doctor_phases_ok=false"));
-    }
-}
+#[path = "drafter_tests.rs"]
+mod tests;

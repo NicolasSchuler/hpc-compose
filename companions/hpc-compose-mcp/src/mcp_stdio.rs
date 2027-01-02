@@ -6,35 +6,26 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::{OnceLock, mpsc};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use regex::{Captures, Regex};
 use serde_json::{Value as JsonValue, json};
 use sha2::{Digest, Sha256};
 
-use crate::drafter::{ExtractRuleSpec, run_extract_rule_bounded};
+use crate::drafter::{ExtractLimits, ExtractRuleSpec, run_extract_rule_bounded};
+use crate::hex::encode_hex;
 use crate::numbers_by_ref::ToolCallReceipt;
 use crate::policy::{
-    ALLOWED_TOOLS, JOB_ID_PATTERN, MAX_COMPARE_JOBS, MAX_EVENTS, MAX_EXTRACT_SCAN_BYTES,
-    MAX_EXTRACT_SERIES_POINTS, MAX_FLEET_JOBS, MAX_LOG_WINDOW_BYTES, MAX_LOG_WINDOW_CALLS_PER_JOB,
-    MAX_LOG_WINDOW_LINES, MAX_SESSION_RECEIPTS, MAX_STDIO_LINE_BYTES, merged_fail_closed_ssh_opts,
-    validate_ident, validate_job_id, validate_remote_host, validate_window, verify_compiled_argv,
+    ALLOWED_TOOLS, DEFAULT_FLEET_LIMIT, IDENT_PATTERN, JOB_ID_PATTERN, MAX_COMPARE_JOBS,
+    MAX_EVENTS, MAX_FLEET_JOBS, MAX_LOG_WINDOW_BYTES, MAX_LOG_WINDOW_CALLS_PER_JOB,
+    MAX_LOG_WINDOW_LINES, MAX_SESSION_RECEIPTS, MAX_STDIO_LINE_BYTES, WINDOW_PATTERN,
+    merged_fail_closed_ssh_opts, validate_ident, validate_job_id, validate_remote_host,
+    validate_window, verify_compiled_argv,
 };
-
-const DEFAULT_FLEET_LIMIT: usize = 20;
-const CLI_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(30);
-const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(200);
-
-#[cfg(unix)]
-unsafe extern "C" {
-    fn kill(pid: std::ffi::c_int, sig: std::ffi::c_int) -> std::ffi::c_int;
-}
-
-#[cfg(unix)]
-const SIGKILL: std::ffi::c_int = 9;
+use crate::process::{DEFAULT_CLI_TIMEOUT, run_command_bounded};
 
 /// Latest MCP protocol revision supported by this server.
 const MCP_PROTOCOL_LATEST: &str = "2025-06-18";
@@ -97,7 +88,7 @@ impl McpSession {
         Self {
             config,
             protocol_version: MCP_PROTOCOL_LATEST,
-            cli_timeout: CLI_SUBPROCESS_TIMEOUT,
+            cli_timeout: DEFAULT_CLI_TIMEOUT,
             next_call_seq: 1,
             evicted_up_to_seq: 0,
             receipts: Vec::new(),
@@ -143,10 +134,7 @@ impl McpSession {
         let call_id = format!("c{}", self.next_call_seq);
         self.next_call_seq += 1;
         let canonical = serde_json::to_string(&data).unwrap_or_default();
-        let sha: String = Sha256::digest(canonical.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sha = encode_hex(&Sha256::digest(canonical.as_bytes()));
         let receipt = ToolCallReceipt {
             call_id: call_id.clone(),
             tool: tool.to_string(),
@@ -885,8 +873,7 @@ impl McpSession {
         let series = run_extract_rule_bounded(
             BufReader::new(file),
             &rule,
-            MAX_EXTRACT_SCAN_BYTES,
-            MAX_EXTRACT_SERIES_POINTS,
+            ExtractLimits::MCP_DEFAULT,
             scrub_sensitive_log_text,
         )
         .map_err(ToolCallError::Execution)?;
@@ -904,118 +891,6 @@ impl McpSession {
             data,
         ))
     }
-}
-
-struct BoundedCommandOutput {
-    status: Option<ExitStatus>,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-    timed_out: bool,
-}
-
-fn spawn_pipe_reader<R: Read + Send + 'static>(mut pipe: R) -> mpsc::Receiver<Vec<u8>> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = pipe.read_to_end(&mut buf);
-        let _ = tx.send(buf);
-    });
-    rx
-}
-
-#[cfg(unix)]
-fn kill_process_group(pgid: Option<std::ffi::c_int>) {
-    if let Some(pgid) = pgid {
-        // SAFETY: `child` was spawned with `process_group(0)` and `pgid > 0`.
-        // Either `child` is not yet reaped or a descendant in its group still
-        // holds an output pipe open, pinning `pgid` to that process group.
-        unsafe {
-            kill(-pgid, SIGKILL);
-        }
-    }
-}
-
-/// Runs `cmd` in its own Unix process group with background stdout/stderr pipe
-/// draining, killing the entire process group if `timeout` elapses (including
-/// if a detached grandchild holds stdout/stderr open past `timeout`).
-fn run_command_bounded(
-    mut cmd: Command,
-    timeout: Duration,
-) -> std::io::Result<BoundedCommandOutput> {
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-
-    let mut child = cmd.spawn()?;
-    #[cfg(unix)]
-    let pgid = std::ffi::c_int::try_from(child.id())
-        .ok()
-        .filter(|&p| p > 0);
-    let stdout_rx = child.stdout.take().map(spawn_pipe_reader);
-    let stderr_rx = child.stderr.take().map(spawn_pipe_reader);
-
-    let deadline = Instant::now() + timeout;
-    let mut status = None;
-    let mut timed_out = false;
-    let mut poll_ms = 2u64;
-    loop {
-        match child.try_wait()? {
-            Some(s) => {
-                status = Some(s);
-                break;
-            }
-            None => {
-                let now = Instant::now();
-                if now >= deadline {
-                    timed_out = true;
-                    #[cfg(unix)]
-                    kill_process_group(pgid);
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                }
-                let remaining = deadline.saturating_duration_since(now);
-                std::thread::sleep(remaining.min(Duration::from_millis(poll_ms)));
-                poll_ms = (poll_ms * 2).min(20);
-            }
-        }
-    }
-
-    let mut drain = |rx: Option<mpsc::Receiver<Vec<u8>>>| -> Vec<u8> {
-        let Some(rx) = rx else {
-            return Vec::new();
-        };
-        let wait = if timed_out {
-            PIPE_DRAIN_GRACE
-        } else {
-            deadline.saturating_duration_since(Instant::now())
-        };
-        match rx.recv_timeout(wait) {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                if !timed_out {
-                    timed_out = true;
-                    #[cfg(unix)]
-                    kill_process_group(pgid);
-                }
-                rx.recv_timeout(PIPE_DRAIN_GRACE).unwrap_or_default()
-            }
-        }
-    };
-    let stdout = drain(stdout_rx);
-    let stderr = drain(stderr_rx);
-
-    Ok(BoundedCommandOutput {
-        status,
-        stdout,
-        stderr,
-        timed_out,
-    })
 }
 
 /// Encodes a service name into core's tracked log filename (`api-worker` ->
@@ -2342,7 +2217,7 @@ fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                     },
                     "window": {
                         "type": "string",
-                        "pattern": "^[0-9]+\\.\\.[0-9]+$",
+                        "pattern": WINDOW_PATTERN,
                         "description": "Optional Unix timestamp analysis window (<start_unix>..<end_unix>, start < end)"
                     },
                     "remote": {
@@ -2488,7 +2363,7 @@ fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                     },
                     "service": {
                         "type": "string",
-                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+                        "pattern": IDENT_PATTERN,
                         "description": "Service name whose tracked log to read"
                     },
                     "log_offset": {
@@ -2534,7 +2409,7 @@ fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
                     },
                     "service": {
                         "type": "string",
-                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+                        "pattern": IDENT_PATTERN,
                         "description": "Service name whose tracked log to scan"
                     },
                     "pattern": {
@@ -2735,6 +2610,8 @@ pub fn run_stdio_server(config: McpServerConfig) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
+    #[cfg(unix)]
+    use std::time::Instant;
 
     use super::*;
 

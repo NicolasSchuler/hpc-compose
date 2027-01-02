@@ -19,13 +19,14 @@ use crate::anomaly_gate::{
     evaluate_wakeup, identify_primary_failure_event,
 };
 use crate::drafter::{
-    DraftCacheKey, ExtractRuleSpec, PhaseTriggerDraft, load_cached_draft, save_cached_draft,
-    verify_extract_draft, verify_phases_draft,
+    DoctorCheckTarget, DraftCacheKey, ExtractRuleSpec, PhaseDraftOptions, PhaseTriggerDraft,
+    load_cached_draft, save_cached_draft, verify_extract_draft, verify_phases_draft,
 };
 use crate::numbers_by_ref::{
     CandidateExplanation, EvidenceCitation, ProvenanceClass, verify_numbers_by_reference,
 };
 use crate::policy::{AGENT_POLICY_JSON, ALLOWED_TOOLS, count_actuator_tools};
+use crate::process::DEFAULT_CLI_TIMEOUT;
 
 const FULL_COVERAGE_RATIO: f64 = 1.0;
 const CONTINUOUS_POLLING_1H_WAKEUPS: usize = 120;
@@ -721,6 +722,11 @@ fn scenario_draft_self_verify_and_cache(
             "slurm:\n  phases:\n    - name: previous\n      enter: {type: log, service: app, pattern: never-matched}\n"
         ),
     )?;
+    let doctor = DoctorCheckTarget::from_optional(
+        hpc_compose_bin,
+        hpc_compose_bin.map(|_| spec_path.as_path()),
+        DEFAULT_CLI_TIMEOUT,
+    )?;
     let p_ver = verify_phases_draft(
         &[
             PhaseTriggerDraft {
@@ -732,10 +738,11 @@ fn scenario_draft_self_verify_and_cache(
                 pattern: "^Evaluation complete".into(),
             },
         ],
-        "app",
-        &log_path,
-        hpc_compose_bin,
-        hpc_compose_bin.map(|_| spec_path.as_path()),
+        &PhaseDraftOptions {
+            service: "app",
+            log_path: &log_path,
+            doctor,
+        },
     )?;
     let e_ver = verify_extract_draft(
         &ExtractRuleSpec {

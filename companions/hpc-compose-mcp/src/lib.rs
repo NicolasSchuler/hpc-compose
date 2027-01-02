@@ -8,6 +8,8 @@
 pub(crate) mod anomaly_gate;
 pub mod benchmark;
 pub(crate) mod drafter;
+pub(crate) mod hex;
 pub mod mcp_stdio;
 pub(crate) mod numbers_by_ref;
 pub mod policy;
+pub(crate) mod process;
