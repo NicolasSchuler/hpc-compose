@@ -63,17 +63,6 @@ pub struct JobCardSnapshot {
     /// delivery guarantee.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub notify_email_configured: bool,
-    /// How specifically the producing project matches this job (see
-    /// `fetch_guard::project_match`: 3 its Compose file, 2 its directory, 1
-    /// under its root, 0 unverified). Picks one owner when several projects
-    /// list the job; not written to `snapshot.json`.
-    #[serde(skip)]
-    pub project_match: u8,
-    /// Copied from an earlier snapshot because its project could not be
-    /// polled (not observed by the current poll); not written to
-    /// `snapshot.json`.
-    #[serde(skip)]
-    pub carried_forward: bool,
     /// Hand-off actions (`hpc-compose-bar open --action <name>`) this job's
     /// lifecycle, backend, freshness, and target allow, the primary action
     /// first (see [`job_actions`]). Empty only in a snapshot written before

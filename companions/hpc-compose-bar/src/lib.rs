@@ -16,6 +16,9 @@ pub mod render_text;
 pub mod sanitize;
 pub(crate) mod shell;
 pub mod snapshot;
+#[cfg(test)]
+#[path = "test_support_tests.rs"]
+pub(crate) mod test_support;
 pub mod tokens;
 #[cfg(target_os = "linux")]
 pub mod tray_linux;
