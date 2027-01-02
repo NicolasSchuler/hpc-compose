@@ -31,7 +31,6 @@ EOF
 }
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-container="hpc-compose-devcluster"
 drill_select="${DEVCLUSTER_EVAL_DRILL:-all}"
 reps="${DEVCLUSTER_REPS:-1}"
 out_path=""
@@ -95,23 +94,9 @@ host_case_dir="$repo_root/.tmp/devcluster-eval-drills/$run_id"
 container_case_dir="/var/cache/hpc-compose/devcluster-eval-drills/$run_id"
 mkdir -p "$host_case_dir"
 
-red='\033[31m'; green='\033[32m'; bold='\033[1m'; reset='\033[0m'
-note() { printf '%b==>%b %s\n' "$bold" "$reset" "$*"; }
-pass() { printf '  %bok%b   %s\n' "$green" "$reset" "$*"; }
-err_msg() { printf '  %bFAIL%b %s\n' "$red" "$reset" "$*" >&2; }
-fail() { err_msg "$*"; exit 1; }
-
-# shellcheck source=scripts/devcluster_engine.sh
-# shellcheck disable=SC1091
-source "$repo_root/scripts/devcluster_engine.sh"
-devcluster_detect_engine || fail "no container engine with compose support"
-engine="$DEVCLUSTER_ENGINE"
-inctr() { "$engine" exec "${DEVCLUSTER_USER_EXEC[@]}" "$container" "$@"; }
-inctr_at() {
-  local workdir="$1"
-  shift
-  "$engine" exec "${DEVCLUSTER_USER_EXEC[@]}" --workdir "$workdir" "$container" "$@"
-}
+# shellcheck source=scripts/lib/devcluster_common.sh
+source "$repo_root/scripts/lib/devcluster_common.sh"
+devcluster_init_engine
 
 simgpu_switched=0
 case_ok=0
@@ -160,26 +145,6 @@ finish() {
 }
 trap finish EXIT
 
-wait_for_job_state() {
-  local job_id="$1" want="$2" attempts="${3:-45}" state
-  for _ in $(seq 1 "$attempts"); do
-    state="$(inctr sacct -j "$job_id" -n -P -X --format=State 2>/dev/null | head -n1 | awk '{print $1}')"
-    [[ "$state" == "$want" ]] && return 0
-    sleep 1
-  done
-  return 1
-}
-
-wait_for_running() {
-  local job_id="$1" attempts="${2:-30}" state
-  for _ in $(seq 1 "$attempts"); do
-    state="$(inctr squeue -j "$job_id" -h -o '%T' 2>/dev/null | head -n1)"
-    [[ "$state" == "RUNNING" ]] && return 0
-    sleep 1
-  done
-  return 1
-}
-
 write_failed_rep() {
   local result_file="$1" rep="$2" job_id="$3" reason="$4"
   python3 "$repo_root/scripts/devcluster_case_assert.py" drill-write-failure \
@@ -210,16 +175,16 @@ run_load_blackout() {
   note "Drill 1 [rep $rep/$reps]: load-blackout (250W -> 25W transition inside hanging nvidia-smi blackout)"
 
   # PATH-shadowed nvidia-smi that hangs while $ddir/hang.flag exists.
-  inctr bash -lc "cat > '$ddir/fakebin/nvidia-smi' <<'EOF'
+  sed "s|__DDIR__|$ddir|g" <<'EOF' | inctr_write_file "$ddir/fakebin/nvidia-smi"
 #!/usr/bin/env bash
-if [[ -f '$ddir/hang.flag' ]]; then
+if [[ -f '__DDIR__/hang.flag' ]]; then
   exec sleep 30
 fi
-exec /usr/local/bin/nvidia-smi \"\$@\"
+exec /usr/local/bin/nvidia-smi "$@"
 EOF
-chmod +x '$ddir/fakebin/nvidia-smi'"
+  inctr chmod +x "$ddir/fakebin/nvidia-smi"
 
-  inctr bash -lc "cat > '$ddir/compose.yaml' <<'EOF'
+  sed "s|__DDIR__|$ddir|g" <<'EOF' | inctr_write_file "$ddir/compose.yaml"
 name: eval-load-blackout
 runtime:
   backend: host
@@ -241,31 +206,31 @@ services:
       - |
         set -euo pipefail
         mkdir -p /run/simgpu/claims
-        # Phase A: active 250W claim starts before the paired logger so initial samples are active.
-        t_start=\$\$(date -u +%s.%N)
-        echo '0 4096 90' > \"/run/simgpu/claims/\$\$\$\$\"
+        # Active 250W claim starts before the paired logger so initial samples are active.
+        t_start=$$(date -u +%s.%N)
+        echo '0 4096 90' > "/run/simgpu/claims/$$$$"
         # Paired manual nvidia-smi logger through the blackout-injected PATH (unaware of coverage.jsonl).
         (
           while :; do
-            timeout 1 nvidia-smi --query-gpu=timestamp,index,uuid,utilization.gpu,power.draw --format=csv,noheader,nounits >> '$ddir/manual.csv' 2>/dev/null || true
+            timeout 1 nvidia-smi --query-gpu=timestamp,index,uuid,utilization.gpu,power.draw --format=csv,noheader,nounits >> '__DDIR__/manual.csv' 2>/dev/null || true
             sleep 1
           done
         ) &
-        logger_pid=\$\$!
-        trap 'kill \$\$logger_pid 2>/dev/null || true; rm -f /run/simgpu/claims/\$\$\$\$ $ddir/hang.flag' EXIT
+        logger_pid=$$!
+        trap 'kill $$logger_pid 2>/dev/null || true; rm -f /run/simgpu/claims/$$$$ __DDIR__/hang.flag' EXIT
         sleep 4
-        # Phase B: blackout begins while still active; claim ends late in blackout (6s active, 1s idle)
-        touch '$ddir/hang.flag'
+        # Blackout begins while still active; claim ends late in blackout (6s active, 1s idle).
+        touch '__DDIR__/hang.flag'
         sleep 6
-        rm -f \"/run/simgpu/claims/\$\$\$\$\"
-        t_claim_end=\$\$(date -u +%s.%N)
+        rm -f "/run/simgpu/claims/$$$$"
+        t_claim_end=$$(date -u +%s.%N)
         sleep 1
-        rm -f '$ddir/hang.flag'
-        # Phase C: idle 25W post-blackout (4s)
+        rm -f '__DDIR__/hang.flag'
+        # Idle 25W post-blackout window (4s).
         sleep 4
-        t_end=\$\$(date -u +%s.%N)
-        printf '%s %s %s\n' \"\$\$t_start\" \"\$\$t_claim_end\" \"\$\$t_end\" > '$ddir/schedule.txt'
-EOF"
+        t_end=$$(date -u +%s.%N)
+        printf '%s %s %s\n' "$$t_start" "$$t_claim_end" "$$t_end" > '__DDIR__/schedule.txt'
+EOF
 
   local sub_out job_id=""
   if ! sub_out="$(inctr_at "$ddir" env PATH="$ddir/fakebin:/usr/local/bin:/usr/bin:/bin" HPC_COMPOSE_METRICS_TIMEOUT_SECONDS=1 \
@@ -273,13 +238,13 @@ EOF"
     write_failed_rep "$result_file" "$rep" "" "load-blackout [rep $rep] up failed: $sub_out"
     return 0
   fi
-  job_id="$(grep -oE 'Submitted batch job [0-9]+' <<< "$sub_out" | head -n1 | grep -oE '[0-9]+' || true)"
+  job_id="$(parse_submitted_job_id_from_text "$sub_out")"
   if [[ -z "$job_id" ]]; then
     write_failed_rep "$result_file" "$rep" "" "load-blackout [rep $rep]: could not parse job id from $sub_out"
     return 0
   fi
   record_submitted_job "$job_id"
-  if ! wait_for_job_state "$job_id" COMPLETED 60; then
+  if ! wait_for_sacct_state "$job_id" COMPLETED 60; then
     write_failed_rep "$result_file" "$rep" "$job_id" "load-blackout [rep $rep] job $job_id did not COMPLETE"
     return 0
   fi
@@ -363,16 +328,16 @@ run_multinode_watchdog() {
   fi
 
   # PATH-shadowed nvidia-smi that fails on node2 while succeeding on node1.
-  inctr bash -lc "cat > '$ddir/fakebin/nvidia-smi' <<'EOF'
+  inctr_write_file "$ddir/fakebin/nvidia-smi" <<'EOF'
 #!/usr/bin/env bash
-if [[ \"\$(hostname)\" == *node2* ]]; then
+if [[ "$(hostname)" == *node2* ]]; then
   exit 1
 fi
-exec /usr/local/bin/nvidia-smi \"\$@\"
+exec /usr/local/bin/nvidia-smi "$@"
 EOF
-chmod +x '$ddir/fakebin/nvidia-smi'"
+  inctr chmod +x "$ddir/fakebin/nvidia-smi"
 
-  inctr bash -lc "cat > '$ddir/compose.yaml' <<'EOF'
+  inctr_write_file "$ddir/compose.yaml" <<'EOF'
 name: eval-multinode-watchdog
 runtime:
   backend: host
@@ -399,7 +364,7 @@ services:
     slurm:
       placement:
         node_range: '0'
-EOF"
+EOF
 
   local sub_out job_id=""
   if ! sub_out="$(inctr_at "$ddir" env PATH="$ddir/fakebin:/usr/local/bin:/usr/bin:/bin" \
@@ -408,14 +373,14 @@ EOF"
     write_failed_rep "$result_file" "$rep" "" "multinode-watchdog [rep $rep] up failed: $sub_out"
     return 0
   fi
-  job_id="$(grep -oE 'Submitted batch job [0-9]+' <<< "$sub_out" | head -n1 | grep -oE '[0-9]+' || true)"
+  job_id="$(parse_submitted_job_id_from_text "$sub_out")"
   if [[ -z "$job_id" ]]; then
     restore_default_simgpu
     write_failed_rep "$result_file" "$rep" "" "multinode-watchdog [rep $rep]: could not parse job id"
     return 0
   fi
   record_submitted_job "$job_id"
-  if ! wait_for_job_state "$job_id" COMPLETED 60; then
+  if ! wait_for_sacct_state "$job_id" COMPLETED 60; then
     restore_default_simgpu
     write_failed_rep "$result_file" "$rep" "$job_id" "multinode-watchdog [rep $rep] job $job_id did not COMPLETE"
     return 0
@@ -453,7 +418,7 @@ run_walltime_kill() {
   inctr mkdir -p "$ddir"
   note "Drill 3 [rep $rep/$reps]: walltime-kill (TIMEOUT reconciliation + status --verify)"
 
-  inctr bash -lc "cat > '$ddir/compose.yaml' <<'EOF'
+  inctr_write_file "$ddir/compose.yaml" <<'EOF'
 name: eval-walltime-kill
 runtime:
   backend: host
@@ -465,26 +430,26 @@ services:
   sleeper:
     image: unused
     command: ['/bin/bash', '-lc', 'sleep 300']
-EOF"
+EOF
 
   local sub_out job_id=""
   if ! sub_out="$(inctr_at "$ddir" hpc-compose up -f "$ddir/compose.yaml" --detach --skip-prepare --no-preflight 2>&1)"; then
     write_failed_rep "$result_file" "$rep" "" "walltime-kill [rep $rep] up failed: $sub_out"
     return 0
   fi
-  job_id="$(grep -oE 'Submitted batch job [0-9]+' <<< "$sub_out" | head -n1 | grep -oE '[0-9]+' || true)"
+  job_id="$(parse_submitted_job_id_from_text "$sub_out")"
   if [[ -z "$job_id" ]]; then
     write_failed_rep "$result_file" "$rep" "" "walltime-kill [rep $rep]: could not parse job id"
     return 0
   fi
   record_submitted_job "$job_id"
-  if ! wait_for_running "$job_id" 30; then
+  if ! wait_for_squeue_state "$job_id" RUNNING 30; then
     write_failed_rep "$result_file" "$rep" "$job_id" "walltime-kill [rep $rep] job $job_id never reached RUNNING"
     return 0
   fi
 
   # Wait up to 95s for the 1-minute walltime limit to expire in Slurm.
-  if ! wait_for_job_state "$job_id" TIMEOUT 95; then
+  if ! wait_for_sacct_state "$job_id" TIMEOUT 95; then
     write_failed_rep "$result_file" "$rep" "$job_id" "walltime-kill [rep $rep] job $job_id did not reach TIMEOUT"
     return 0
   fi
@@ -515,8 +480,8 @@ run_lifecycle_recovery() {
   inctr mkdir -p "$ddir"
   note "Drill 4 [rep $rep/$reps]: lifecycle-recovery (complete_on + in-place restart + cancel --graceful)"
 
-  # 4a + 4b: coupled server + driver with in-place restart of driver, then complete_on teardown.
-  inctr bash -lc "cat > '$ddir/restart-compose.yaml' <<'EOF'
+  # Coupled server + driver with in-place restart of driver, then complete_on teardown.
+  sed "s|__DDIR__|$ddir|g" <<'EOF' | inctr_write_file "$ddir/restart-compose.yaml"
 name: eval-lifecycle-restart
 runtime:
   backend: host
@@ -543,20 +508,20 @@ services:
       - -lc
       - |
         set -euo pipefail
-        if [[ -f '$ddir/driver-restarted.flag' ]]; then
+        if [[ -f '__DDIR__/driver-restarted.flag' ]]; then
           echo 'driver-second-pass-done'
           exit 0
         fi
-        touch '$ddir/driver-first-pass.flag'
+        touch '__DDIR__/driver-first-pass.flag'
         sleep 60
-EOF"
+EOF
 
   local sub_out job_id=""
   if ! sub_out="$(inctr_at "$ddir" hpc-compose up -f "$ddir/restart-compose.yaml" --detach --skip-prepare --no-preflight 2>&1)"; then
     write_failed_rep "$result_file" "$rep" "" "lifecycle-recovery [rep $rep] restart up failed: $sub_out"
     return 0
   fi
-  job_id="$(grep -oE 'Submitted batch job [0-9]+' <<< "$sub_out" | head -n1 | grep -oE '[0-9]+' || true)"
+  job_id="$(parse_submitted_job_id_from_text "$sub_out")"
   if [[ -z "$job_id" ]]; then
     write_failed_rep "$result_file" "$rep" "" "lifecycle-recovery [rep $rep]: could not parse restart job id"
     return 0
@@ -576,7 +541,7 @@ EOF"
     write_failed_rep "$result_file" "$rep" "$job_id" "lifecycle-recovery [rep $rep] in-place restart driver failed"
     return 0
   fi
-  if ! wait_for_job_state "$job_id" COMPLETED 45; then
+  if ! wait_for_sacct_state "$job_id" COMPLETED 45; then
     write_failed_rep "$result_file" "$rep" "$job_id" "lifecycle-recovery [rep $rep] job $job_id did not COMPLETE"
     return 0
   fi
@@ -586,8 +551,8 @@ EOF"
     return 0
   fi
 
-  # 4c: cancel --graceful salvages artifacts and preserves tracked metadata.
-  inctr bash -lc "cat > '$ddir/graceful-compose.yaml' <<'EOF'
+  # Graceful cancel salvages partial artifacts and preserves tracked metadata.
+  sed "s|__DDIR__|$ddir|g" <<'EOF' | inctr_write_file "$ddir/graceful-compose.yaml"
 name: eval-graceful-cancel
 runtime:
   backend: host
@@ -596,21 +561,21 @@ slurm:
   nodes: 1
   time: '00:03:00'
   artifacts:
-    export_dir: '$ddir/exported'
+    export_dir: '__DDIR__/exported'
     paths:
       - /hpc-compose/job/partial.txt
 services:
   worker:
     image: unused
-    command: ['/bin/bash', '-lc', 'echo partial-output > \"\$\$HPC_COMPOSE_JOB_DIR/partial.txt\"; touch $ddir/graceful-ready.flag; sleep 120']
-EOF"
+    command: ['/bin/bash', '-lc', 'echo partial-output > "$$HPC_COMPOSE_JOB_DIR/partial.txt"; touch __DDIR__/graceful-ready.flag; sleep 120']
+EOF
 
   local g_out g_id=""
   if ! g_out="$(inctr_at "$ddir" hpc-compose up -f "$ddir/graceful-compose.yaml" --detach --skip-prepare --no-preflight 2>&1)"; then
     write_failed_rep "$result_file" "$rep" "$job_id" "lifecycle-recovery [rep $rep] graceful cancel up failed: $g_out"
     return 0
   fi
-  g_id="$(grep -oE 'Submitted batch job [0-9]+' <<< "$g_out" | head -n1 | grep -oE '[0-9]+' || true)"
+  g_id="$(parse_submitted_job_id_from_text "$g_out")"
   if [[ -z "$g_id" ]]; then
     write_failed_rep "$result_file" "$rep" "$job_id" "lifecycle-recovery [rep $rep]: could not parse graceful job id"
     return 0
@@ -671,7 +636,7 @@ run_semantic_phases() {
   inctr mkdir -p "$ddir"
   note "Drill 5 [rep $rep/$reps]: semantic-phases (slurm.phases service+marker+log on live Slurm + stats --by-phase conservation)"
 
-  inctr bash -lc "cat > '$ddir/compose.yaml' <<'EOF'
+  inctr_write_file "$ddir/compose.yaml" <<'EOF'
 name: eval-semantic-phases
 runtime:
   backend: host
@@ -699,25 +664,25 @@ services:
       - -lc
       - |
         set -euo pipefail
-        printf '{\"phase\":\"warmup\",\"event\":\"enter\"}\n' >> \"\$\$HPC_COMPOSE_PHASE_FILE\"
+        printf '{"phase":"warmup","event":"enter"}\n' >> "$$HPC_COMPOSE_PHASE_FILE"
         sleep 4
         echo 'eval: start'
         sleep 4
         echo 'eval: done'
-EOF"
+EOF
 
   local sub_out job_id=""
   if ! sub_out="$(inctr_at "$ddir" hpc-compose up -f "$ddir/compose.yaml" --detach --skip-prepare --no-preflight 2>&1)"; then
     write_failed_rep "$result_file" "$rep" "" "semantic-phases [rep $rep] up failed: $sub_out"
     return 0
   fi
-  job_id="$(grep -oE 'Submitted batch job [0-9]+' <<< "$sub_out" | head -n1 | grep -oE '[0-9]+' || true)"
+  job_id="$(parse_submitted_job_id_from_text "$sub_out")"
   if [[ -z "$job_id" ]]; then
     write_failed_rep "$result_file" "$rep" "" "semantic-phases [rep $rep]: could not parse job id from $sub_out"
     return 0
   fi
   record_submitted_job "$job_id"
-  if ! wait_for_job_state "$job_id" COMPLETED 60; then
+  if ! wait_for_sacct_state "$job_id" COMPLETED 60; then
     write_failed_rep "$result_file" "$rep" "$job_id" "semantic-phases [rep $rep] job $job_id did not COMPLETE"
     return 0
   fi

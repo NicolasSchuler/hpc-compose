@@ -35,6 +35,7 @@ scripts=(
   scripts/cluster_smoke.sh
   scripts/devcluster.sh
   scripts/devcluster_engine.sh
+  scripts/lib/devcluster_common.sh
   scripts/devcluster_collect_evidence.sh
   scripts/devcluster_case.sh
   scripts/devcluster_local_case.sh
@@ -53,7 +54,7 @@ scripts=(
   src/render/shell/rstudio_launch.sh
 )
 
-shellcheck "${scripts[@]}"
+shellcheck -x "${scripts[@]}"
 shellcheck -s bash -e SC2034 "${render_shell_templates[@]}"
 shellcheck -s bash \
   src/commands/completions/bash_dynamic.bash \

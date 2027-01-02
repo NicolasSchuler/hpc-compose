@@ -26,7 +26,6 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-container="hpc-compose-devcluster"
 if [[ "${DEVCLUSTER_REMOTE_READS:-0}" == "1" ]]; then
   work_dir="$repo_root/.tmp/devcluster-cases/remote-reads-$(date +%s)-$$"
 else
@@ -45,54 +44,12 @@ local_baseline_jobs="$work_dir/baseline-jobs.txt"
 # come first and win ssh's first-value-wins order over its built-in default).
 ssh_ctl_dir="$(mktemp -d /tmp/hcdc-ssh.XXXXXX)"
 
-red='\033[31m'; green='\033[32m'; bold='\033[1m'; reset='\033[0m'
-note() { printf '%b==>%b %s\n' "$bold" "$reset" "$*"; }
-pass() { printf '  %bok%b   %s\n' "$green" "$reset" "$*"; }
-fail() { printf '  %bFAIL%b %s\n' "$red" "$reset" "$*" >&2; exit 1; }
-
-# Pick the same engine the lifecycle wrapper would.
-# shellcheck source=scripts/devcluster_engine.sh
-source "$repo_root/scripts/devcluster_engine.sh"
-devcluster_detect_engine || fail "no container engine with compose support"
-engine="$DEVCLUSTER_ENGINE"
-# inctr CMD...: run a command on the login node as the cluster user, the
-# account the suite logs in with. asroot CMD...: administer the login node.
-inctr() { "$engine" exec "${DEVCLUSTER_USER_EXEC[@]}" "$container" "$@"; }
-asroot() { "$engine" exec --user root "$container" "$@"; }
+# Shared loggers, container helpers, binary resolution, and SSH setup.
+# shellcheck source=scripts/lib/devcluster_common.sh
+source "$repo_root/scripts/lib/devcluster_common.sh"
+devcluster_init_engine
 login="$DEVCLUSTER_USER@localhost"
 login_home="/home/$DEVCLUSTER_USER"
-
-# Resolve a host hpc-compose binary (see header).
-resolve_binary() {
-  if [[ -n "${HPC_COMPOSE_BIN:-}" ]]; then
-    [[ -x "$HPC_COMPOSE_BIN" ]] || fail "HPC_COMPOSE_BIN=$HPC_COMPOSE_BIN is not executable"
-    printf '%s' "$HPC_COMPOSE_BIN"
-    return 0
-  fi
-  local rel="$repo_root/target/release/hpc-compose"
-  local dbg="$repo_root/target/debug/hpc-compose"
-  local -a cands=("$rel" "$dbg")
-  if [[ -x "$dbg" && ( ! -x "$rel" || "$dbg" -nt "$rel" ) ]]; then
-    cands=("$dbg" "$rel")
-  fi
-  local cand
-  for cand in "${cands[@]}"; do
-    if [[ -x "$cand" ]] && "$cand" --version >/dev/null 2>&1; then
-      printf '%s' "$cand"
-      return 0
-    fi
-  done
-  # Last resort: pull the image's (Linux) binary out. Runs on Linux CI runners;
-  # on macOS the loop above already found the locally built binary.
-  mkdir -p "$work_dir"
-  if "$engine" cp "$container:/usr/local/bin/hpc-compose" "$work_dir/hpc-compose" 2>/dev/null \
-    && [[ -x "$work_dir/hpc-compose" ]] \
-    && "$work_dir/hpc-compose" --version >/dev/null 2>&1; then
-    printf '%s' "$work_dir/hpc-compose"
-    return 0
-  fi
-  fail "no runnable host hpc-compose binary; set HPC_COMPOSE_BIN or run 'cargo build'"
-}
 
 remote_jobid=""
 case_ok=0
@@ -101,16 +58,10 @@ case_ok=0
 # live master is left behind and nothing is written to the developer's ~/.ssh.
 control_socket="$ssh_ctl_dir/cm-$login:$ssh_port"
 finish() {
-  local current_jobs case_job_id
   # Snapshot the failure before cancellation and stage cleanup erase the most
   # useful scheduler and remote-state evidence.
   if [[ "${DEVCLUSTER_CASE_LOCAL_ONLY:-0}" == "1" && "$case_ok" != "1" ]]; then
-    mkdir -p "$work_dir"
-    inctr sinfo -a >"$work_dir/sinfo.txt" 2>&1 || true
-    inctr squeue -a -o '%.18i %.12j %.10T %.20R' >"$work_dir/squeue.txt" 2>&1 || true
-    inctr sacct -S now-1hour -X -P --format=JobIDRaw,JobName,State,ExitCode,Start,End \
-      >"$work_dir/sacct.txt" 2>&1 || true
-    "$engine" logs "$container" >"$work_dir/container.log" 2>&1 || true
+    devcluster_snapshot_scheduler_diagnostics "$work_dir"
     if inctr test -d "$login_home/.hpc-compose-remote"; then
       inctr tar -C "$login_home/.hpc-compose-remote" -czf - . \
         >"$work_dir/remote-stage.tar.gz" 2>/dev/null || true
@@ -126,14 +77,8 @@ finish() {
   # cancel a different local run, so they clean only the parsed job id above.
   if [[ "${DEVCLUSTER_CASE_LOCAL_ONLY:-0}" != "1" ]]; then
     inctr scancel --user="$DEVCLUSTER_USER" >/dev/null 2>&1 || true
-  elif [[ -f "$local_baseline_jobs" ]]; then
-    current_jobs="$(inctr squeue -h -o '%A' 2>/dev/null | sort -u || true)"
-    while IFS= read -r case_job_id; do
-      [[ -n "$case_job_id" ]] || continue
-      if ! grep -qxF "$case_job_id" "$local_baseline_jobs"; then
-        inctr scancel "$case_job_id" >/dev/null 2>&1 || true
-      fi
-    done <<< "$current_jobs"
+  else
+    devcluster_cancel_new_jobs "$local_baseline_jobs"
   fi
   if [[ -S "$control_socket" ]]; then
     ssh -o ControlPath="$control_socket" -O exit "$login" >/dev/null 2>&1 || true
@@ -156,40 +101,34 @@ note "Booting the dev cluster"
 trap finish EXIT
 
 note "Waiting for the node to register idle"
-idle=0
-for _ in $(seq 1 90); do
-  if grep -q '^idle' < <(inctr sinfo -h -o '%T' 2>/dev/null); then
-    idle=1
-    break
-  fi
-  sleep 1
-done
-[[ "$idle" == 1 ]] || fail "node did not reach 'idle' (check: scripts/devcluster.sh logs)"
+wait_for_any_node_idle 90 || fail "node did not reach 'idle' (check: scripts/devcluster.sh logs)"
 pass "node is idle"
 
 # --- 2. set up the SSH login-node stand-in ---------------------------------
 mkdir -p "$work_dir"
 key="$work_dir/id_devcluster"
-rm -f "$key" "$key.pub"
-ssh-keygen -t ed25519 -N '' -f "$key" -q
-# Inject the public key as an authorized key for the cluster user. No
-# credentials are baked into the image; this is a throwaway per-run keypair.
-# Needs `exec -i` so the key on stdin actually reaches the container process.
-"$engine" exec -i "${DEVCLUSTER_USER_EXEC[@]}" "$container" sh -c 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat > ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys' < "$key.pub" \
-  || fail "could not install the test public key in the container"
+devcluster_install_ephemeral_ssh_key "$key"
 
 # Ad-hoc ssh options for a host not in ~/.ssh/config (port + key + no host-key
 # prompt). hpc-compose's remote path appends these to every ssh/rsync it runs.
 # The explicit ControlPath redirects the binary's ControlMaster socket into our
 # per-run temp dir instead of ~/.ssh: these env opts come FIRST in the binary's
 # arg vector and win ssh's first-value-wins precedence over its built-in default.
-export HPC_COMPOSE_REMOTE_SSH_OPTS="-p $ssh_port -i $key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ControlPath=$ssh_ctl_dir/cm-%r@%h:%p"
+ssh_conn_opts=(
+  -p "$ssh_port"
+  -i "$key"
+  -o StrictHostKeyChecking=no
+  -o UserKnownHostsFile=/dev/null
+  -o LogLevel=ERROR
+  -o "ControlPath=$ssh_ctl_dir/cm-%r@%h:%p"
+)
+HPC_COMPOSE_REMOTE_SSH_OPTS="$(devcluster_build_ssh_opts_env "${ssh_conn_opts[@]}")"
+export HPC_COMPOSE_REMOTE_SSH_OPTS
 
 note "Waiting for sshd to accept the key"
 reachable=0
 for _ in $(seq 1 30); do
-  # shellcheck disable=SC2086
-  if ssh $HPC_COMPOSE_REMOTE_SSH_OPTS -o BatchMode=yes "$login" true >/dev/null 2>&1; then
+  if ssh "${ssh_conn_opts[@]}" -o BatchMode=yes "$login" true >/dev/null 2>&1; then
     reachable=1
     break
   fi
@@ -198,7 +137,7 @@ done
 [[ "$reachable" == 1 ]] || fail "sshd on localhost:$ssh_port did not accept the test key"
 pass "ssh login-node stand-in reachable on localhost:$ssh_port"
 
-bin="$(resolve_binary)"
+bin="$(devcluster_resolve_binary "$repo_root" "$work_dir")"
 pass "using host binary: $bin"
 
 # --- local-only case: remote read commands over one real staged run ---------
@@ -215,16 +154,13 @@ if [[ "${DEVCLUSTER_REMOTE_READS:-0}" == "1" ]]; then
   "$bin" up --remote="$login" -f "$spec" >"$out" 2>"$err" || remote_status=$?
   [[ "$remote_status" == 0 ]] \
     || { sed 's/^/    | /' "$err" >&2; sed 's/^/    | /' "$out" >&2; fail "remote artifact run exited $remote_status"; }
-  # -h: with two files grep would prefix each match with the file's path, and
-  # the case's work directory has digits in its name.
-  remote_jobid="$(grep -ohE 'Submitted batch job [0-9]+' "$out" "$err" | head -n1 | grep -oE '[0-9]+')"
+  remote_jobid="$(parse_submitted_job_id "$out" "$err")"
   [[ -n "$remote_jobid" ]] || fail "could not parse the remote artifact job id"
   grep -Eq 'final state:[[:space:]]+COMPLETED' "$out" || fail "remote artifact job did not reach COMPLETED"
   grep -q 'dev-cluster artifacts produced' "$out" || fail "remote artifact job output was not streamed back"
   pass "remote artifact job $remote_jobid completed"
 
-  next_job_before="$(inctr scontrol show config 2>/dev/null \
-    | awk '$1 == "NEXT_JOB_ID" { value=$3 } END { print value }')"
+  next_job_before="$(slurm_next_job_id)"
   [[ "$next_job_before" =~ ^[0-9]+$ ]] \
     || fail "could not read Slurm NEXT_JOB_ID before remote reads"
 
@@ -268,8 +204,7 @@ if [[ "${DEVCLUSTER_REMOTE_READS:-0}" == "1" ]]; then
   run_remote_json pull remote-pull 10 \
     "$bin" pull --remote="$login" -f "$spec" --job-id "$remote_jobid" --format json
 
-  next_job_after="$(inctr scontrol show config 2>/dev/null \
-    | awk '$1 == "NEXT_JOB_ID" { value=$3 } END { print value }')"
+  next_job_after="$(slurm_next_job_id)"
   [[ "$next_job_after" == "$next_job_before" ]] \
     || fail "remote reads advanced Slurm NEXT_JOB_ID ($next_job_before -> $next_job_after)"
   pass "remote reads created no scheduler allocations"
@@ -292,7 +227,7 @@ sed 's/^/    | /' "$out"
 pass "up --remote exited 0"
 
 grep -q 'Submitted batch job' "$out" || fail "no remote sbatch submission found"
-remote_jobid="$(grep -oE 'Submitted batch job [0-9]+' "$out" | head -n1 | grep -oE '[0-9]+')"
+remote_jobid="$(parse_submitted_job_id "$out")"
 [[ -n "$remote_jobid" ]] || fail "could not parse the remote job id"
 pass "remote submission via real sbatch (job $remote_jobid)"
 

@@ -27,22 +27,10 @@ case "$case_name" in
 esac
 mkdir -p "$host_case_dir"
 
-red='\033[31m'; green='\033[32m'; bold='\033[1m'; reset='\033[0m'
-note() { printf '%b==>%b %s\n' "$bold" "$reset" "$*"; }
-pass() { printf '  %bok%b   %s\n' "$green" "$reset" "$*"; }
-fail() { printf '  %bFAIL%b %s\n' "$red" "$reset" "$*" >&2; exit 1; }
-
-# shellcheck source=scripts/devcluster_engine.sh
-source "$repo_root/scripts/devcluster_engine.sh"
-devcluster_detect_engine || fail "no container engine with compose support"
+# shellcheck source=scripts/lib/devcluster_common.sh
+source "$repo_root/scripts/lib/devcluster_common.sh"
+devcluster_init_engine
 engine="$DEVCLUSTER_ENGINE"
-# Both run on the login node as the cluster user.
-inctr() { "$engine" exec "${DEVCLUSTER_USER_EXEC[@]}" "$container" "$@"; }
-inctr_at() {
-  local workdir="$1"
-  shift
-  "$engine" exec "${DEVCLUSTER_USER_EXEC[@]}" --workdir "$workdir" "$container" "$@"
-}
 
 boot_cluster() {
   # `compose up --build` is cache-backed and reuses an unchanged running
@@ -59,11 +47,7 @@ baseline_jobs="$host_case_dir/baseline-jobs.txt"
 
 collect_diagnostics() {
   [[ "$container_ready" == 1 ]] || return 0
-  inctr sinfo -a >"$host_case_dir/sinfo.txt" 2>&1 || true
-  inctr squeue -a -o '%.18i %.12j %.10T %.20R' >"$host_case_dir/squeue.txt" 2>&1 || true
-  inctr sacct -S now-1hour -X -P --format=JobIDRaw,JobName,State,ExitCode,Start,End \
-    >"$host_case_dir/sacct.txt" 2>&1 || true
-  "$engine" logs "$container" >"$host_case_dir/container.log" 2>&1 || true
+  devcluster_snapshot_scheduler_diagnostics "$host_case_dir"
   if inctr test -d "$container_case_dir"; then
     inctr tar -C "$container_case_dir" -czf - . >"$host_case_dir/runtime.tar.gz" 2>/dev/null || true
   fi
@@ -74,15 +58,7 @@ collect_diagnostics() {
 
 cancel_case_jobs() {
   [[ "$container_ready" == 1 ]] || return 0
-  [[ -f "$baseline_jobs" ]] || return 0
-  local current job_id
-  current="$(inctr squeue -h -o '%A' 2>/dev/null | sort -u || true)"
-  while IFS= read -r job_id; do
-    [[ -n "$job_id" ]] || continue
-    if ! grep -qxF "$job_id" "$baseline_jobs" 2>/dev/null; then
-      inctr scancel "$job_id" >/dev/null 2>&1 || true
-    fi
-  done <<< "$current"
+  devcluster_cancel_new_jobs "$baseline_jobs"
 }
 
 finish() {
@@ -107,21 +83,6 @@ finish() {
     "$repo_root/scripts/devcluster.sh" down >/dev/null || true
   fi
   return "$status"
-}
-
-wait_for_sacct_state() {
-  local job_id="$1" want="$2" attempts="${3:-30}" state
-  for _ in $(seq 1 "$attempts"); do
-    state="$(inctr sacct -j "$job_id" -n -P -X --format=State 2>/dev/null | head -n1 | awk '{print $1}')"
-    [[ "$state" == "$want" ]] && return 0
-    sleep 1
-  done
-  return 1
-}
-
-slurm_next_job_id() {
-  inctr scontrol show config 2>/dev/null \
-    | awk '$1 == "NEXT_JOB_ID" { value=$3 } END { print value }'
 }
 
 stage_spec() {
@@ -233,7 +194,7 @@ run_node_failure() {
     sed 's/^/    | /' "$out" >&2
     fail "up --detach failed"
   fi
-  job_id="$(grep -oE 'Submitted batch job [0-9]+' "$out" | head -n1 | grep -oE '[0-9]+' || true)"
+  job_id="$(parse_submitted_job_id "$out")"
   [[ -n "$job_id" ]] || fail "could not parse the job id"
   for _ in $(seq 1 60); do
     node="$(inctr squeue -h -j "$job_id" -t RUNNING -o '%B' 2>/dev/null | head -n1)"
@@ -285,7 +246,7 @@ run_partition_preemption() {
     sed 's/^/    | /' "$out" >&2
     fail "up --detach failed for the scavenger job"
   fi
-  job_id="$(grep -oE 'Submitted batch job [0-9]+' "$out" | head -n1 | grep -oE '[0-9]+' || true)"
+  job_id="$(parse_submitted_job_id "$out")"
   [[ -n "$job_id" ]] || fail "could not parse the scavenger job id"
   # Wait for the service itself: only then is its USR1 handler installed.
   for _ in $(seq 1 60); do
@@ -304,7 +265,7 @@ run_partition_preemption() {
     sed 's/^/    | /' "$preemptor_out" >&2
     fail "up --detach failed for the job in the short partition"
   fi
-  preemptor_id="$(grep -oE 'Submitted batch job [0-9]+' "$preemptor_out" | head -n1 | grep -oE '[0-9]+' || true)"
+  preemptor_id="$(parse_submitted_job_id "$preemptor_out")"
   [[ -n "$preemptor_id" ]] || fail "could not parse the job id of the job in the short partition"
   # GraceTime, then Slurm's kill and scheduling intervals: about 40 seconds.
   wait_for_sacct_state "$preemptor_id" COMPLETED 120 \

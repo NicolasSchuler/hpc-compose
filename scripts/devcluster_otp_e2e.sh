@@ -28,7 +28,6 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-container="hpc-compose-devcluster"
 work_dir="$repo_root/.tmp/devcluster-otp-e2e"
 ssh_port="${DEVCLUSTER_SSH_PORT:-2222}"
 # Per-run dir for the SSH ControlMaster socket, so the whole session multiplexes
@@ -42,51 +41,14 @@ ssh_port="${DEVCLUSTER_SSH_PORT:-2222}"
 # every ssh invocation using an identical ControlPath.
 ssh_ctl_dir="$(mktemp -d /tmp/hcdc-ssh.XXXXXX)"
 
-red='\033[31m'; green='\033[32m'; bold='\033[1m'; reset='\033[0m'
-note() { printf '%b==>%b %s\n' "$bold" "$reset" "$*"; }
-pass() { printf '  %bok%b   %s\n' "$green" "$reset" "$*"; }
-fail() { printf '  %bFAIL%b %s\n' "$red" "$reset" "$*" >&2; exit 1; }
-
-# Pick the same engine the lifecycle wrapper would.
-# shellcheck source=scripts/devcluster_engine.sh
-source "$repo_root/scripts/devcluster_engine.sh"
-devcluster_detect_engine || fail "no container engine with compose support"
-engine="$DEVCLUSTER_ENGINE"
-# inctr CMD...: run a command on the login node as the cluster user, the
-# account the suite logs in with. asroot CMD...: administer the login node.
-inctr() { "$engine" exec "${DEVCLUSTER_USER_EXEC[@]}" "$container" "$@"; }
-asroot() { "$engine" exec --user root "$container" "$@"; }
+# Shared loggers, container helpers, binary resolution, and SSH setup.
+# shellcheck source=scripts/lib/devcluster_common.sh
+source "$repo_root/scripts/lib/devcluster_common.sh"
+devcluster_init_engine
 login="$DEVCLUSTER_USER@localhost"
 # The control socket the binary opens: the injected ControlPath expands
 # %r@%h:%p to $login:$ssh_port under our per-run dir.
 control_socket="$ssh_ctl_dir/cm-$login:$ssh_port"
-
-# Resolve a host hpc-compose binary (same strategy as devcluster_remote_e2e.sh).
-resolve_binary() {
-  if [[ -n "${HPC_COMPOSE_BIN:-}" ]]; then
-    [[ -x "$HPC_COMPOSE_BIN" ]] || fail "HPC_COMPOSE_BIN=$HPC_COMPOSE_BIN is not executable"
-    printf '%s' "$HPC_COMPOSE_BIN"
-    return 0
-  fi
-  local rel="$repo_root/target/release/hpc-compose"
-  local dbg="$repo_root/target/debug/hpc-compose"
-  local -a cands=("$rel" "$dbg")
-  if [[ -x "$dbg" && ( ! -x "$rel" || "$dbg" -nt "$rel" ) ]]; then
-    cands=("$dbg" "$rel")
-  fi
-  local cand
-  for cand in "${cands[@]}"; do
-    if [[ -x "$cand" ]] && "$cand" --version >/dev/null 2>&1; then printf '%s' "$cand"; return 0; fi
-  done
-  mkdir -p "$work_dir"
-  if "$engine" cp "$container:/usr/local/bin/hpc-compose" "$work_dir/hpc-compose" 2>/dev/null \
-    && [[ -x "$work_dir/hpc-compose" ]] \
-    && "$work_dir/hpc-compose" --version >/dev/null 2>&1; then
-    printf '%s' "$work_dir/hpc-compose"
-    return 0
-  fi
-  fail "no runnable host hpc-compose binary; set HPC_COMPOSE_BIN or run 'cargo build'"
-}
 
 otp_count() { asroot otp-sim count 2>/dev/null | tr -d '[:space:]'; }
 sshd_log_lines() { asroot otp-sim sshd-log-lines 2>/dev/null | tr -d '[:space:]'; }
@@ -122,39 +84,27 @@ note "Booting the dev cluster"
 trap finish EXIT
 
 note "Waiting for the node to register idle"
-idle=0
-for _ in $(seq 1 90); do
-  if grep -q '^idle' < <(inctr sinfo -h -o '%T' 2>/dev/null); then idle=1; break; fi
-  sleep 1
-done
-[[ "$idle" == 1 ]] || fail "node did not reach 'idle' (check: scripts/devcluster.sh logs)"
+wait_for_any_node_idle 90 || fail "node did not reach 'idle' (check: scripts/devcluster.sh logs)"
 pass "node is idle"
 
 # --- 2. set up the OTP-requiring login-node stand-in -----------------------
 mkdir -p "$work_dir/project"
 key="$work_dir/id_devcluster"
-rm -f "$key" "$key.pub" "$control_socket"
-ssh-keygen -t ed25519 -N '' -f "$key" -q
-"$engine" exec -i "${DEVCLUSTER_USER_EXEC[@]}" "$container" sh -c 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat > ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys' < "$key.pub" \
-  || fail "could not install the test public key in the container"
+rm -f "$control_socket"
+devcluster_install_ephemeral_ssh_key "$key"
 
 note "Enabling OTP/2FA simulation on the login-node stand-in"
-"$engine" cp "$repo_root/dev-cluster/otp-sim.sh" "$container:/usr/local/bin/otp-sim" >/dev/null \
+"$DEVCLUSTER_ENGINE" cp "$repo_root/dev-cluster/otp-sim.sh" "$DEVCLUSTER_CONTAINER:/usr/local/bin/otp-sim" >/dev/null \
   || fail "could not sync otp-sim.sh into container"
 asroot chmod 755 /usr/local/bin/otp-sim >/dev/null || fail "could not chmod otp-sim"
 asroot otp-sim enable >/dev/null || fail "otp-sim enable failed"
 pass "sshd now requires publickey + an interactive (OTP) second factor"
 
-# Connection opts the binary appends to every ssh/rsync (host not in ~/.ssh/config).
-# The explicit ControlPath redirects the binary's ControlMaster socket into our
-# per-run temp dir (keeping it out of ~/.ssh). It comes FIRST in the binary's arg
-# vector, so it wins ssh's first-value-wins order over the built-in
-# ~/.ssh/cm-%r@%h:%p default. Crucially it is the SAME socket the manual probes
-# below reference, so all of them share ONE master — the one-OTP property still
-# holds. ControlMaster/ControlPersist are left to the binary's built-in defaults.
-export HPC_COMPOSE_REMOTE_SSH_OPTS="-p $ssh_port -i $key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ControlPath=$ssh_ctl_dir/cm-%r@%h:%p"
-# Same connection opts as a bash array, for manual corroboration probes.
+# Connection opts as a bash array for manual corroboration probes, and serialized
+# into HPC_COMPOSE_REMOTE_SSH_OPTS (with ControlPath) for hpc-compose --remote.
 conn_opts=(-p "$ssh_port" -i "$key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR)
+HPC_COMPOSE_REMOTE_SSH_OPTS="$(devcluster_build_ssh_opts_env "${conn_opts[@]}" -o "ControlPath=$ssh_ctl_dir/cm-%r@%h:%p")"
+export HPC_COMPOSE_REMOTE_SSH_OPTS
 
 note "Waiting for the OTP sshd to accept the interactive flow"
 reachable=0
@@ -222,7 +172,7 @@ asroot otp-sim reset >/dev/null
 [[ ! -S "$control_socket" ]] || fail "a ControlMaster socket already exists before the session began"
 pass "no ControlMaster socket yet (counter reset to $(otp_count))"
 
-bin="$(resolve_binary)"
+bin="$(devcluster_resolve_binary "$repo_root" "$work_dir")"
 pass "using host binary: $bin"
 
 # Step 3a: Zero-packet fail-closed 2FA/OTP guard BEFORE opening any ControlMaster socket.
@@ -247,8 +197,16 @@ mux_poll_out="$work_dir/mux-poll.json"
 python3 "$repo_root/scripts/devcluster_case_assert.py" otp-mux-poll "$mux_poll_out" \
   || fail "mux-only poll JSON contract failed"
 
-bar_bin="$repo_root/companions/hpc-compose-bar/target/debug/hpc-compose-bar"
-if [[ -x "$bar_bin" ]]; then
+bar_bin=""
+for cand in \
+  "${CARGO_TARGET_DIR:-$repo_root/companions/hpc-compose-bar/target}/debug/hpc-compose-bar" \
+  "$repo_root/companions/hpc-compose-bar/target/debug/hpc-compose-bar"; do
+  if [[ -x "$cand" ]]; then
+    bar_bin="$cand"
+    break
+  fi
+done
+if [[ -n "$bar_bin" ]]; then
   bar_cfg="$work_dir/bar-cfg"
   bar_state="$work_dir/bar-state"
   mkdir -p "$bar_cfg" "$bar_state"
@@ -285,7 +243,7 @@ status=0
 sed 's/^/    | /' "$up1_output"
 [[ "$status" == 0 ]] || fail "up --remote (#1) exited $status"
 grep -q 'Submitted batch job' "$up1_output" || fail "no remote sbatch submission found (#1)"
-job1="$(grep -oE 'Submitted batch job [0-9]+' "$up1_output" | head -n1 | grep -oE '[0-9]+')"
+job1="$(parse_submitted_job_id "$up1_output")"
 [[ -n "$job1" ]] || fail "could not parse remote job id #1"
 grep -Eq 'final state:[[:space:]]+COMPLETED' "$up1_output" || fail "remote job #1 did not reach COMPLETED"
 grep -q 'only prompts on the first connection' "$up1_output" \
@@ -302,7 +260,7 @@ up2_output="$work_dir/up2.out"
 status=0
 "$bin" up --remote="$login" -f "$spec" --watch-mode line >"$up2_output" 2>&1 || status=$?
 [[ "$status" == 0 ]] || { sed 's/^/    | /' "$up2_output" >&2; fail "up --remote (#2) exited $status"; }
-job2="$(grep -oE 'Submitted batch job [0-9]+' "$up2_output" | head -n1 | grep -oE '[0-9]+')"
+job2="$(parse_submitted_job_id "$up2_output")"
 [[ -n "$job2" ]] || fail "could not parse remote job id #2"
 grep -Eq 'final state:[[:space:]]+COMPLETED' "$up2_output" || fail "remote job #2 did not reach COMPLETED"
 assert_single_otp "command 2 (up --remote #2, job $job2)"

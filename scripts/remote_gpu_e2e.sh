@@ -68,10 +68,9 @@ pulled_dir="$work_dir/pulled"
 ssh_ctl_dir="$(mktemp -d /tmp/hcge-ssh.XXXXXX)"
 ctl_path="$ssh_ctl_dir/cm-%r@%h:%p"
 
-red='\033[31m'; green='\033[32m'; bold='\033[1m'; reset='\033[0m'
-note() { printf '%b==>%b %s\n' "$bold" "$reset" "$*"; }
-pass() { printf '  %bok%b   %s\n' "$green" "$reset" "$*"; }
-fail() { printf '  %bFAIL%b %s\n' "$red" "$reset" "$*" >&2; exit 1; }
+# Shared loggers, container helpers, binary resolution, and SSH transport formatting.
+# shellcheck source=scripts/lib/devcluster_common.sh
+source "$repo_root/scripts/lib/devcluster_common.sh"
 
 # ssh options shared by every manual connection (master open, scancel, rsync -e,
 # -O exit). ControlMaster=auto + our per-run ControlPath reuse the one master;
@@ -90,20 +89,6 @@ if [[ -n "$extra_ssh_opts" ]]; then
   mux_opts=("${extra_opts_arr[@]}" "${mux_opts[@]}")
 fi
 
-# Resolve a host hpc-compose binary (same strategy as the dev-cluster harnesses).
-resolve_binary() {
-  if [[ -n "${HPC_COMPOSE_BIN:-}" ]]; then
-    [[ -x "$HPC_COMPOSE_BIN" ]] || fail "HPC_COMPOSE_BIN=$HPC_COMPOSE_BIN is not executable"
-    printf '%s' "$HPC_COMPOSE_BIN"
-    return 0
-  fi
-  local cand
-  for cand in "$repo_root/target/release/hpc-compose" "$repo_root/target/debug/hpc-compose"; do
-    if [[ -x "$cand" ]]; then printf '%s' "$cand"; return 0; fi
-  done
-  fail "no host hpc-compose binary; set HPC_COMPOSE_BIN or run 'cargo build --release'"
-}
-
 remote_jobid=""
 remote_stage_created=0
 finish() {
@@ -111,9 +96,9 @@ finish() {
   # is a shared cluster with possibly-unrelated production jobs.
   if [[ -n "$remote_jobid" ]]; then
     # SC2029: $remote_jobid is a locally-parsed integer; client-side expansion
-    # into the remote scancel is exactly what we want (and the only safe value).
+    # into the remote scancel is intentional.
     # shellcheck disable=SC2029
-    ssh "${mux_opts[@]}" "$host" "scancel $remote_jobid" >/dev/null 2>&1 || true
+    ssh "${mux_opts[@]}" "$host" scancel "$remote_jobid" >/dev/null 2>&1 || true
   fi
   # Drop only this invocation's remote stage dir (remote_stage_path appends
   # `-<hash12>` to our per-PID basename), and only if we actually staged one.
@@ -135,7 +120,7 @@ trap finish EXIT
 for tool in ssh rsync jq; do
   command -v "$tool" >/dev/null 2>&1 || fail "required tool '$tool' not found on PATH"
 done
-bin="$(resolve_binary)"
+bin="$(devcluster_resolve_binary "$repo_root")"
 pass "using host binary: $bin"
 
 # The binary appends these to every ssh/rsync it runs. We only override
@@ -225,7 +210,7 @@ sed 's/^/    | /' "$out"
 [[ "$status" == 0 ]] || fail "up --remote exited $status"
 
 grep -q 'Submitted batch job' "$out" || fail "no remote sbatch submission found"
-remote_jobid="$(grep -oE 'Submitted batch job [0-9]+' "$out" | head -n1 | grep -oE '[0-9]+')"
+remote_jobid="$(parse_submitted_job_id "$out")"
 [[ -n "$remote_jobid" ]] || fail "could not parse the remote job id"
 pass "remote submission via real sbatch (job $remote_jobid)"
 
@@ -257,7 +242,7 @@ pass "remote metrics_dir: $metrics_dir"
 
 # --- 5. pull the jsonl over the shared master and assert rows --------------
 note "Pulling gpu.jsonl / cpu.jsonl over the shared ControlMaster (rsync)"
-ssh_e="ssh ${mux_opts[*]}"
+ssh_e="$(devcluster_format_rsync_ssh_command "${mux_opts[@]}")"
 rsync -az -e "$ssh_e" \
   "$host:$metrics_dir/gpu.jsonl" "$host:$metrics_dir/cpu.jsonl" \
   "$pulled_dir/" \
