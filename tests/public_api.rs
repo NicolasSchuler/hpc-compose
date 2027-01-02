@@ -354,17 +354,32 @@ fn public_cleanup_api_paths_and_schema_remain_compatible() {
 }
 
 #[test]
-fn public_cli_exit_trust_and_context_boundary_exports_remain_compatible() {
+fn public_cli_commands_exit_trust_and_context_boundary_exports_remain_compatible() {
     let _: fn(anyhow::Error, i32) = hpc_compose::report_cli_error;
-    let _: fn(&anyhow::Error) -> i32 = hpc_compose::exit::exit_code_for;
+    let _: fn() -> hpc_compose::cli::Cli = hpc_compose::cli::parse_cli;
+    let _: fn(&[std::ffi::OsString]) -> hpc_compose::cli::Cli = hpc_compose::cli::parse_cli_from;
+    let _: fn() -> clap::Command = hpc_compose::cli::build_cli_command;
+    let _: fn(&[std::ffi::OsString]) -> hpc_compose::cli::ColorPolicy =
+        hpc_compose::cli::init_early_presentation;
+    let _: fn(&[String]) -> Option<usize> = hpc_compose::cli::find_trailing_payload_start;
+    let _: fn(&std::ffi::OsStr) -> Vec<PathBuf> = hpc_compose::cli::split_compose_file_env;
     let _: fn(&hpc_compose::cli::Commands) -> bool =
         hpc_compose::cli::Commands::allows_default_sigpipe;
+    let _: fn(hpc_compose::cli::Cli) -> anyhow::Result<()> = hpc_compose::commands::run_cli;
+    let _: fn(&[std::ffi::OsString]) -> anyhow::Result<bool> =
+        hpc_compose::commands::run_completion_values_from_raw_args;
+    let _: fn(&anyhow::Error) -> i32 = hpc_compose::exit::exit_code_for;
     let _: fn(
         &hpc_compose::context::ResolvedBinaries,
         hpc_compose::spec::RuntimeBackend,
     ) -> Option<&str> = hpc_compose::context::ResolvedBinaries::container_runtime;
 
     assert_eq!(hpc_compose::exit::ExitCode::Success.code(), 0);
+    assert_eq!(hpc_compose::exit::ExitCode::General.code(), 1);
+    assert_eq!(hpc_compose::exit::ExitCode::Usage.code(), 2);
+    assert_eq!(hpc_compose::exit::ExitCode::Environment.code(), 3);
+    assert_eq!(hpc_compose::exit::ExitCode::Lint.code(), 4);
+    assert_eq!(hpc_compose::exit::ExitCode::Interrupted.code(), 130);
     assert_eq!(
         hpc_compose::exit::exit_code_for(&anyhow::anyhow!("generic failure")),
         hpc_compose::exit::ExitCode::General.code()
@@ -373,5 +388,26 @@ fn public_cli_exit_trust_and_context_boundary_exports_remain_compatible() {
         hpc_compose::trust::ContainerTrustPolicy::Off.as_str(),
         "off"
     );
+    assert!(!hpc_compose::trust::ContainerTrustPolicy::Off.is_active());
+    assert!(hpc_compose::trust::ContainerTrustPolicy::Warn.is_active());
+    assert!(!hpc_compose::trust::ContainerTrustPolicy::Warn.is_enforcing());
     assert!(hpc_compose::trust::ContainerTrustPolicy::BlessedBase.is_enforcing());
+    assert!(hpc_compose::trust::ContainerTrustPolicy::BlessedOnly.is_enforcing());
+    assert_eq!(
+        hpc_compose::trust::BundleTrustReport::schema_name(),
+        "BundleTrustReport"
+    );
+    assert_eq!(
+        hpc_compose::trust::ContainerVerificationReceipt::schema_name(),
+        "ContainerVerificationReceipt"
+    );
+    assert_eq!(
+        hpc_compose::trust::VerificationBackendKind::schema_name(),
+        "VerificationBackendKind"
+    );
+    assert_eq!(
+        hpc_compose::trust::SignatureStatus::schema_name(),
+        "SignatureStatus"
+    );
+    assert!(!hpc_compose::cli::build_cli_command().get_name().is_empty());
 }

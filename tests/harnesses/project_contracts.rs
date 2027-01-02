@@ -7,6 +7,8 @@ mod agent_policy;
 mod architecture_contracts;
 #[path = "../docs_examples.rs"]
 mod docs_examples;
+#[path = "../fuzz_corpus.rs"]
+mod fuzz_corpus;
 #[path = "../public_api.rs"]
 mod public_api;
 #[path = "../release_metadata.rs"]
