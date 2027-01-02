@@ -18,14 +18,14 @@ const REGEX_SIZE_LIMIT_BYTES: usize = 1 << 20;
 const MAX_PHASE_DRAFT_LINE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DraftCacheKey {
-    pub image_digest: String,
-    pub command_sha256: String,
+pub(crate) struct DraftCacheKey {
+    pub(crate) image_digest: String,
+    pub(crate) command_sha256: String,
 }
 
 impl DraftCacheKey {
     #[must_use]
-    pub fn from_image_and_command(image_digest: &str, command: &str) -> Self {
+    pub(crate) fn from_image_and_command(image_digest: &str, command: &str) -> Self {
         let mut h = Sha256::new();
         h.update(command.as_bytes());
         let cmd_hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
@@ -36,7 +36,7 @@ impl DraftCacheKey {
     }
 
     #[must_use]
-    pub fn file_stem(&self) -> String {
+    pub(crate) fn file_stem(&self) -> String {
         let mut h = Sha256::new();
         h.update(self.image_digest.as_bytes());
         h.update(b"|");
@@ -50,18 +50,18 @@ impl DraftCacheKey {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ExtractRuleSpec {
-    pub name: String,
-    pub service: String,
-    pub pattern: String,
+pub(crate) struct ExtractRuleSpec {
+    pub(crate) name: String,
+    pub(crate) service: String,
+    pub(crate) pattern: String,
     #[serde(default = "default_value_group")]
-    pub value_group: usize,
+    pub(crate) value_group: usize,
     #[serde(default)]
-    pub x_group: Option<usize>,
+    pub(crate) x_group: Option<usize>,
     #[serde(default)]
-    pub unit: Option<String>,
+    pub(crate) unit: Option<String>,
     #[serde(default)]
-    pub monotone: bool,
+    pub(crate) monotone: bool,
 }
 
 fn default_value_group() -> usize {
@@ -69,29 +69,29 @@ fn default_value_group() -> usize {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ExtractedPoint {
-    pub line_no: usize,
-    pub x: f64,
-    pub value: f64,
+pub(crate) struct ExtractedPoint {
+    pub(crate) line_no: usize,
+    pub(crate) x: f64,
+    pub(crate) value: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ExtractSeriesResult {
-    pub rule_name: String,
-    pub matched_count: usize,
-    pub monotone_x: bool,
-    pub series: Vec<ExtractedPoint>,
-    pub value_min: Option<f64>,
-    pub value_max: Option<f64>,
-    pub value_last: Option<f64>,
+pub(crate) struct ExtractSeriesResult {
+    pub(crate) rule_name: String,
+    pub(crate) matched_count: usize,
+    pub(crate) monotone_x: bool,
+    pub(crate) series: Vec<ExtractedPoint>,
+    pub(crate) value_min: Option<f64>,
+    pub(crate) value_max: Option<f64>,
+    pub(crate) value_last: Option<f64>,
     #[serde(default)]
-    pub truncated: bool,
+    pub(crate) truncated: bool,
 }
 
 /// Runs a bounded streaming deterministic linear-time Rust `regex` extraction
 /// over `reader`, applying `scrub_line` before matching and enforcing both
 /// `max_bytes` and `max_points` caps.
-pub fn run_extract_rule_bounded<R, F>(
+pub(crate) fn run_extract_rule_bounded<R, F>(
     reader: R,
     rule: &ExtractRuleSpec,
     max_bytes: usize,
@@ -198,7 +198,7 @@ where
 
 /// Runs a deterministic linear-time Rust `regex` extraction over `log_text`
 /// returning ONLY numeric series points (zero raw log prose leaves this tool).
-pub fn run_extract_rule(rule: &ExtractRuleSpec, log_text: &str) -> Result<ExtractSeriesResult> {
+fn run_extract_rule(rule: &ExtractRuleSpec, log_text: &str) -> Result<ExtractSeriesResult> {
     run_extract_rule_bounded(
         Cursor::new(log_text.as_bytes()),
         rule,
@@ -210,7 +210,10 @@ pub fn run_extract_rule(rule: &ExtractRuleSpec, log_text: &str) -> Result<Extrac
 
 /// Self-verifies an `extract:` rule against `log_text` (non-empty matches and
 /// monotonicity when `rule.monotone == true`).
-pub fn verify_extract_draft(rule: &ExtractRuleSpec, log_text: &str) -> Result<ExtractSeriesResult> {
+pub(crate) fn verify_extract_draft(
+    rule: &ExtractRuleSpec,
+    log_text: &str,
+) -> Result<ExtractSeriesResult> {
     let res = run_extract_rule(rule, log_text)?;
     if res.matched_count == 0 {
         bail!(
@@ -230,7 +233,7 @@ pub fn verify_extract_draft(rule: &ExtractRuleSpec, log_text: &str) -> Result<Ex
 /// Validates a `type: log` phase trigger pattern against the **POSIX ERE ∩ Rust
 /// `regex` linear-time common subset** so in-job `LC_ALL=C grep -E` and local
 /// `hpc-compose doctor phases --log-file` agree identically.
-pub fn validate_portable_phase_ere(pattern: &str, field: &str) -> Result<()> {
+fn validate_portable_phase_ere(pattern: &str, field: &str) -> Result<()> {
     if pattern.trim().is_empty() {
         bail!("{field} must not be empty");
     }
@@ -377,17 +380,17 @@ fn reject_non_portable_escape(next: char, field: &str) -> Result<()> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PhaseTriggerDraft {
-    pub name: String,
-    pub pattern: String,
+pub(crate) struct PhaseTriggerDraft {
+    pub(crate) name: String,
+    pub(crate) pattern: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PhaseDraftVerification {
-    pub verified: bool,
-    pub matched_phases: Vec<String>,
-    pub summary: String,
-    pub canonical_yaml: String,
+pub(crate) struct PhaseDraftVerification {
+    pub(crate) verified: bool,
+    pub(crate) matched_phases: Vec<String>,
+    pub(crate) summary: String,
+    pub(crate) canonical_yaml: String,
 }
 
 /// Serialize a replacement overlay, so verification and later application
@@ -536,7 +539,7 @@ fn doctor_confirms_draft(
 /// Check the proposed ordered log triggers and, when requested, ask
 /// `hpc-compose doctor phases` to validate the exact serialized draft over
 /// the supplied base spec. No project files are overwritten.
-pub fn verify_phases_draft(
+pub(crate) fn verify_phases_draft(
     drafts: &[PhaseTriggerDraft],
     service: &str,
     log_path: &Path,
@@ -636,7 +639,7 @@ pub fn verify_phases_draft(
     })
 }
 
-pub fn save_cached_draft(cache_dir: &Path, key: &DraftCacheKey, yaml: &str) -> Result<()> {
+pub(crate) fn save_cached_draft(cache_dir: &Path, key: &DraftCacheKey, yaml: &str) -> Result<()> {
     fs::create_dir_all(cache_dir)?;
     let path = cache_dir.join(format!("{}.yaml", key.file_stem()));
     fs::write(path, yaml)?;
@@ -644,7 +647,7 @@ pub fn save_cached_draft(cache_dir: &Path, key: &DraftCacheKey, yaml: &str) -> R
 }
 
 #[must_use]
-pub fn load_cached_draft(cache_dir: &Path, key: &DraftCacheKey) -> Option<String> {
+pub(crate) fn load_cached_draft(cache_dir: &Path, key: &DraftCacheKey) -> Option<String> {
     let path = cache_dir.join(format!("{}.yaml", key.file_stem()));
     fs::read_to_string(path).ok()
 }

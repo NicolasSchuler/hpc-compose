@@ -20,12 +20,13 @@ use serde_json::Value as JsonValue;
 
 include!(concat!(env!("OUT_DIR"), "/compiled_policy.rs"));
 
-pub const AGENT_POLICY_JSON: &str = include_str!("../../../docs/src/agent-command-policy.json");
+pub(crate) const AGENT_POLICY_JSON: &str =
+    include_str!("../../../docs/src/agent-command-policy.json");
 
-pub const FAIL_CLOSED_MUX_SSH_OPTS: &str =
+const FAIL_CLOSED_MUX_SSH_OPTS: &str =
     "-o BatchMode=yes -o ControlMaster=no -o ProxyCommand=false -o ConnectTimeout=5";
 
-pub const ALLOWED_TOOLS: &[&str] = &[
+pub(crate) const ALLOWED_TOOLS: &[&str] = &[
     "fleet",
     "status",
     "stats",
@@ -36,26 +37,27 @@ pub const ALLOWED_TOOLS: &[&str] = &[
     "extract",
 ];
 
-pub const MAX_FLEET_JOBS: usize = 50;
-pub const MAX_COMPARE_JOBS: usize = 4;
-pub const MAX_EVENTS: usize = 200;
-pub const MAX_LOG_WINDOW_LINES: usize = 200;
-pub const MAX_LOG_WINDOW_BYTES: usize = 16 * 1024;
-pub const MAX_LOG_WINDOW_CALLS_PER_JOB: usize = 3;
-pub const MAX_EXTRACT_SCAN_BYTES: usize = 8 * 1024 * 1024;
-pub const MAX_EXTRACT_SERIES_POINTS: usize = 2_000;
-pub const MAX_STDIO_LINE_BYTES: usize = 1024 * 1024;
-pub const MAX_SESSION_RECEIPTS: usize = 256;
+pub(crate) const MAX_FLEET_JOBS: usize = 50;
+pub(crate) const MAX_COMPARE_JOBS: usize = 4;
+pub(crate) const MAX_EVENTS: usize = 200;
+pub(crate) const MAX_LOG_WINDOW_LINES: usize = 200;
+pub(crate) const MAX_LOG_WINDOW_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_LOG_WINDOW_CALLS_PER_JOB: usize = 3;
+pub(crate) const MAX_EXTRACT_SCAN_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_EXTRACT_SERIES_POINTS: usize = 2_000;
+pub(crate) const MAX_STDIO_LINE_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_SESSION_RECEIPTS: usize = 256;
 
 /// Slurm job and array IDs, or a locally generated timestamp and process ID.
-pub const JOB_ID_PATTERN: &str = r"^([0-9]+(_[0-9]+)?|local-[0-9]+-[0-9]+)$";
+pub(crate) const JOB_ID_PATTERN: &str = r"^([0-9]+(_[0-9]+)?|local-[0-9]+-[0-9]+)$";
 
 static JOB_ID_RE: OnceLock<Regex> = OnceLock::new();
 static IDENT_RE: OnceLock<Regex> = OnceLock::new();
 static WINDOW_RE: OnceLock<Regex> = OnceLock::new();
 
-pub fn validate_job_id(id: &str) -> Result<&str> {
-    let re = JOB_ID_RE.get_or_init(|| Regex::new(JOB_ID_PATTERN).unwrap());
+pub(crate) fn validate_job_id(id: &str) -> Result<&str> {
+    let re = JOB_ID_RE
+        .get_or_init(|| Regex::new(JOB_ID_PATTERN).expect("JOB_ID_PATTERN is a valid regex"));
     if re.is_match(id) {
         Ok(id)
     } else {
@@ -63,8 +65,10 @@ pub fn validate_job_id(id: &str) -> Result<&str> {
     }
 }
 
-pub fn validate_ident<'a>(kind: &str, v: &'a str) -> Result<&'a str> {
-    let re = IDENT_RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*$").unwrap());
+pub(crate) fn validate_ident<'a>(kind: &str, v: &'a str) -> Result<&'a str> {
+    let re = IDENT_RE.get_or_init(|| {
+        Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*$").expect("identifier regex is valid")
+    });
     if re.is_match(v) {
         Ok(v)
     } else {
@@ -76,7 +80,7 @@ pub fn validate_ident<'a>(kind: &str, v: &'a str) -> Result<&'a str> {
 /// leading `-`, whitespace/control characters, path separators, and shell
 /// metacharacters while permitting standard `host`, `user@host`, and
 /// bracketed `[ipv6]` / `user@[ipv6]` forms.
-pub fn validate_remote_host(remote: &str) -> Result<&str> {
+pub(crate) fn validate_remote_host(remote: &str) -> Result<&str> {
     if remote.is_empty() {
         bail!("invalid remote host: must not be empty");
     }
@@ -170,15 +174,16 @@ pub fn validate_remote_host(remote: &str) -> Result<&str> {
 /// `HPC_COMPOSE_REMOTE_SSH_OPTS` so OpenSSH's first-value-wins precedence
 /// enforces fail-closed mux-only options while preserving caller `-p`/`-i` flags.
 #[must_use]
-pub fn merged_fail_closed_ssh_opts(existing: Option<&str>) -> String {
+pub(crate) fn merged_fail_closed_ssh_opts(existing: Option<&str>) -> String {
     match existing.map(str::trim).filter(|s| !s.is_empty()) {
         Some(extra) => format!("{FAIL_CLOSED_MUX_SSH_OPTS} {extra}"),
         None => FAIL_CLOSED_MUX_SSH_OPTS.to_string(),
     }
 }
 
-pub fn validate_window(window: &str) -> Result<&str> {
-    let re = WINDOW_RE.get_or_init(|| Regex::new(r"^[0-9]+\.\.[0-9]+$").unwrap());
+pub(crate) fn validate_window(window: &str) -> Result<&str> {
+    let re =
+        WINDOW_RE.get_or_init(|| Regex::new(r"^[0-9]+\.\.[0-9]+$").expect("window regex is valid"));
     if !re.is_match(window) {
         bail!("invalid stats window '{window}' (expected <start_unix>..<end_unix>)");
     }
@@ -202,7 +207,7 @@ pub fn validate_window(window: &str) -> Result<&str> {
 /// Asserts that an assembled argv list is non-empty, uses only the exact
 /// automatic-read-only subcommand allowlist, and contains zero compiled-out
 /// flags or short-flag clusters containing `v` or `y`.
-pub fn verify_compiled_argv(argv: &[String]) -> Result<()> {
+pub(crate) fn verify_compiled_argv(argv: &[String]) -> Result<()> {
     if argv.is_empty() {
         bail!("policy violation: empty argv is forbidden in hpc-compose-mcp");
     }
@@ -250,7 +255,7 @@ pub fn verify_compiled_argv(argv: &[String]) -> Result<()> {
 /// Maps an MCP tool name to the `hpc-compose` CLI command path it wraps (or
 /// `None` for local bounded file-read tools `log_window` and `extract`).
 #[must_use]
-pub fn mapped_cli_path_for_tool(tool: &str) -> Option<&'static str> {
+fn mapped_cli_path_for_tool(tool: &str) -> Option<&'static str> {
     TOOL_CLI_MAPPINGS
         .iter()
         .find_map(|&(name, cli_path)| (name == tool).then_some(cli_path))
@@ -258,7 +263,7 @@ pub fn mapped_cli_path_for_tool(tool: &str) -> Option<&'static str> {
 
 /// Dynamically counts how many tools in `tools` expose a non-`automatic-read-only`
 /// actuator surface according to `policy_json` (`docs/src/agent-command-policy.json`).
-pub fn count_actuator_tools(tools: &[&str], policy_json: &str) -> Result<usize> {
+pub(crate) fn count_actuator_tools(tools: &[&str], policy_json: &str) -> Result<usize> {
     let doc: JsonValue = serde_json::from_str(policy_json)?;
     let commands = doc["commands"]
         .as_array()

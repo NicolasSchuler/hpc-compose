@@ -3,9 +3,11 @@
 //! harness consuming `hpc-compose` strictly via CLI (`--format json`) and
 //! `docs/src/agent-command-policy.json`.
 
-pub mod anomaly_gate;
+#![warn(missing_docs, unreachable_pub)]
+
+pub(crate) mod anomaly_gate;
 pub mod benchmark;
-pub mod drafter;
+pub(crate) mod drafter;
 pub mod mcp_stdio;
-pub mod numbers_by_ref;
+pub(crate) mod numbers_by_ref;
 pub mod policy;

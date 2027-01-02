@@ -36,10 +36,10 @@ unsafe extern "C" {
 #[cfg(unix)]
 const SIGKILL: std::ffi::c_int = 9;
 
-/// Latest MCP protocol revision supported by this server (`INT-3`).
-pub const MCP_PROTOCOL_LATEST: &str = "2025-06-18";
+/// Latest MCP protocol revision supported by this server.
+const MCP_PROTOCOL_LATEST: &str = "2025-06-18";
 /// MCP protocol revisions accepted during `initialize` negotiation.
-pub const MCP_PROTOCOL_SUPPORTED: &[&str] = &["2025-06-18", "2024-11-05"];
+const MCP_PROTOCOL_SUPPORTED: &[&str] = &["2025-06-18", "2024-11-05"];
 
 fn negotiate_protocol_version(params: &JsonValue) -> &'static str {
     if let Some(requested) = params.get("protocolVersion").and_then(JsonValue::as_str)
@@ -50,12 +50,18 @@ fn negotiate_protocol_version(params: &JsonValue) -> &'static str {
     MCP_PROTOCOL_LATEST
 }
 
+/// Runtime configuration for the read-only MCP stdio server.
 #[derive(Debug, Clone)]
 pub struct McpServerConfig {
+    /// Path or executable name of the `hpc-compose` CLI binary.
     pub hpc_compose_bin: String,
+    /// Project directory used as working directory and local `fleet` scope boundary.
     pub project_root: PathBuf,
+    /// Optional unpacked archive directory for offline `--archive-root` inspection.
     pub archive_root: Option<PathBuf>,
+    /// Optional compose spec files forwarded via `-f` to `drift` (`diff --against-spec`).
     pub compose_files: Vec<PathBuf>,
+    /// Explicit opt-in enabling consent-gated `log_window` and `extract` tools.
     pub allow_log_windows: bool,
 }
 
@@ -65,6 +71,7 @@ enum ToolCallError {
     Execution(anyhow::Error),
 }
 
+#[cfg(test)]
 impl ToolCallError {
     fn into_anyhow(self) -> anyhow::Error {
         match self {
@@ -73,20 +80,20 @@ impl ToolCallError {
     }
 }
 
-pub struct McpSession {
-    pub config: McpServerConfig,
+struct McpSession {
+    config: McpServerConfig,
     protocol_version: &'static str,
     cli_timeout: Duration,
     next_call_seq: u64,
     evicted_up_to_seq: u64,
-    pub receipts: Vec<ToolCallReceipt>,
-    pub results_by_call_id: BTreeMap<String, JsonValue>,
+    receipts: Vec<ToolCallReceipt>,
+    results_by_call_id: BTreeMap<String, JsonValue>,
     log_window_calls_by_job: BTreeMap<String, usize>,
 }
 
 impl McpSession {
     #[must_use]
-    pub fn new(config: McpServerConfig) -> Self {
+    fn new(config: McpServerConfig) -> Self {
         Self {
             config,
             protocol_version: MCP_PROTOCOL_LATEST,
@@ -108,7 +115,8 @@ impl McpSession {
     /// Resolves a previously recorded tool result by `call_id`, returning an
     /// explicit expired-reference error if the call was evicted by the bounded
     /// session retention cap (`MAX_SESSION_RECEIPTS`).
-    pub fn get_recorded_result(&self, call_id: &str) -> Result<&JsonValue> {
+    #[cfg(test)]
+    fn get_recorded_result(&self, call_id: &str) -> Result<&JsonValue> {
         if let Some(val) = self.results_by_call_id.get(call_id) {
             return Ok(val);
         }
@@ -175,7 +183,7 @@ impl McpSession {
     /// notifications (messages without an `"id"` field), and distinguishes
     /// protocol errors (`-32600`, `-32601`, `-32602`) from MCP tool execution
     /// errors (`isError: true`).
-    pub fn handle_rpc(&mut self, req: &JsonValue) -> Option<JsonValue> {
+    fn handle_rpc(&mut self, req: &JsonValue) -> Option<JsonValue> {
         let Some(obj) = req.as_object() else {
             return Some(rpc_error(
                 JsonValue::Null,
@@ -328,7 +336,8 @@ impl McpSession {
         }
     }
 
-    pub fn call_tool(&mut self, name: &str, args: &JsonValue) -> Result<JsonValue> {
+    #[cfg(test)]
+    fn call_tool(&mut self, name: &str, args: &JsonValue) -> Result<JsonValue> {
         self.call_tool_classified(name, args)
             .map_err(ToolCallError::into_anyhow)
     }
@@ -1013,7 +1022,7 @@ fn run_command_bounded(
 /// `api_x2d_worker.log`), matching `src/domain.rs:service_token` and
 /// `src/tracked_paths.rs:log_file_name_for_service`.
 #[must_use]
-pub fn encode_service_log_filename(service: &str) -> String {
+fn encode_service_log_filename(service: &str) -> String {
     let mut token = String::new();
     for byte in service.bytes() {
         if byte.is_ascii_alphanumeric() {
@@ -1035,7 +1044,8 @@ fn is_plain_numeric_value(raw: &str) -> bool {
     }
     static NUM_RE: OnceLock<Regex> = OnceLock::new();
     let re = NUM_RE.get_or_init(|| {
-        Regex::new(r"^[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$").unwrap()
+        Regex::new(r"^[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$")
+            .expect("numeric value regex is valid")
     });
     re.is_match(trimmed)
 }
@@ -1045,7 +1055,7 @@ fn is_plain_numeric_value(raw: &str) -> bool {
 /// `KEY: VAL` assignments from log text before regex scanning or returning
 /// log windows, while preserving plain numeric `token_*` telemetry metrics.
 #[must_use]
-pub fn scrub_sensitive_log_text(text: &str) -> String {
+fn scrub_sensitive_log_text(text: &str) -> String {
     struct ScrubRules {
         fixed: Vec<(Regex, &'static str)>,
         token_prefixed_kv: Regex,
@@ -1121,9 +1131,10 @@ pub fn scrub_sensitive_log_text(text: &str) -> String {
         ScrubRules {
             fixed: specs
                 .into_iter()
-                .map(|(pat, rep)| (Regex::new(pat).unwrap(), rep))
+                .map(|(pat, rep)| (Regex::new(pat).expect("log scrub regex is valid"), rep))
                 .collect(),
-            token_prefixed_kv: Regex::new(&token_prefixed_kv).unwrap(),
+            token_prefixed_kv: Regex::new(&token_prefixed_kv)
+                .expect("token-prefixed scrub regex is valid"),
         }
     });
 
@@ -1218,9 +1229,12 @@ fn sanitize_cli_error_text(raw: &str) -> String {
     static UNIX_PATH_RE: OnceLock<Regex> = OnceLock::new();
     static WIN_PATH_RE: OnceLock<Regex> = OnceLock::new();
     let unix_re = UNIX_PATH_RE.get_or_init(|| {
-        Regex::new(r#"(?P<prefix>^|[\s'"(=:,])/(?:[A-Za-z0-9._@+-]+/)+[A-Za-z0-9._@+-]*"#).unwrap()
+        Regex::new(r#"(?P<prefix>^|[\s'"(=:,])/(?:[A-Za-z0-9._@+-]+/)+[A-Za-z0-9._@+-]*"#)
+            .expect("unix path sanitization regex is valid")
     });
-    let win_re = WIN_PATH_RE.get_or_init(|| Regex::new(r#"[A-Za-z]:\\[^\s'"`,;)]+"#).unwrap());
+    let win_re = WIN_PATH_RE.get_or_init(|| {
+        Regex::new(r#"[A-Za-z]:\\[^\s'"`,;)]+"#).expect("windows path sanitization regex is valid")
+    });
 
     let scrubbed = scrub_sensitive_log_text(raw);
     let no_unix = unix_re.replace_all(&scrubbed, "${prefix}<path>");
@@ -2201,9 +2215,9 @@ fn receipt_envelope_output_schema(data_schema: JsonValue) -> JsonValue {
 /// Returns MCP tool descriptors for `tools/list`.
 ///
 /// Disabled consent-gated tools (`log_window`, `extract`) are omitted when
-/// `allow_log_windows` is `false` so clients only see callable tools (`INT-3`).
+/// `allow_log_windows` is `false` so clients only see callable tools.
 #[must_use]
-pub fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
+fn tool_descriptors(allow_log_windows: bool) -> Vec<JsonValue> {
     let remote_capable_annotations = json!({
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -2653,7 +2667,7 @@ fn read_bounded_stdio_line<R: BufRead>(
 }
 
 /// Runs the bounded MCP JSON-RPC 2.0 loop over arbitrary `reader` and `writer`.
-pub fn run_stdio_loop<R: BufRead, W: Write>(
+fn run_stdio_loop<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
     session: &mut McpSession,

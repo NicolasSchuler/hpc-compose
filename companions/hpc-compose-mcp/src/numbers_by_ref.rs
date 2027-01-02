@@ -21,7 +21,7 @@ use serde_json::Value as JsonValue;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum ProvenanceClass {
+pub(crate) enum ProvenanceClass {
     Measured,
     Declared,
     AppReported,
@@ -29,46 +29,46 @@ pub enum ProvenanceClass {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ToolCallReceipt {
-    pub call_id: String,
-    pub tool: String,
-    pub args_summary: String,
-    pub payload_bytes: usize,
-    pub included_log_text: bool,
-    pub result_sha256: String,
+pub(crate) struct ToolCallReceipt {
+    pub(crate) call_id: String,
+    pub(crate) tool: String,
+    pub(crate) args_summary: String,
+    pub(crate) payload_bytes: usize,
+    pub(crate) included_log_text: bool,
+    pub(crate) result_sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct EvidenceCitation {
-    pub token: String,
-    pub call_id: String,
-    pub json_pointer: String,
-    pub provenance: ProvenanceClass,
-    pub resolved_value: JsonValue,
-    pub formatted: String,
+pub(crate) struct EvidenceCitation {
+    pub(crate) token: String,
+    pub(crate) call_id: String,
+    pub(crate) json_pointer: String,
+    pub(crate) provenance: ProvenanceClass,
+    pub(crate) resolved_value: JsonValue,
+    pub(crate) formatted: String,
     #[serde(default)]
-    pub marked_lower_bound: bool,
+    pub(crate) marked_lower_bound: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct CandidateExplanation {
-    pub summary: String,
-    pub provenance: ProvenanceClass,
-    pub citations: Vec<EvidenceCitation>,
+pub(crate) struct CandidateExplanation {
+    pub(crate) summary: String,
+    pub(crate) provenance: ProvenanceClass,
+    pub(crate) citations: Vec<EvidenceCitation>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct VerificationOutcome {
-    pub valid: bool,
-    pub unbound_numbers: Vec<String>,
-    pub dangling_refs: Vec<String>,
-    pub coverage_violations: Vec<String>,
+pub(crate) struct VerificationOutcome {
+    pub(crate) valid: bool,
+    pub(crate) unbound_numbers: Vec<String>,
+    pub(crate) dangling_refs: Vec<String>,
+    pub(crate) coverage_violations: Vec<String>,
 }
 
 /// Deterministically verifies `candidate` strictly against `tool_results`
 /// (`call_id -> canonical JSON output`).
 #[must_use]
-pub fn verify_numbers_by_reference(
+pub(crate) fn verify_numbers_by_reference(
     candidate: &CandidateExplanation,
     tool_results: &BTreeMap<String, JsonValue>,
 ) -> VerificationOutcome {
@@ -239,7 +239,7 @@ pub fn verify_numbers_by_reference(
     let mut stripped = String::with_capacity(candidate.summary.len());
     let mut i = 0usize;
     let s = candidate.summary.as_str();
-    while i < s.len() {
+    while let Some(ch) = s[i..].chars().next() {
         if s[i..].starts_with("[ref:")
             && let Some(end_rel) = s[i + 5..].find(']')
         {
@@ -256,7 +256,6 @@ pub fn verify_numbers_by_reference(
             i += 5 + end_rel + 1;
             continue;
         }
-        let ch = s[i..].chars().next().unwrap();
         stripped.push(ch);
         i += ch.len_utf8();
     }

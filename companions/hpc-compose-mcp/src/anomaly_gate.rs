@@ -12,41 +12,41 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-pub const MAX_TOOL_CALLS_PER_DIVE: usize = 6;
-pub const MAX_TOKENS_PER_DIVE: usize = 8_000;
-pub const DIVE_COOLDOWN_SECONDS: u64 = 1_800;
+pub(crate) const MAX_TOOL_CALLS_PER_DIVE: usize = 6;
+pub(crate) const MAX_TOKENS_PER_DIVE: usize = 8_000;
+const DIVE_COOLDOWN_SECONDS: u64 = 1_800;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-pub struct EventCursor {
-    pub attempt: u32,
-    pub seq: u64,
+pub(crate) struct EventCursor {
+    pub(crate) attempt: u32,
+    pub(crate) seq: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct AnomalyGateState {
+pub(crate) struct AnomalyGateState {
     /// Retained for backwards-compatible deserialization; healthy ticks never
     /// write here so later anomalies at the same `EventCursor` always wake.
     #[serde(default)]
-    pub last_cursor_by_job: BTreeMap<String, EventCursor>,
+    pub(crate) last_cursor_by_job: BTreeMap<String, EventCursor>,
     /// Memoized last woken cursor keyed by `"{job_id}|{trigger}"`.
     #[serde(default)]
-    pub last_wakeup_cursor_by_key: BTreeMap<String, EventCursor>,
+    pub(crate) last_wakeup_cursor_by_key: BTreeMap<String, EventCursor>,
     #[serde(default)]
-    pub last_dive_unix_by_key: BTreeMap<String, u64>,
+    pub(crate) last_dive_unix_by_key: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WakeInput {
-    pub job_id: String,
-    pub attention_level: String,
-    pub cursor: EventCursor,
-    pub event_kinds: Vec<String>,
-    pub baseline_diverged: bool,
-    pub now_unix: u64,
+pub(crate) struct WakeInput {
+    pub(crate) job_id: String,
+    pub(crate) attention_level: String,
+    pub(crate) cursor: EventCursor,
+    pub(crate) event_kinds: Vec<String>,
+    pub(crate) baseline_diverged: bool,
+    pub(crate) now_unix: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WakeDecision {
+pub(crate) enum WakeDecision {
     SleepHealthy,
     SleepMemoized,
     SleepCooldown {
@@ -60,18 +60,18 @@ pub enum WakeDecision {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PrimaryFailureEvent {
-    pub attempt: u32,
-    pub seq: u64,
-    pub service: String,
-    pub exit_code: Option<i64>,
-    pub stop_reason: Option<String>,
+pub(crate) struct PrimaryFailureEvent {
+    pub(crate) attempt: u32,
+    pub(crate) seq: u64,
+    pub(crate) service: String,
+    pub(crate) exit_code: Option<i64>,
+    pub(crate) stop_reason: Option<String>,
 }
 
 /// Identifies the earliest non-cleanup service failure in a supervisor
 /// `events.jsonl` slice, ordered chronologically by `(attempt, seq)`.
 #[must_use]
-pub fn identify_primary_failure_event(events: &[JsonValue]) -> Option<PrimaryFailureEvent> {
+pub(crate) fn identify_primary_failure_event(events: &[JsonValue]) -> Option<PrimaryFailureEvent> {
     events
         .iter()
         .filter_map(|ev| {
@@ -118,7 +118,7 @@ pub fn identify_primary_failure_event(events: &[JsonValue]) -> Option<PrimaryFai
 }
 
 #[must_use]
-pub fn evaluate_wakeup(state: &mut AnomalyGateState, input: &WakeInput) -> WakeDecision {
+pub(crate) fn evaluate_wakeup(state: &mut AnomalyGateState, input: &WakeInput) -> WakeDecision {
     let Some(trigger) = detect_trigger(input) else {
         return WakeDecision::SleepHealthy;
     };

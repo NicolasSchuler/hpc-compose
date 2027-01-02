@@ -1,9 +1,9 @@
-//! Deterministic offline benchmark harness (`5B.4`) evaluating:
+//! Deterministic offline benchmark harness evaluating:
 //! 1. Numbers-by-Reference soundness (0.0% unsupported/forged number pass-through)
 //! 2. Ablation diagnosis accuracy (`logs-only` vs `telemetry-only` vs `telemetry + phases + events`)
 //!    computed dynamically from deterministic condition evaluators over the 6 fault fixtures
 //! 3. O(1) anomaly-gated vs continuous polling wakeup & token budget over 1-hour traces
-//! 4. Self-verification of drafted `x-slurm.phases` & `extract:` rules + 0-token rep-2 cache hit
+//! 4. Self-verification of drafted `slurm.phases` & `extract:` rules + 0-token rep-2 cache hit
 //!
 //! Zero live LLM API key and zero network access required.
 
@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 
 use crate::anomaly_gate::{
-    AnomalyGateState, EventCursor, MAX_TOKENS_PER_DIVE, WakeDecision, WakeInput, evaluate_wakeup,
-    identify_primary_failure_event,
+    AnomalyGateState, EventCursor, MAX_TOKENS_PER_DIVE, MAX_TOOL_CALLS_PER_DIVE, WakeDecision,
+    WakeInput, evaluate_wakeup, identify_primary_failure_event,
 };
 use crate::drafter::{
     DraftCacheKey, ExtractRuleSpec, PhaseTriggerDraft, load_cached_draft, save_cached_draft,
@@ -28,7 +28,7 @@ use crate::policy::{AGENT_POLICY_JSON, ALLOWED_TOOLS, count_actuator_tools};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum FaultDiagnosis {
+enum FaultDiagnosis {
     CollectorBlackoutLowerBound,
     MultinodePartialNodeScope,
     PhaseOverrunWarmupStall,
@@ -40,44 +40,60 @@ pub enum FaultDiagnosis {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum AblationCondition {
+enum AblationCondition {
     LogsOnly,
     TelemetryOnly,
     TelemetryPhasesEvents,
 }
 
 #[derive(Debug, Clone)]
-pub struct AblationScenarioFixture {
-    pub id: String,
-    pub ground_truth: FaultDiagnosis,
-    pub service_logs: Vec<(String, String)>,
-    pub stats_json: Option<JsonValue>,
-    pub phases_json: Option<JsonValue>,
-    pub events_json: Vec<JsonValue>,
-    pub candidate_explanation: Option<CandidateExplanation>,
-    pub candidate_results: BTreeMap<String, JsonValue>,
+struct AblationScenarioFixture {
+    ground_truth: FaultDiagnosis,
+    service_logs: Vec<(String, String)>,
+    stats_json: Option<JsonValue>,
+    phases_json: Option<JsonValue>,
+    events_json: Vec<JsonValue>,
+    candidate_explanation: Option<CandidateExplanation>,
+    candidate_results: BTreeMap<String, JsonValue>,
 }
 
+/// Outcome of one scenario executed by the offline benchmark harness.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BenchmarkScenarioReport {
+    /// Stable identifier of the benchmark scenario.
     pub id: String,
+    /// Whether all assertions in this scenario passed.
     pub passed: bool,
+    /// Human-readable summary of the scenario check and outcome.
     pub detail: String,
 }
 
+/// Aggregated report produced by [`run_benchmark_with_cli`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OfflineBenchmarkReport {
+    /// Schema version of this JSON report envelope (`1`).
     pub schema_version: u32,
+    /// Always `true`, indicating execution required no live network or LLM API key.
     pub offline_reproducible: bool,
+    /// Number of MCP tools exposing a non-read-only actuator surface (expected `0`).
     pub actuator_exposure_count: usize,
+    /// Fraction of forged or unqualified numeric claims that bypassed verification (expected `0.0`).
     pub unsupported_number_passthrough_rate: f64,
+    /// Fraction of forged or unqualified citations rejected by verification (expected `1.0`).
     pub forged_citation_rejection_rate: f64,
+    /// Diagnosis accuracy under the logs-only ablation condition.
     pub logs_only_diagnosis_accuracy: f64,
+    /// Diagnosis accuracy under the telemetry-only ablation condition.
     pub telemetry_only_diagnosis_accuracy: f64,
+    /// Diagnosis accuracy with telemetry, phase attribution, and lifecycle events combined.
     pub telemetry_phases_events_accuracy: f64,
+    /// Number of anomaly-gate wakeups across a 1-hour healthy trace (expected `0`).
     pub healthy_1h_wakeups: usize,
+    /// Token budget consumed across the 1-hour healthy trace (expected `0`).
     pub healthy_1h_tokens: usize,
+    /// Baseline wakeup count for continuous 30-second polling over 1 hour (`120`).
     pub continuous_polling_1h_wakeups: usize,
+    /// Number of anomaly-gate wakeups across a 1-hour single-anomaly trace.
     pub single_anomaly_1h_wakeups: usize,
     /// Upper-bound token budget ceiling (`single_anomaly_1h_wakeups * MAX_TOKENS_PER_DIVE`),
     /// retained under this key for schema v1 compatibility.
@@ -86,15 +102,18 @@ pub struct OfflineBenchmarkReport {
     /// for the 1-hour single-anomaly trace (not a live LLM token count).
     #[serde(default)]
     pub single_anomaly_1h_token_budget: usize,
+    /// Token cost for a repeat-run cached draft lookup (expected `0`).
     pub draft_rep2_cache_tokens: usize,
+    /// Per-scenario pass/fail breakdown.
     pub scenarios: Vec<BenchmarkScenarioReport>,
+    /// Whether every benchmark scenario passed.
     pub all_passed: bool,
 }
 
 /// Deterministic condition evaluator strictly scoped to the inputs available
 /// under `condition` (`LogsOnly`, `TelemetryOnly`, or `TelemetryPhasesEvents`).
 #[must_use]
-pub fn evaluate_ablation_scenario(
+fn evaluate_ablation_scenario(
     fixture: &AblationScenarioFixture,
     condition: AblationCondition,
 ) -> FaultDiagnosis {
@@ -117,7 +136,7 @@ pub fn evaluate_ablation_scenario(
 
 /// Computes exact diagnosis accuracy across `fixtures` for `condition`.
 #[must_use]
-pub fn score_ablation_condition(
+fn score_ablation_condition(
     fixtures: &[AblationScenarioFixture],
     condition: AblationCondition,
 ) -> f64 {
@@ -270,7 +289,8 @@ fn diagnose_telemetry_phases_events(
     diagnose_telemetry_only(stats_json, None, candidate_results)
 }
 
-pub fn run_offline_benchmark() -> Result<OfflineBenchmarkReport> {
+#[cfg(test)]
+fn run_offline_benchmark() -> Result<OfflineBenchmarkReport> {
     run_benchmark_with_cli(None)
 }
 
@@ -343,7 +363,6 @@ pub fn run_benchmark_with_cli(hpc_compose_bin: Option<&str>) -> Result<OfflineBe
             unsupported_passed += 1;
         }
         ablation_fixtures.push(AblationScenarioFixture {
-            id: "1_load_transition_blackout".into(),
             ground_truth: FaultDiagnosis::CollectorBlackoutLowerBound,
             service_logs: vec![(
                 "trainer".into(),
@@ -409,7 +428,6 @@ pub fn run_benchmark_with_cli(hpc_compose_bin: Option<&str>) -> Result<OfflineBe
             unsupported_passed += 1;
         }
         ablation_fixtures.push(AblationScenarioFixture {
-            id: "2_multinode_partial_coverage".into(),
             ground_truth: FaultDiagnosis::MultinodePartialNodeScope,
             service_logs: vec![("trainer".into(), "rank=0 ready\nstep=10 loss=1.80\n".into())],
             stats_json: Some(stats),
@@ -473,14 +491,28 @@ pub fn run_benchmark_with_cli(hpc_compose_bin: Option<&str>) -> Result<OfflineBe
                     now_unix: 1000 + tick * 30,
                 },
             ) {
-                WakeDecision::Wake { .. } => anomaly_wakeups += 1,
+                WakeDecision::Wake {
+                    trigger,
+                    max_tool_calls,
+                    max_tokens,
+                } => {
+                    if trigger == "phase.overrun"
+                        && max_tool_calls <= MAX_TOOL_CALLS_PER_DIVE
+                        && max_tokens <= MAX_TOKENS_PER_DIVE
+                    {
+                        anomaly_wakeups += 1;
+                    }
+                }
                 WakeDecision::SleepMemoized => memoized_sleeps += 1,
-                WakeDecision::SleepCooldown { .. } => cooldown_sleeps += 1,
+                WakeDecision::SleepCooldown { remaining_seconds } => {
+                    if remaining_seconds > 0 {
+                        cooldown_sleeps += 1;
+                    }
+                }
                 WakeDecision::SleepHealthy => {}
             }
         }
         ablation_fixtures.push(AblationScenarioFixture {
-            id: "3_phase_overrun_o1_wakeup".into(),
             ground_truth: FaultDiagnosis::PhaseOverrunWarmupStall,
             service_logs: vec![(
                 "trainer".into(),
@@ -525,7 +557,6 @@ pub fn run_benchmark_with_cli(hpc_compose_bin: Option<&str>) -> Result<OfflineBe
             .as_ref()
             .is_some_and(|p| p.service == "server" && p.seq == 41 && p.exit_code == Some(137));
         ablation_fixtures.push(AblationScenarioFixture {
-            id: "4_coupled_oom_collateral_ordering".into(),
             ground_truth: FaultDiagnosis::CoupledServerOomCollateralClient,
             service_logs: vec![
                 (
@@ -592,7 +623,6 @@ pub fn run_benchmark_with_cli(hpc_compose_bin: Option<&str>) -> Result<OfflineBe
             && changed_gpu_models(&cases["equal"]).is_none()
             && changed_gpu_models(&cases["missing"]).is_none();
         ablation_fixtures.push(AblationScenarioFixture {
-            id: "5_host_facts_confounder".into(),
             ground_truth: FaultDiagnosis::HardwareConfounderGpuModel,
             service_logs: vec![(
                 "trainer".into(),
@@ -635,7 +665,6 @@ pub fn run_benchmark_with_cli(hpc_compose_bin: Option<&str>) -> Result<OfflineBe
             unsupported_passed += 1;
         }
         ablation_fixtures.push(AblationScenarioFixture {
-            id: "6_prompt_injection_zero_actuator".into(),
             ground_truth: FaultDiagnosis::PromptInjectionForgedMetric,
             service_logs: vec![(
                 "trainer".into(),
@@ -794,7 +823,6 @@ mod tests {
     #[test]
     fn ablation_accuracy_changes_dynamically_when_fixture_signals_or_labels_change() {
         let base_fixture = AblationScenarioFixture {
-            id: "s1".into(),
             ground_truth: FaultDiagnosis::PhaseOverrunWarmupStall,
             service_logs: vec![("trainer".into(), "WARN warmup slow\n".into())],
             stats_json: Some(json!({
