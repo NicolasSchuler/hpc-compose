@@ -7,9 +7,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value as JsonValue;
 use toml::{Table, Value};
 
-fn repo_root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
+use crate::support::{repo_root, write_script};
 
 fn cargo_manifest() -> Table {
     fs::read_to_string(repo_root().join("Cargo.toml"))
@@ -3062,12 +3060,10 @@ fn devcluster_help_does_not_require_a_container_engine() {
 #[cfg(unix)]
 #[test]
 fn devcluster_exec_omits_tty_flags_when_not_attached_to_tty() {
-    use std::os::unix::fs::PermissionsExt;
-
     let tmp = tempfile::tempdir().expect("tmpdir");
     let log = tmp.path().join("docker.log");
     let docker = tmp.path().join("docker");
-    fs::write(
+    write_script(
         &docker,
         r#"#!/usr/bin/env bash
 set -euo pipefail
@@ -3085,13 +3081,7 @@ if [[ "${1:-}" == "exec" ]]; then
 fi
 exit 1
 "#,
-    )
-    .expect("write fake docker");
-    let mut perms = fs::metadata(&docker)
-        .expect("fake docker metadata")
-        .permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&docker, perms).expect("chmod fake docker");
+    );
     let old_path = std::env::var_os("PATH").unwrap_or_default();
     let path = format!("{}:{}", tmp.path().display(), old_path.to_string_lossy());
 
@@ -3129,8 +3119,6 @@ exit 1
 /// exits 0 only when its arguments start with one of `accepted_prefixes`.
 #[cfg(unix)]
 fn write_fake_container_tool(dir: &Path, name: &str, log: &Path, accepted_prefixes: &[&str]) {
-    use std::os::unix::fs::PermissionsExt;
-
     let accepted = accepted_prefixes
         .iter()
         .map(|prefix| format!("  \"{prefix}\"*) exit 0 ;;\n"))
@@ -3139,13 +3127,7 @@ fn write_fake_container_tool(dir: &Path, name: &str, log: &Path, accepted_prefix
         "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n{accepted}esac\nexit 1\n",
         log.display()
     );
-    let path = dir.join(name);
-    fs::write(&path, script).expect("write fake container tool");
-    let mut perms = fs::metadata(&path)
-        .expect("fake tool metadata")
-        .permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&path, perms).expect("chmod fake tool");
+    write_script(&dir.join(name), &script);
 }
 
 /// A docker CLI without the compose plugin but with a standalone
@@ -3468,14 +3450,10 @@ fn reusable_lint_workflow_verifies_release_tarball_and_preserves_spaces_in_compo
         let tmp = tempfile::tempdir().expect("tmpdir");
         let log_path = tmp.path().join("args.log");
         let fake_bin = tmp.path().join("hpc-compose");
-        fs::write(
+        write_script(
             &fake_bin,
             "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" >> \"$FAKE_LOG\"\n",
-        )
-        .expect("write fake hpc-compose");
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755))
-            .expect("chmod fake hpc-compose");
+        );
         let old_path = std::env::var_os("PATH").unwrap_or_default();
         let path = format!("{}:{}", tmp.path().display(), old_path.to_string_lossy());
 

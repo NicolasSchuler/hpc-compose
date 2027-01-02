@@ -1,15 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use hpc_compose::cli::build_cli_command;
 use regex::Regex;
 use serde_json::Value;
 
-fn repo_root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
+use crate::support::repo_root;
 
 fn build_cli_command_for_test() -> clap::Command {
     build_cli_command()

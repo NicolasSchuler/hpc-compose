@@ -3508,7 +3508,7 @@ steps:
 
 #[test]
 fn schema_command_emits_checked_in_schema() {
-    let output = run_cli(&repo_root(), &["schema"]);
+    let output = run_cli(repo_root(), &["schema"]);
     assert_success(&output);
     assert!(stderr_text(&output).is_empty());
 
@@ -3610,7 +3610,7 @@ fn schema_output_precedes_kind_and_ignores_context_options() {
 #[test]
 fn schema_unknown_output_preserves_exact_registry_order_diagnostic() {
     let output = run_cli(
-        &repo_root(),
+        repo_root(),
         &["schema", "--output", "definitely-not-a-command"],
     );
 
@@ -3624,7 +3624,7 @@ fn schema_unknown_output_preserves_exact_registry_order_diagnostic() {
 
 #[test]
 fn schema_matches_new_resource_validation_surface() {
-    let output = run_cli(&repo_root(), &["schema"]);
+    let output = run_cli(repo_root(), &["schema"]);
     assert_success(&output);
     let value: Value = serde_json::from_str(&stdout_text(&output)).expect("schema json");
     let slurm = &value["definitions"]["slurm"]["properties"];
@@ -3742,7 +3742,7 @@ fn schema_encodes_runtime_conditionals_and_readiness_bounds() {
 }
 
 fn load_schema_json() -> Value {
-    let output = run_cli(&repo_root(), &["schema"]);
+    let output = run_cli(repo_root(), &["schema"]);
     assert_success(&output);
     serde_json::from_str(&stdout_text(&output)).expect("schema json")
 }
@@ -4262,7 +4262,7 @@ services:
 
 #[test]
 fn schema_settings_command_emits_checked_in_schema() {
-    let output = run_cli(&repo_root(), &["schema", "--kind", "settings"]);
+    let output = run_cli(repo_root(), &["schema", "--kind", "settings"]);
     assert_success(&output);
     assert!(stderr_text(&output).is_empty());
 
@@ -4291,7 +4291,7 @@ fn schema_settings_command_emits_checked_in_schema() {
 
 #[test]
 fn settings_schema_definition_keys_match_exhaustive_catalog() {
-    let output = run_cli(&repo_root(), &["schema", "--kind", "settings"]);
+    let output = run_cli(repo_root(), &["schema", "--kind", "settings"]);
     assert_success(&output);
     let value: Value = serde_json::from_str(&stdout_text(&output)).expect("settings schema json");
 
@@ -4418,7 +4418,7 @@ fn shipped_examples_render_to_stable_scripts() {
 
     for example in examples {
         let output = Command::new(bin_path())
-            .current_dir(&repo)
+            .current_dir(repo)
             .args(["render", "-f"])
             .arg(repo.join("examples").join(example))
             .env_remove("CACHE_DIR")
@@ -4438,7 +4438,7 @@ fn shipped_examples_render_to_stable_scripts() {
 fn rendered_minimal_batch_keeps_stable_header_section() {
     let repo = repo_root();
     let output = Command::new(bin_path())
-        .current_dir(&repo)
+        .current_dir(repo)
         .args(["render", "-f"])
         .arg(repo.join("examples/minimal-batch.yaml"))
         .env_remove("CACHE_DIR")
@@ -6296,7 +6296,7 @@ fn minimal_batch_lint_omits_limitations_by_default_and_prunes_false_unknowns_in_
     let minimal_str = minimal.to_str().unwrap();
 
     let default_lint = Command::new(bin_path())
-        .current_dir(&repo)
+        .current_dir(repo)
         .args(["lint", "-f", minimal_str])
         .output()
         .expect("default lint");
@@ -6312,7 +6312,7 @@ fn minimal_batch_lint_omits_limitations_by_default_and_prunes_false_unknowns_in_
     );
 
     let verbose_lint = Command::new(bin_path())
-        .current_dir(&repo)
+        .current_dir(repo)
         .args(["-v", "lint", "-f", minimal_str])
         .output()
         .expect("verbose lint");
@@ -6337,7 +6337,7 @@ fn minimal_batch_lint_omits_limitations_by_default_and_prunes_false_unknowns_in_
     );
 
     let json_lint = Command::new(bin_path())
-        .current_dir(&repo)
+        .current_dir(repo)
         .args(["lint", "-f", minimal_str, "--format", "json"])
         .output()
         .expect("json lint");

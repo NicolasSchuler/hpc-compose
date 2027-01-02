@@ -1,3 +1,6 @@
+#[path = "../support/mod.rs"]
+mod support;
+
 #[path = "../agent_policy.rs"]
 mod agent_policy;
 #[path = "../architecture_contracts.rs"]

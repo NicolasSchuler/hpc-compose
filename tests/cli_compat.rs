@@ -1,42 +1,17 @@
-//! Backward-compatibility tracked-state corpus tests (`TST-10`) and scripted
-//! fake-Slurm scheduler scenario tests (`TST-08`).
+//! Backward-compatibility tracked-state corpus tests and scripted
+//! fake-Slurm scheduler scenario tests.
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 
 use crate::support::{
-    FakeSacctStep, FakeSlurmCluster, FakeSqueueStep, assert_failure, assert_success, run_cli,
-    safe_cache_dir, stderr_text, stdout_text, write_compose, write_fake_enroot, write_fake_srun,
+    FakeSacctStep, FakeSlurmCluster, FakeSqueueStep, assert_failure, assert_success, repo_root,
+    run_cli, safe_cache_dir, snapshot_tree, stderr_text, stdout_text, write_compose,
+    write_fake_enroot, write_fake_srun,
 };
-
-fn repo_root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
-
-fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
-        let mut entries = fs::read_dir(dir)
-            .expect("read_dir")
-            .map(|entry| entry.expect("entry").path())
-            .collect::<Vec<_>>();
-        entries.sort();
-        for path in entries {
-            let rel = path.strip_prefix(base).expect("strip prefix").to_path_buf();
-            let meta = fs::symlink_metadata(&path).expect("symlink_metadata");
-            if meta.is_dir() {
-                walk(base, &path, out);
-            } else {
-                out.insert(rel, fs::read(&path).expect("read file"));
-            }
-        }
-    }
-    let mut out = BTreeMap::new();
-    walk(root, root, &mut out);
-    out
-}
 
 fn write_tracked_slurm_record(
     project_dir: &Path,
@@ -89,7 +64,7 @@ fn write_tracked_slurm_record(
 }
 
 // ---------------------------------------------------------------------------
-// TST-10: Backward-compatibility corpus of tracked `.hpc-compose/` state
+// Backward-compatibility corpus of tracked `.hpc-compose/` state
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -294,7 +269,7 @@ fn tracked_state_compat_corpus_loads_across_v04_and_v05_commands() {
 }
 
 // ---------------------------------------------------------------------------
-// TST-08: Scripted FakeSlurmCluster runtime scenarios
+// Scripted FakeSlurmCluster runtime scenarios
 // ---------------------------------------------------------------------------
 
 #[test]

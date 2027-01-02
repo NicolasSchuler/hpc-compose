@@ -1,0 +1,100 @@
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Output};
+
+/// Environment variable that allows the browser-parity tests to be skipped
+/// on a machine without Node.js; it takes effect when set to `1`.
+pub(crate) const SKIP_NODE_TESTS_ENV: &str = "HPC_COMPOSE_SKIP_NODE_TESTS";
+
+/// Runs `script` in Node.js for a browser-parity test: a test that runs the
+/// JavaScript of the HTML report outside a browser and compares it with what
+/// the CLI computes.
+///
+/// With Node.js installed the script runs and its finished process is
+/// returned. Without it the check must not pass unnoticed, so the call
+/// panics with a message that says Node.js is required and names
+/// [`SKIP_NODE_TESTS_ENV`]. Only when that variable is set to `1` does the
+/// call return `None` instead, after writing one line to stderr that names
+/// the skipped test (`test_name`); the caller then returns without running
+/// the check.
+pub(crate) fn run_node_script(test_name: &str, script: &Path) -> Option<Output> {
+    let skip_allowed = std::env::var(SKIP_NODE_TESTS_ENV).is_ok_and(|value| value == "1");
+    // The stderr of the process itself, not `eprintln!`: the test harness
+    // holds back what a passing test prints through the macro, and a check
+    // that did not run has to stay visible.
+    run_node_script_with(
+        "node",
+        skip_allowed,
+        &mut std::io::stderr(),
+        test_name,
+        script,
+    )
+}
+
+/// [`run_node_script`] with the name of the Node.js program, the skip
+/// decision and the stream of the skip notice passed in, so that a test can
+/// reach each of its three outcomes without changing `PATH` or the
+/// environment of the test process.
+pub(crate) fn run_node_script_with(
+    node_program: &str,
+    skip_allowed: bool,
+    skip_notice: &mut dyn Write,
+    test_name: &str,
+    script: &Path,
+) -> Option<Output> {
+    match Command::new(node_program).arg(script).output() {
+        Ok(output) => Some(output),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if !skip_allowed {
+                panic!(
+                    "Node.js is required for the browser-parity tests: {test_name} runs the \
+                     JavaScript of the HTML report in `{node_program}`, which was not found on \
+                     PATH. Install Node.js, or set {SKIP_NODE_TESTS_ENV}=1 to skip these tests \
+                     on a machine without it."
+                );
+            }
+            let _ = writeln!(
+                skip_notice,
+                "skipped {test_name}: Node.js (`{node_program}`) is not installed and \
+                 {SKIP_NODE_TESTS_ENV}=1 is set, so this browser-parity check did not run"
+            );
+            None
+        }
+        Err(err) => panic!("{test_name}: failed to start `{node_program}`: {err}"),
+    }
+}
+
+/// The text inside the `<script id="{id}" …>` element of a rendered report
+/// page: the page script (`hpc-report-app`) or its data (`hpc-report-data`).
+pub(crate) fn tag_body<'a>(html: &'a str, id: &str) -> &'a str {
+    let open = format!("<script id=\"{id}\"");
+    let after_open = &html[html.find(&open).unwrap_or_else(|| panic!("missing {open}"))..];
+    let body = &after_open[after_open.find('>').expect("end of opening tag") + 1..];
+    &body[..body.find("</script>").expect("closing tag")]
+}
+
+/// Runs `script` after the page script in Node.js and returns what it prints
+/// as JSON. `None` means Node.js is not installed and the browser-parity
+/// tests may be skipped (see [`run_node_script`], which has then named
+/// `test_name` on stderr): the calling test returns without its check.
+pub(crate) fn run_in_node(
+    test_name: &str,
+    dir: &Path,
+    name: &str,
+    app_js: &str,
+    script: &str,
+) -> Option<serde_json::Value> {
+    let runner = dir.join(format!("{name}.cjs"));
+    fs::write(&runner, format!("{app_js}\n{script}\n")).expect("write node script");
+    let out = run_node_script(test_name, &runner)?;
+    assert!(
+        out.status.success(),
+        "node failed for {name}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Some(
+        serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|err| panic!("{name}: node printed no JSON ({err})")),
+    )
+}

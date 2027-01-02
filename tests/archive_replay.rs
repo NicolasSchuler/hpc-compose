@@ -6,34 +6,9 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::support::{
-    assert_failure, assert_success, run_cli, run_cli_with_env, stdout_text, write_compose,
-    write_script,
+    assert_failure, assert_success, run_cli, run_cli_with_env, snapshot_tree, stdout_text,
+    write_compose, write_script,
 };
-
-fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
-        let mut entries = fs::read_dir(dir)
-            .expect("read_dir")
-            .map(|e| e.expect("entry").path())
-            .collect::<Vec<_>>();
-        entries.sort();
-        for path in entries {
-            let rel = path.strip_prefix(base).expect("strip prefix").to_path_buf();
-            let meta = fs::symlink_metadata(&path).expect("symlink_metadata");
-            if meta.file_type().is_symlink() {
-                let target = fs::read_link(&path).expect("read_link");
-                out.insert(rel, format!("symlink:{}", target.display()).into_bytes());
-            } else if meta.is_dir() {
-                walk(base, &path, out);
-            } else {
-                out.insert(rel, fs::read(&path).expect("read file"));
-            }
-        }
-    }
-    let mut out = BTreeMap::new();
-    walk(root, root, &mut out);
-    out
-}
 
 fn write_replay_record(root: &Path, snapshot: Option<String>) -> PathBuf {
     let records = root.join(".hpc-compose/jobs");

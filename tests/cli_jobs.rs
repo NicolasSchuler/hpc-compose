@@ -959,17 +959,12 @@ fn stats_receipt_badge_open_and_jobs_export_badge_work_end_to_end() {
     // 2. stats --open & diff --open with fake HPC_COMPOSE_BROWSER_BIN
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let marker = root.join("opened-urls.log");
         let fake_browser = root.join("fake-browser.sh");
-        fs::write(
+        write_script(
             &fake_browser,
-            format!("#!/bin/sh\necho \"$1\" >> \"{}\"\n", marker.display()),
-        )
-        .expect("fake browser");
-        let mut perms = fs::metadata(&fake_browser).expect("meta").permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&fake_browser, perms).expect("chmod");
+            &format!("#!/bin/sh\necho \"$1\" >> \"{}\"\n", marker.display()),
+        );
 
         let open_stats = run_cli_with_env(
             root,
@@ -1216,8 +1211,6 @@ fn prompt_cli_reads_local_and_bar_cache_fast_and_stays_silent_when_idle() {
 #[cfg(unix)]
 #[test]
 fn watch_line_mode_notify_emits_sanitized_osc_sequence() {
-    use std::os::unix::fs::PermissionsExt;
-
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let root = tmpdir.path();
     let cache_root = safe_cache_dir();
@@ -1232,18 +1225,14 @@ fn watch_line_mode_notify_emits_sanitized_osc_sequence() {
     let fake_sacct = write_fake_sacct(root, &sacct_state);
 
     let fake_squeue = root.join("fake-squeue-step");
-    fs::write(
+    write_script(
         &fake_squeue,
-        format!(
+        &format!(
             "#!/bin/sh\n\"{}\" \"$@\"\nstatus=$?\nrm -f \"{}\"\nexit $status\n",
             inner_squeue.display(),
             squeue_state.display()
         ),
-    )
-    .expect("squeue wrapper");
-    let mut perms = fs::metadata(&fake_squeue).expect("meta").permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&fake_squeue, perms).expect("chmod");
+    );
 
     let out = run_cli_with_env(
         root,

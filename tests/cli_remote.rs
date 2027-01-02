@@ -2234,9 +2234,9 @@ fn mux_only_jobs_list_and_remote_session_commands_fail_closed_with_zero_probe_ca
     let state_file = tmpdir.path().join("master.alive");
 
     let fake_ssh = tmpdir.path().join("fake-ssh");
-    fs::write(
+    write_script(
         &fake_ssh,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              printf '%s\\n' \"$*\" >> '{}'\n\
              case \"$*\" in\n\
@@ -2264,13 +2264,7 @@ fn mux_only_jobs_list_and_remote_session_commands_fail_closed_with_zero_probe_ca
             state_file.display(),
             state_file.display()
         ),
-    )
-    .expect("fake ssh");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&fake_ssh, fs::Permissions::from_mode(0o755)).expect("chmod");
-    }
+    );
 
     let settings = root.join(".hpc-compose/settings.toml");
     fs::write(
@@ -2379,9 +2373,9 @@ fn diff_jobs_remote_forwards_matrix_flag_and_returns_json() {
     .expect("compose");
     let ssh_log = tmpdir.path().join("ssh.log");
     let fake_ssh = tmpdir.path().join("fake-ssh");
-    fs::write(
+    write_script(
         &fake_ssh,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              printf '%s\\n' \"$*\" >> '{}'\n\
              case \"$*\" in\n\
@@ -2397,13 +2391,7 @@ fn diff_jobs_remote_forwards_matrix_flag_and_returns_json() {
              exit 0\n",
             ssh_log.display()
         ),
-    )
-    .expect("fake ssh");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&fake_ssh, fs::Permissions::from_mode(0o755)).expect("chmod");
-    }
+    );
     fs::write(
         root.join(".hpc-compose/settings.toml"),
         format!(

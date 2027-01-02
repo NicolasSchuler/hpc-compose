@@ -7,11 +7,9 @@ use std::time::UNIX_EPOCH;
 use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 
-const BINARY_NAME: &str = "hpc-compose";
+use crate::support::{repo_root, write_script};
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
+const BINARY_NAME: &str = "hpc-compose";
 
 fn installer_path() -> PathBuf {
     repo_root().join("install.sh")
@@ -424,16 +422,10 @@ fn installer_enforces_https_tls12_for_default_github_downloads() {
     fs::create_dir_all(&install_dir).expect("create install dir");
 
     let fake_curl = fake_bin.join("curl");
-    fs::write(
+    write_script(
         &fake_curl,
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FAKE_CURL_LOG\"\nexit 1\n",
-    )
-    .expect("write fake curl");
-    let mut perms = fs::metadata(&fake_curl)
-        .expect("fake curl metadata")
-        .permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&fake_curl, perms).expect("chmod fake curl");
+    );
 
     let old_path = std::env::var_os("PATH").unwrap_or_default();
     let path = format!("{}:{}", fake_bin.display(), old_path.to_string_lossy());

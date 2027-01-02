@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
 use std::process::Command;
 
 use clap::Command as ClapCommand;
 use hpc_compose::cli::build_cli_command;
 use serde::Deserialize;
+
+use crate::support::repo_root;
 
 #[derive(Debug, Deserialize)]
 struct Policy {
@@ -54,10 +55,6 @@ struct GlobalOverride {
 struct Decision {
     tier: String,
     effects: BTreeSet<String>,
-}
-
-fn repo_root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
 fn load_policy() -> Policy {
