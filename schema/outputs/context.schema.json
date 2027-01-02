@@ -70,7 +70,8 @@
       "description": "Fully resolved binaries.",
       "properties": {
         "apptainer": {
-          "$ref": "#/$defs/ResolvedValue"
+          "$ref": "#/$defs/ResolvedValue",
+          "description": "Resolved `apptainer` binary for Apptainer container operations."
         },
         "cosign": {
           "$ref": "#/$defs/ResolvedValue",
@@ -81,38 +82,48 @@
           "description": "`cosign` binary for opt-in OCI image verification."
         },
         "enroot": {
-          "$ref": "#/$defs/ResolvedValue"
+          "$ref": "#/$defs/ResolvedValue",
+          "description": "Resolved `enroot` binary for Pyxis/Enroot container image operations."
         },
         "rsync": {
           "$ref": "#/$defs/ResolvedValue",
           "description": "`rsync` used by `up --remote` to mirror the project to the login node.\nOverridable via the settings `binaries` block; defaults to bare `rsync`."
         },
         "sacct": {
-          "$ref": "#/$defs/ResolvedValue"
+          "$ref": "#/$defs/ResolvedValue",
+          "description": "Resolved Slurm `sacct` binary for job accounting queries."
         },
         "salloc": {
-          "$ref": "#/$defs/ResolvedValue"
+          "$ref": "#/$defs/ResolvedValue",
+          "description": "Resolved Slurm `salloc` binary for interactive allocations."
         },
         "sbatch": {
-          "$ref": "#/$defs/ResolvedValue"
+          "$ref": "#/$defs/ResolvedValue",
+          "description": "Resolved Slurm `sbatch` binary for batch job submission."
         },
         "scancel": {
-          "$ref": "#/$defs/ResolvedValue"
+          "$ref": "#/$defs/ResolvedValue",
+          "description": "Resolved Slurm `scancel` binary for job cancellation and signaling."
         },
         "scontrol": {
-          "$ref": "#/$defs/ResolvedValue"
+          "$ref": "#/$defs/ResolvedValue",
+          "description": "Resolved Slurm `scontrol` binary for cluster and job inspection."
         },
         "sinfo": {
-          "$ref": "#/$defs/ResolvedValue"
+          "$ref": "#/$defs/ResolvedValue",
+          "description": "Resolved Slurm `sinfo` binary for partition and node queries."
         },
         "singularity": {
-          "$ref": "#/$defs/ResolvedValue"
+          "$ref": "#/$defs/ResolvedValue",
+          "description": "Resolved `singularity` binary for Singularity container operations."
         },
         "squeue": {
-          "$ref": "#/$defs/ResolvedValue"
+          "$ref": "#/$defs/ResolvedValue",
+          "description": "Resolved Slurm `squeue` binary for active queue queries."
         },
         "srun": {
-          "$ref": "#/$defs/ResolvedValue"
+          "$ref": "#/$defs/ResolvedValue",
+          "description": "Resolved Slurm `srun` binary for launching job steps."
         },
         "ssh": {
           "$ref": "#/$defs/ResolvedValue",
@@ -127,7 +138,8 @@
           "description": "`ssh-keygen` fallback for encrypted/agent/FIDO2 `SSHSIG` signing."
         },
         "sstat": {
-          "$ref": "#/$defs/ResolvedValue"
+          "$ref": "#/$defs/ResolvedValue",
+          "description": "Resolved Slurm `sstat` binary for live running-step statistics."
         }
       },
       "required": [

@@ -4,12 +4,14 @@
       "description": "One parsed `sacct` row.",
       "properties": {
         "account": {
+          "description": "Slurm billing account (`Account`), if reported.",
           "type": [
             "string",
             "null"
           ]
         },
         "alloc_cpus": {
+          "description": "Number of allocated CPUs (`AllocCPUS`).",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -18,15 +20,18 @@
           ]
         },
         "alloc_tres": {
+          "description": "Raw allocated TRES string (`AllocTRES`).",
           "type": "string"
         },
         "alloc_tres_map": {
           "additionalProperties": {
             "type": "string"
           },
+          "description": "Parsed key-value map of allocated TRES entries.",
           "type": "object"
         },
         "cpu_time_raw_seconds": {
+          "description": "Allocated CPU-seconds (`CPUTimeRAW`).",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -35,6 +40,7 @@
           ]
         },
         "elapsed_raw_seconds": {
+          "description": "Elapsed wall duration in seconds (`ElapsedRaw`).",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -43,21 +49,26 @@
           ]
         },
         "end": {
+          "description": "UTC job or step end timestamp (`End`), if reported.",
           "type": [
             "string",
             "null"
           ]
         },
         "exit_code": {
+          "description": "Slurm exit status pair (`ExitCode`, e.g. `0:0`).",
           "type": "string"
         },
         "job_id_raw": {
+          "description": "Raw Slurm job or step identifier (`JobIDRaw`).",
           "type": "string"
         },
         "job_name": {
+          "description": "Slurm job or step name (`JobName`).",
           "type": "string"
         },
         "max_rss_bytes": {
+          "description": "Maximum resident set size in bytes (`MaxRSS`).",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -66,6 +77,7 @@
           ]
         },
         "nnodes": {
+          "description": "Number of allocated nodes (`NNodes`).",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -74,36 +86,43 @@
           ]
         },
         "partition": {
+          "description": "Slurm partition (`Partition`), if reported.",
           "type": [
             "string",
             "null"
           ]
         },
         "qos": {
+          "description": "Slurm quality of service (`QOS`), if reported.",
           "type": [
             "string",
             "null"
           ]
         },
         "req_tres": {
+          "description": "Raw requested TRES string (`ReqTRES`).",
           "type": "string"
         },
         "req_tres_map": {
           "additionalProperties": {
             "type": "string"
           },
+          "description": "Parsed key-value map of requested TRES entries.",
           "type": "object"
         },
         "start": {
+          "description": "UTC job or step start timestamp (`Start`), if reported.",
           "type": [
             "string",
             "null"
           ]
         },
         "state": {
+          "description": "Slurm accounting state (`State`).",
           "type": "string"
         },
         "total_cpu_seconds": {
+          "description": "Consumed CPU time in seconds (`TotalCPU`).",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -112,12 +131,14 @@
           ]
         },
         "tres_usage_in_tot": {
+          "description": "Raw total TRES usage string (`TRESUsageInTot`).",
           "type": "string"
         },
         "tres_usage_in_tot_map": {
           "additionalProperties": {
             "type": "string"
           },
+          "description": "Parsed key-value map of total TRES usage entries.",
           "type": "object"
         }
       },
@@ -139,21 +160,25 @@
       "description": "Slurm accounting data returned by `stats --accounting`.",
       "properties": {
         "available": {
+          "description": "Whether `sacct` returned accounting data for the job.",
           "type": "boolean"
         },
         "reason": {
+          "description": "Explanation when accounting data is unavailable.",
           "type": [
             "string",
             "null"
           ]
         },
         "rows": {
+          "description": "Parsed `sacct` rows for the allocation and its job steps.",
           "items": {
             "$ref": "#/$defs/AccountingRow"
           },
           "type": "array"
         },
         "source": {
+          "description": "Accounting data source identifier (such as `\"sacct\"` or `\"local\"`).",
           "type": "string"
         },
         "summary": {
@@ -164,7 +189,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Aggregated CPU, GPU, and memory usage totals across allocation rows."
         }
       },
       "required": [
@@ -178,6 +204,7 @@
       "description": "Grant-report friendly accounting rollup.",
       "properties": {
         "allocated_cpu_hours": {
+          "description": "Allocated CPU capacity multiplied by wall duration, in CPU-hours.",
           "format": "double",
           "type": [
             "number",
@@ -185,6 +212,7 @@
           ]
         },
         "allocated_gpu_hours": {
+          "description": "Allocated GPU count multiplied by wall duration, in GPU-hours.",
           "format": "double",
           "type": [
             "number",
@@ -192,6 +220,7 @@
           ]
         },
         "allocated_memory_byte_seconds": {
+          "description": "Allocated or requested memory bytes multiplied by elapsed seconds.",
           "format": "double",
           "type": [
             "number",
@@ -199,6 +228,7 @@
           ]
         },
         "max_rss_bytes": {
+          "description": "Highest `MaxRSS` memory footprint observed across all accounting rows, in bytes.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -207,9 +237,11 @@
           ]
         },
         "memory_basis": {
+          "description": "Source of memory capacity (`\"allocation_tres\"`, `\"requested_tres\"`, or `\"unavailable\"`).",
           "type": "string"
         },
         "total_cpu_hours": {
+          "description": "Consumed CPU time reported by `TotalCPU` across allocation rows, in CPU-hours.",
           "format": "double",
           "type": [
             "number",
@@ -254,9 +286,11 @@
         },
         "degraded": {
           "default": false,
+          "description": "Whether the collector was degraded or incomplete at any point during the run.",
           "type": "boolean"
         },
         "degraded_ticks": {
+          "description": "Number of incomplete coverage ticks recorded during the run.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -266,17 +300,20 @@
         },
         "expected_nodes": {
           "default": 0,
+          "description": "Expected number of nodes in the allocation.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "observed_nodes": {
           "default": 0,
+          "description": "Number of nodes observed in the collector's latest metadata snapshot.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "reason": {
+          "description": "Optional reason explaining why coverage degraded.",
           "type": [
             "string",
             "null"
@@ -284,28 +321,42 @@
         },
         "scope": {
           "$ref": "#/$defs/CollectorCoverageScope",
-          "default": "unknown"
+          "default": "unknown",
+          "description": "Node scope covered by the collector."
         }
       },
       "type": "object"
     },
     "CollectorCoverageScope": {
       "description": "Node scope covered by one job-local metrics collector.",
-      "enum": [
-        "allocation",
-        "batch_node",
-        "unknown"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "const": "allocation",
+          "description": "Collector fans out across every node in the Slurm allocation.",
+          "type": "string"
+        },
+        {
+          "const": "batch_node",
+          "description": "Collector samples only the batch (head) node.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "Node scope was not reported or could not be determined.",
+          "type": "string"
+        }
+      ]
     },
     "CollectorCoverageSummary": {
       "description": "Lightweight collector coverage row exposed by status and analysis reports.",
       "properties": {
         "collector": {
+          "description": "Wire name of the node-scoped collector.",
           "type": "string"
         },
         "coverage": {
-          "$ref": "#/$defs/CollectorCoverage"
+          "$ref": "#/$defs/CollectorCoverage",
+          "description": "Effective coverage completeness for the collector."
         }
       },
       "required": [
@@ -318,6 +369,7 @@
       "description": "Availability metadata for one configured metrics collector.",
       "properties": {
         "available": {
+          "description": "Whether the collector runtime probe succeeded on the host.",
           "type": "boolean"
         },
         "coverage": {
@@ -328,21 +380,26 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Node coverage completeness reported for node-scoped collectors."
         },
         "enabled": {
+          "description": "Whether this collector was enabled for the run.",
           "type": "boolean"
         },
         "last_sampled_at": {
+          "description": "Most recent sample timestamp emitted by the collector, if any.",
           "type": [
             "string",
             "null"
           ]
         },
         "name": {
+          "description": "Wire collector name (such as `\"gpu\"`, `\"cpu\"`, or `\"slurm\"`).",
           "type": "string"
         },
         "note": {
+          "description": "Optional status or fallback explanation recorded by the sampler.",
           "type": [
             "string",
             "null"
@@ -419,6 +476,7 @@
       "description": "One node's latest sampled CPU utilization row.",
       "properties": {
         "core_count": {
+          "description": "Logical CPU core count reported on the node.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -427,6 +485,7 @@
           ]
         },
         "cpu_util_pct": {
+          "description": "Host CPU utilization percentage over the preceding sampling interval.",
           "format": "double",
           "type": [
             "number",
@@ -434,6 +493,7 @@
           ]
         },
         "loadavg_1m": {
+          "description": "One-minute load average reported on the node.",
           "format": "double",
           "type": [
             "number",
@@ -441,6 +501,7 @@
           ]
         },
         "node": {
+          "description": "Hostname or pseudonym of the sampled node.",
           "type": [
             "string",
             "null"
@@ -453,16 +514,19 @@
       "description": "Sampled host CPU telemetry collected from `/proc/stat` by the job-local\nsampler.",
       "properties": {
         "nodes": {
+          "description": "Per-node CPU readings captured at `sampled_at`.",
           "items": {
             "$ref": "#/$defs/CpuNodeSample"
           },
           "type": "array"
         },
         "sampled_at": {
+          "description": "RFC-3339 UTC timestamp of the newest CPU sample group.",
           "type": "string"
         },
         "summary": {
-          "$ref": "#/$defs/CpuSummary"
+          "$ref": "#/$defs/CpuSummary",
+          "description": "Aggregated cross-node CPU utilization summary."
         }
       },
       "required": [
@@ -476,6 +540,7 @@
       "description": "Cross-node rollup of the latest CPU utilization sample.",
       "properties": {
         "max_util_pct": {
+          "description": "Maximum CPU utilization percentage across nodes with finite readings.",
           "format": "double",
           "type": [
             "number",
@@ -483,6 +548,7 @@
           ]
         },
         "mean_util_pct": {
+          "description": "Mean CPU utilization percentage across nodes with finite readings.",
           "format": "double",
           "type": [
             "number",
@@ -490,11 +556,13 @@
           ]
         },
         "node_count": {
+          "description": "Number of distinct nodes represented in the latest CPU sample group.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
         },
         "total_core_count": {
+          "description": "Sum of reported CPU core counts across sampled nodes.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -512,6 +580,7 @@
       "description": "Best-effort first service failure observed by the runtime supervisor.",
       "properties": {
         "at_unix": {
+          "description": "Unix timestamp (seconds) when the first failure occurred, when recorded.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -520,22 +589,26 @@
           ]
         },
         "exit_code": {
+          "description": "Non-zero exit code reported for the first failure.",
           "format": "int32",
           "type": "integer"
         },
         "node": {
+          "description": "Compute node where the first failure occurred, when recorded.",
           "type": [
             "string",
             "null"
           ]
         },
         "rank": {
+          "description": "Process rank where the first failure occurred, when recorded.",
           "type": [
             "string",
             "null"
           ]
         },
         "service": {
+          "description": "Name of the service that recorded the first failure.",
           "type": "string"
         }
       },
@@ -549,126 +622,147 @@
       "description": "One sampled GPU device record.",
       "properties": {
         "collector": {
+          "description": "Sampler collector backend name that produced this row.",
           "type": [
             "string",
             "null"
           ]
         },
         "device_kind": {
+          "description": "Device row kind (`\"physical\"` or `\"mig\"`).",
           "type": [
             "string",
             "null"
           ]
         },
         "index": {
+          "description": "Device index reported by the GPU driver or tool.",
           "type": [
             "string",
             "null"
           ]
         },
         "local_rank": {
+          "description": "Attributed Slurm local rank (`SLURM_LOCALID`) for distributed services, when unanimous.",
           "type": [
             "string",
             "null"
           ]
         },
         "memory_total_mib": {
+          "description": "Raw GPU total memory reading string (MiB).",
           "type": [
             "string",
             "null"
           ]
         },
         "memory_used_mib": {
+          "description": "Raw GPU memory used reading string (MiB).",
           "type": [
             "string",
             "null"
           ]
         },
         "mig_ci_id": {
+          "description": "NVIDIA MIG compute instance identifier, when applicable.",
           "type": [
             "string",
             "null"
           ]
         },
         "mig_gi_id": {
+          "description": "NVIDIA MIG GPU instance identifier, when applicable.",
           "type": [
             "string",
             "null"
           ]
         },
         "mig_profile": {
+          "description": "NVIDIA MIG profile name (such as `\"3g.40gb\"`), when applicable.",
           "type": [
             "string",
             "null"
           ]
         },
         "name": {
+          "description": "GPU product model name.",
           "type": [
             "string",
             "null"
           ]
         },
         "node": {
+          "description": "Hostname or pseudonym of the node hosting this GPU.",
           "type": [
             "string",
             "null"
           ]
         },
         "parent_uuid": {
+          "description": "Physical parent GPU UUID when `device_kind` is `\"mig\"`.",
           "type": [
             "string",
             "null"
           ]
         },
         "power_draw_w": {
+          "description": "Raw GPU power draw reading string (watts).",
           "type": [
             "string",
             "null"
           ]
         },
         "power_limit_w": {
+          "description": "Raw GPU power limit reading string (watts).",
           "type": [
             "string",
             "null"
           ]
         },
         "rank": {
+          "description": "Attributed Slurm global rank (`SLURM_PROCID`) for distributed services, when unanimous.",
           "type": [
             "string",
             "null"
           ]
         },
         "service": {
+          "description": "Attributed hpc-compose service name when every process on the GPU belongs to one service.",
           "type": [
             "string",
             "null"
           ]
         },
         "temperature_c": {
+          "description": "Raw GPU temperature reading string (degrees Celsius).",
           "type": [
             "string",
             "null"
           ]
         },
         "utilization_gpu": {
+          "description": "Raw GPU compute utilization reading string.",
           "type": [
             "string",
             "null"
           ]
         },
         "utilization_memory": {
+          "description": "Raw GPU memory controller utilization reading string.",
           "type": [
             "string",
             "null"
           ]
         },
         "uuid": {
+          "description": "Device UUID or redacted device pseudonym.",
           "type": [
             "string",
             "null"
           ]
         },
         "vendor": {
+          "description": "GPU hardware vendor label (such as `\"nvidia\"` or `\"amd\"`).",
           "type": [
             "string",
             "null"
@@ -681,6 +775,7 @@
       "description": "Per-node GPU summary derived from the latest sampler rows.",
       "properties": {
         "avg_utilization_gpu": {
+          "description": "Mean GPU compute utilization percentage across devices on the node.",
           "format": "double",
           "type": [
             "number",
@@ -688,11 +783,13 @@
           ]
         },
         "gpu_count": {
+          "description": "Number of compute GPU devices on the node (MIG slices replace covered parents).",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
         },
         "memory_total_mib": {
+          "description": "Total GPU memory capacity across devices on the node, in MiB.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -701,6 +798,7 @@
           ]
         },
         "memory_used_mib": {
+          "description": "Total GPU memory currently allocated across devices on the node, in MiB.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -709,12 +807,14 @@
           ]
         },
         "node": {
+          "description": "Hostname or pseudonym of the node.",
           "type": [
             "string",
             "null"
           ]
         },
         "power_draw_w": {
+          "description": "Summed physical GPU board power draw on the node, in watts.",
           "format": "double",
           "type": [
             "number",
@@ -722,6 +822,7 @@
           ]
         },
         "power_limit_w": {
+          "description": "Summed physical GPU board power limit on the node, in watts.",
           "format": "double",
           "type": [
             "number",
@@ -738,54 +839,63 @@
       "description": "One sampled GPU process record.",
       "properties": {
         "collector": {
+          "description": "Sampler collector backend name that observed this process.",
           "type": [
             "string",
             "null"
           ]
         },
         "gpu_uuid": {
+          "description": "UUID of the GPU device or MIG slice used by the process.",
           "type": [
             "string",
             "null"
           ]
         },
         "local_rank": {
+          "description": "Attributed Slurm local rank (`SLURM_LOCALID`) for distributed services.",
           "type": [
             "string",
             "null"
           ]
         },
         "node": {
+          "description": "Hostname or pseudonym of the node running the process.",
           "type": [
             "string",
             "null"
           ]
         },
         "pid": {
+          "description": "Host process identifier (PID) string.",
           "type": [
             "string",
             "null"
           ]
         },
         "process_name": {
+          "description": "Executable or command name reported by the GPU driver.",
           "type": [
             "string",
             "null"
           ]
         },
         "rank": {
+          "description": "Attributed Slurm global rank (`SLURM_PROCID`) for distributed services.",
           "type": [
             "string",
             "null"
           ]
         },
         "service": {
+          "description": "Attributed hpc-compose service name resolved via cgroup and step map.",
           "type": [
             "string",
             "null"
           ]
         },
         "used_memory_mib": {
+          "description": "GPU memory used by this process (MiB).",
           "type": [
             "string",
             "null"
@@ -798,24 +908,28 @@
       "description": "GPU telemetry snapshot collected by the job-local sampler.",
       "properties": {
         "gpus": {
+          "description": "Individual GPU device and MIG slice rows sampled at `sampled_at`.",
           "items": {
             "$ref": "#/$defs/GpuDeviceSample"
           },
           "type": "array"
         },
         "nodes": {
+          "description": "MIG-aware per-node GPU rollups derived from `gpus`.",
           "items": {
             "$ref": "#/$defs/GpuNodeSummary"
           },
           "type": "array"
         },
         "processes": {
+          "description": "Running GPU compute processes sampled at `sampled_at`.",
           "items": {
             "$ref": "#/$defs/GpuProcessSample"
           },
           "type": "array"
         },
         "sampled_at": {
+          "description": "RFC-3339 UTC timestamp of the newest GPU sample group.",
           "type": "string"
         }
       },
@@ -832,6 +946,7 @@
       "properties": {
         "arch": {
           "default": null,
+          "description": "Host CPU architecture (such as `x86_64` or `aarch64`).",
           "type": [
             "string",
             "null"
@@ -839,6 +954,7 @@
         },
         "captured_at_unix": {
           "default": null,
+          "description": "Unix timestamp in seconds when host facts were captured.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -848,6 +964,7 @@
         },
         "gpus": {
           "default": [],
+          "description": "Hardware and driver facts for GPUs visible on the primary node.",
           "items": {
             "$ref": "#/$defs/HostGpuFact"
           },
@@ -855,6 +972,7 @@
         },
         "kernel": {
           "default": null,
+          "description": "Host operating system kernel release string.",
           "type": [
             "string",
             "null"
@@ -862,6 +980,7 @@
         },
         "node_count": {
           "default": null,
+          "description": "Number of nodes in the allocation.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -871,6 +990,7 @@
         },
         "nodelist": {
           "default": null,
+          "description": "Slurm node list string (`SLURM_JOB_NODELIST`), if captured.",
           "type": [
             "string",
             "null"
@@ -878,6 +998,7 @@
         },
         "primary_node": {
           "default": null,
+          "description": "Primary (batch) node hostname where facts were captured.",
           "type": [
             "string",
             "null"
@@ -885,6 +1006,7 @@
         },
         "runtime_backend": {
           "default": null,
+          "description": "Container runtime backend name (such as `\"enroot\"` or `\"apptainer\"`).",
           "type": [
             "string",
             "null"
@@ -892,6 +1014,7 @@
         },
         "runtime_version": {
           "default": null,
+          "description": "Version string of the detected container runtime backend.",
           "type": [
             "string",
             "null"
@@ -899,12 +1022,14 @@
         },
         "schema_version": {
           "default": 1,
+          "description": "Schema version of the persisted `host.json` document.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "slurm_version": {
           "default": null,
+          "description": "Slurm version string reported on the node.",
           "type": [
             "string",
             "null"
@@ -918,6 +1043,7 @@
       "properties": {
         "driver_version": {
           "default": null,
+          "description": "GPU driver version string.",
           "type": [
             "string",
             "null"
@@ -925,6 +1051,7 @@
         },
         "memory_total_mib": {
           "default": null,
+          "description": "Total GPU device memory in MiB.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -933,12 +1060,14 @@
           ]
         },
         "mig_mode": {
+          "description": "NVIDIA MIG mode state (such as `\"Enabled\"` or `\"Disabled\"`), when reported.",
           "type": [
             "string",
             "null"
           ]
         },
         "mig_profile": {
+          "description": "Active MIG slice profile description, when MIG is enabled.",
           "type": [
             "string",
             "null"
@@ -946,12 +1075,14 @@
         },
         "name": {
           "default": null,
+          "description": "GPU product name reported by the driver.",
           "type": [
             "string",
             "null"
           ]
         },
         "vendor": {
+          "description": "GPU vendor identifier (such as `\"nvidia\"` or `\"amd\"`), when reported.",
           "type": [
             "string",
             "null"
@@ -964,18 +1095,22 @@
       "description": "Parent-child lineage edge stored on a tracked submission record.",
       "properties": {
         "parent_compose_file": {
+          "description": "Primary Compose file path of the parent submission, when known.",
           "type": [
             "string",
             "null"
           ]
         },
         "parent_job_id": {
+          "description": "Immediate predecessor job identifier.",
           "type": "string"
         },
         "relation": {
-          "$ref": "#/$defs/LineageRelation"
+          "$ref": "#/$defs/LineageRelation",
+          "description": "Relationship linking this job to its predecessor (`resume`, `rerun`, or `derived`)."
         },
         "root_job_id": {
+          "description": "Original root job identifier at the start of the lineage chain.",
           "type": "string"
         }
       },
@@ -1010,9 +1145,11 @@
       "description": "Conservation check proving that disjoint `\"main\"`-track phases +\n`(unattributed)` + withheld sub-interval energy + explicit partial-coverage\nresidual sum to whole-run totals within documented rounding tolerance.",
       "properties": {
         "conserved_within_tolerance": {
+          "description": "Whether duration, idle GPU-seconds, and GPU energy all conserve within tolerance.",
           "type": "boolean"
         },
         "declared_idle_gpu_seconds_total": {
+          "description": "Total idle GPU-seconds falling inside declared `expect_idle` intervals.",
           "format": "double",
           "type": [
             "number",
@@ -1020,6 +1157,7 @@
           ]
         },
         "gpu_energy_wh_total": {
+          "description": "Whole-run physical GPU energy total in Watt-hours.",
           "format": "double",
           "type": [
             "number",
@@ -1027,6 +1165,7 @@
           ]
         },
         "idle_gpu_residual_seconds": {
+          "description": "Difference between whole-run idle GPU-seconds and the attributed sum.",
           "format": "double",
           "type": [
             "number",
@@ -1034,6 +1173,7 @@
           ]
         },
         "idle_gpu_seconds_total": {
+          "description": "Whole-run idle GPU-seconds total used as the conservation reference.",
           "format": "double",
           "type": [
             "number",
@@ -1041,10 +1181,12 @@
           ]
         },
         "main_track_duration_seconds": {
+          "description": "Sum of durations across non-queue `\"main\"`-track phases, in seconds.",
           "format": "double",
           "type": "number"
         },
         "main_track_gpu_energy_wh": {
+          "description": "Sum of physical GPU energy attributed to `\"main\"`-track phases, in Watt-hours.",
           "format": "double",
           "type": [
             "number",
@@ -1052,6 +1194,7 @@
           ]
         },
         "main_track_idle_gpu_seconds": {
+          "description": "Sum of idle GPU-seconds attributed to `\"main\"`-track phases.",
           "format": "double",
           "type": [
             "number",
@@ -1059,6 +1202,7 @@
           ]
         },
         "partial_coverage_residual_gpu_energy_wh": {
+          "description": "Residual between whole-run GPU energy and the sum of phase components, in Watt-hours.",
           "format": "double",
           "type": [
             "number",
@@ -1066,10 +1210,12 @@
           ]
         },
         "unattributed_duration_seconds": {
+          "description": "Duration of the in-allocation `(unattributed)` complement, in seconds.",
           "format": "double",
           "type": "number"
         },
         "unattributed_gpu_energy_wh": {
+          "description": "Physical GPU energy attributed to `(unattributed)`, in Watt-hours.",
           "format": "double",
           "type": [
             "number",
@@ -1077,6 +1223,7 @@
           ]
         },
         "unattributed_idle_gpu_seconds": {
+          "description": "Idle GPU-seconds attributed to the `(unattributed)` complement.",
           "format": "double",
           "type": [
             "number",
@@ -1084,6 +1231,7 @@
           ]
         },
         "undeclared_idle_gpu_seconds_total": {
+          "description": "Total idle GPU-seconds falling outside declared `expect_idle` intervals.",
           "format": "double",
           "type": [
             "number",
@@ -1091,6 +1239,7 @@
           ]
         },
         "wall_seconds_total": {
+          "description": "Whole-run wall-clock duration in seconds, if known.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1099,6 +1248,7 @@
           ]
         },
         "withheld_sub_interval_gpu_energy_wh": {
+          "description": "Physical GPU energy withheld from sub-interval phases, in Watt-hours.",
           "format": "double",
           "type": [
             "number",
@@ -1147,21 +1297,25 @@
       "description": "Complete phase-attributed telemetry report returned by `stats --by-phase`.",
       "properties": {
         "conservation": {
-          "$ref": "#/$defs/PhaseConservationSummary"
+          "$ref": "#/$defs/PhaseConservationSummary",
+          "description": "Conservation summary reconciling phase totals against whole-run totals."
         },
         "phases": {
+          "description": "Ordered per-phase telemetry rows, including `(unattributed)` when non-empty.",
           "items": {
             "$ref": "#/$defs/PhaseTelemetryRow"
           },
           "type": "array"
         },
         "sampler_interval_seconds": {
+          "description": "Sampler cadence in seconds used for sub-interval and coverage evaluation.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "source": {
-          "$ref": "#/$defs/PhaseSourceKind"
+          "$ref": "#/$defs/PhaseSourceKind",
+          "description": "Whether phase boundaries came from declared phases or the canonical lifecycle split."
         }
       },
       "required": [
@@ -1176,9 +1330,11 @@
       "description": "Per-phase boundary-clipped telemetry rollup row.",
       "properties": {
         "active": {
+          "description": "Whether this phase is currently active at the observation cutoff.",
           "type": "boolean"
         },
         "boundary_energy_uncertainty_wh": {
+          "description": "Estimated GPU energy uncertainty in Watt-hours attributable to boundary detection lag.",
           "format": "double",
           "type": [
             "number",
@@ -1186,6 +1342,7 @@
           ]
         },
         "boundary_uncertainty_seconds": {
+          "description": "Maximum boundary detection uncertainty in seconds for polled triggers.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1194,6 +1351,7 @@
           ]
         },
         "coverage_ratio": {
+          "description": "Fraction of phase duration covered by telemetry (`observed / (observed + uncovered)`).",
           "format": "double",
           "type": [
             "number",
@@ -1208,9 +1366,11 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Boundary-clipped CPU utilization summary across the phase."
         },
         "declared_idle_gpu_seconds": {
+          "description": "Idle GPU-seconds occurring inside declared `expect_idle: [gpu]` intervals.",
           "format": "double",
           "type": [
             "number",
@@ -1218,13 +1378,16 @@
           ]
         },
         "degraded_coverage": {
+          "description": "Whether any portion of this phase had missing or partial telemetry coverage.",
           "type": "boolean"
         },
         "duration_seconds": {
+          "description": "Total duration of this phase across all merged intervals, in seconds.",
           "format": "double",
           "type": "number"
         },
         "end_unix": {
+          "description": "Latest Unix timestamp (seconds) where this phase ended (or observation end while active).",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1233,12 +1396,14 @@
           ]
         },
         "expect_idle": {
+          "description": "Resources explicitly declared as expected-idle during this phase.",
           "items": {
             "$ref": "#/$defs/PhaseIdleResource"
           },
           "type": "array"
         },
         "expect_seconds": {
+          "description": "Expected target duration in seconds from `slurm.phases`, if configured.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1247,6 +1412,7 @@
           ]
         },
         "expected_count": {
+          "description": "Expected number of iterations configured in `slurm.phases`, if any.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1255,6 +1421,7 @@
           ]
         },
         "gpu_energy_joules": {
+          "description": "Boundary-clipped physical GPU energy in Joules (withheld for sub-interval phases).",
           "format": "double",
           "type": [
             "number",
@@ -1262,6 +1429,7 @@
           ]
         },
         "gpu_energy_wh": {
+          "description": "Boundary-clipped physical GPU energy in Watt-hours (withheld for sub-interval phases).",
           "format": "double",
           "type": [
             "number",
@@ -1269,6 +1437,7 @@
           ]
         },
         "gpu_power_mean_w": {
+          "description": "Mean physical GPU power draw in Watts over covered phase intervals.",
           "format": "double",
           "type": [
             "number",
@@ -1283,9 +1452,11 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Boundary-clipped GPU utilization summary across the phase."
         },
         "idle_gpu_seconds": {
+          "description": "Total idle GPU-seconds observed during this phase.",
           "format": "double",
           "type": [
             "number",
@@ -1293,14 +1464,17 @@
           ]
         },
         "iteration_count": {
+          "description": "Number of observed iterations of this phase.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "kind": {
+          "description": "Phase classification (`\"declared\"`, `\"builtin\"`, `\"builtin_queue\"`, or `\"unattributed\"`).",
           "type": "string"
         },
         "min_seconds": {
+          "description": "Minimum expected duration in seconds from `slurm.phases`, if configured.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1309,9 +1483,11 @@
           ]
         },
         "name": {
+          "description": "Phase name (declared name, canonical lifecycle name, or `(unattributed)`).",
           "type": "string"
         },
         "not_before_unix": {
+          "description": "Earliest lower-bound Unix timestamp before which a polled phase transition could not occur.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1320,13 +1496,16 @@
           ]
         },
         "observed_seconds": {
+          "description": "Seconds within this phase covered by sampler telemetry.",
           "format": "double",
           "type": "number"
         },
         "overrun": {
+          "description": "Whether any iteration of this phase exceeded its `warn_after` threshold.",
           "type": "boolean"
         },
         "peak_gpu_memory_mib": {
+          "description": "Peak observed GPU memory usage (MiB) within the phase intervals.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1335,6 +1514,7 @@
           ]
         },
         "start_unix": {
+          "description": "Earliest Unix timestamp (seconds) where this phase started.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1343,19 +1523,24 @@
           ]
         },
         "sub_interval": {
+          "description": "Whether the phase duration was shorter than one sampler interval (energy withheld).",
           "type": "boolean"
         },
         "too_short": {
+          "description": "Whether any iteration exited before its `min_seconds` floor.",
           "type": "boolean"
         },
         "track": {
+          "description": "Phase track name (`\"main\"` for the primary disjoint timeline or an overlay track).",
           "type": "string"
         },
         "uncovered_seconds": {
+          "description": "Seconds within this phase lacking sampler coverage.",
           "format": "double",
           "type": "number"
         },
         "undeclared_idle_gpu_seconds": {
+          "description": "Idle GPU-seconds occurring outside declared `expect_idle: [gpu]` intervals.",
           "format": "double",
           "type": [
             "number",
@@ -1363,9 +1548,11 @@
           ]
         },
         "unobserved": {
+          "description": "Whether this phase had no usable telemetry coverage.",
           "type": "boolean"
         },
         "warn_after_seconds": {
+          "description": "Warning duration threshold in seconds from `slurm.phases`, if configured.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1579,9 +1766,11 @@
       "description": "Parsed requested allocation walltime persisted with a tracked record.",
       "properties": {
         "original": {
+          "description": "Original Slurm walltime string from the Compose specification (e.g. `02:00:00`).",
           "type": "string"
         },
         "seconds": {
+          "description": "Parsed walltime duration in whole seconds.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1671,6 +1860,7 @@
           ]
         },
         "coverage_ratio": {
+          "description": "Fraction of accounted run duration with telemetry coverage (`0.0..=1.0`).",
           "format": "double",
           "type": [
             "number",
@@ -1685,7 +1875,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Time-weighted host CPU utilization summary across observed intervals."
         },
         "gpu_energy_basis": {
           "description": "Methodology and device/interval basis for `gpu_energy_joules` / `gpu_energy_wh`.",
@@ -1734,15 +1925,18 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Time-weighted GPU utilization summary across observed intervals."
         },
         "idle_gpu_basis": {
+          "description": "Human-readable methodology and device/interval basis for `idle_gpu_seconds`.",
           "type": [
             "string",
             "null"
           ]
         },
         "idle_gpu_seconds": {
+          "description": "Integrated device-seconds with GPU utilization at or below `idle_gpu_threshold_pct`.",
           "format": "double",
           "type": [
             "number",
@@ -1750,10 +1944,12 @@
           ]
         },
         "idle_gpu_threshold_pct": {
+          "description": "GPU utilization percentage threshold used to classify idle intervals.",
           "format": "double",
           "type": "number"
         },
         "observed_seconds": {
+          "description": "Total node-weighted seconds observed by the selected telemetry collector.",
           "format": "double",
           "type": "number"
         },
@@ -1774,6 +1970,7 @@
           ]
         },
         "peak_gpu_memory_mib": {
+          "description": "Highest single-device GPU memory usage observed across the run, in MiB.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1782,6 +1979,7 @@
           ]
         },
         "queue_wait_seconds": {
+          "description": "Seconds elapsed between job submission and allocation start.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1806,6 +2004,7 @@
           ]
         },
         "time_to_ready_seconds": {
+          "description": "Seconds elapsed between first service start and all probed services becoming ready.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1823,6 +2022,7 @@
           ]
         },
         "uncovered_seconds": {
+          "description": "Total seconds during the run or window that were unobserved or degraded.",
           "format": "double",
           "type": "number"
         },
@@ -1836,6 +2036,7 @@
           ]
         },
         "wall_seconds": {
+          "description": "Elapsed execution wall duration in seconds (clipped when windowed).",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1855,6 +2056,7 @@
       "description": "Snapshot of the job-local metrics sampler outputs.",
       "properties": {
         "collectors": {
+          "description": "Availability and node coverage metadata for each configured collector.",
           "items": {
             "$ref": "#/$defs/CollectorStatus"
           },
@@ -1868,7 +2070,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Latest host CPU utilization snapshot across nodes, if collected."
         },
         "gpu": {
           "anyOf": [
@@ -1878,9 +2081,11 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Latest GPU device, per-node summary, and process snapshot, if collected."
         },
         "interval_seconds": {
+          "description": "Configured sampler polling interval in seconds from `meta.json`.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1893,7 +2098,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Latest Slurm step metrics group recorded by the sampler, if collected."
         }
       },
       "required": [
@@ -1990,21 +2196,26 @@
       "description": "Scheduler state as observed by the tracker.",
       "properties": {
         "detail": {
+          "description": "Optional human-readable diagnostic detail or Slurm cancellation attribution.",
           "type": [
             "string",
             "null"
           ]
         },
         "failed": {
+          "description": "Whether the observed terminal outcome represents a failed or cancelled job.",
           "type": "boolean"
         },
         "source": {
-          "$ref": "#/$defs/SchedulerSource"
+          "$ref": "#/$defs/SchedulerSource",
+          "description": "Source that supplied this status (`squeue`, `sacct`, or `local_only`)."
         },
         "state": {
+          "description": "Normalized scheduler state token (for example `PENDING`, `RUNNING`, `COMPLETED`, `FAILED`).",
           "type": "string"
         },
         "terminal": {
+          "description": "Whether the observed state is a terminal job outcome.",
           "type": "boolean"
         }
       },
@@ -2020,9 +2231,11 @@
       "description": "Slurm metrics sampler output for all observed steps.",
       "properties": {
         "sampled_at": {
+          "description": "RFC-3339 UTC timestamp of the newest Slurm step sample group.",
           "type": "string"
         },
         "steps": {
+          "description": "Deduplicated step metrics recorded at `sampled_at`.",
           "items": {
             "$ref": "#/$defs/StepStats"
           },
@@ -2039,54 +2252,66 @@
       "description": "One Slurm step metrics row as presented by `hpc-compose stats`.",
       "properties": {
         "alloc_tres": {
+          "description": "Raw allocated TRES string (`AllocTRES`).",
           "type": "string"
         },
         "alloc_tres_map": {
           "additionalProperties": {
             "type": "string"
           },
+          "description": "Parsed key-value map of allocated TRES entries.",
           "type": "object"
         },
         "ave_cpu": {
+          "description": "Average CPU time per task reported by `sstat` (`AveCPU`).",
           "type": "string"
         },
         "ave_rss": {
+          "description": "Average resident set size reported by `sstat` (`AveRSS`).",
           "type": "string"
         },
         "gpu_count": {
+          "description": "Allocated GPU count parsed from TRES, when present.",
           "type": [
             "string",
             "null"
           ]
         },
         "gpu_mem": {
+          "description": "Average GPU memory usage parsed from TRES usage, when present.",
           "type": [
             "string",
             "null"
           ]
         },
         "gpu_util": {
+          "description": "Average GPU utilization parsed from TRES usage, when present.",
           "type": [
             "string",
             "null"
           ]
         },
         "max_rss": {
+          "description": "Maximum resident set size reported by `sstat` (`MaxRSS`).",
           "type": "string"
         },
         "ntasks": {
+          "description": "Number of tasks reported for the step (`NTasks`).",
           "type": "string"
         },
         "step_id": {
+          "description": "Slurm step identifier (such as `12345.0`).",
           "type": "string"
         },
         "tres_usage_in_ave": {
+          "description": "Raw average TRES usage string (`TRESUsageInAve`).",
           "type": "string"
         },
         "usage_tres_in_ave_map": {
           "additionalProperties": {
             "type": "string"
           },
+          "description": "Parsed key-value map of average TRES usage entries.",
           "type": "object"
         }
       },
@@ -2142,6 +2367,7 @@
       "description": "Time-weighted utilization percentiles across observed intervals.",
       "properties": {
         "max": {
+          "description": "Maximum observed utilization percentage across the series or window.",
           "format": "double",
           "type": [
             "number",
@@ -2149,6 +2375,7 @@
           ]
         },
         "mean": {
+          "description": "Time-weighted mean utilization percentage across observed intervals.",
           "format": "double",
           "type": [
             "number",
@@ -2156,6 +2383,7 @@
           ]
         },
         "min": {
+          "description": "Minimum observed utilization percentage across the series or window.",
           "format": "double",
           "type": [
             "number",
@@ -2163,6 +2391,7 @@
           ]
         },
         "p95": {
+          "description": "Time-weighted 95th-percentile utilization percentage across observed intervals.",
           "format": "double",
           "type": [
             "number",
@@ -2170,6 +2399,7 @@
           ]
         },
         "sample_count": {
+          "description": "Number of observed samples contributing to this utilization summary.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -2227,25 +2457,58 @@
     },
     "WatchdogClassification": {
       "description": "Resource state inferred from sustained sampler history.",
-      "enum": [
-        "active",
-        "idle",
-        "resident_idle",
-        "wrapper_stuck",
-        "io_wait_like",
-        "insufficient_window",
-        "no_samples",
-        "missing_compute_signal"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "const": "active",
+          "description": "Peak compute utilization reached or exceeded the active threshold.",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "Sustained low GPU compute with low or unavailable VRAM residency.",
+          "type": "string"
+        },
+        {
+          "const": "resident_idle",
+          "description": "Sustained low GPU compute while significant VRAM remains allocated.",
+          "type": "string"
+        },
+        {
+          "const": "wrapper_stuck",
+          "description": "Sustained low CPU compute with low or unavailable RSS residency.",
+          "type": "string"
+        },
+        {
+          "const": "io_wait_like",
+          "description": "Sustained low CPU compute while significant RSS remains resident.",
+          "type": "string"
+        },
+        {
+          "const": "insufficient_window",
+          "description": "Collected telemetry window is shorter than the configured threshold or stale.",
+          "type": "string"
+        },
+        {
+          "const": "no_samples",
+          "description": "No sampler rows have been recorded for this resource yet.",
+          "type": "string"
+        },
+        {
+          "const": "missing_compute_signal",
+          "description": "Telemetry lacks a usable or allocation-wide compute utilization signal.",
+          "type": "string"
+        }
+      ]
     },
     "WatchdogObservation": {
       "description": "One watchdog observation over a sustained history window.",
       "properties": {
         "classification": {
-          "$ref": "#/$defs/WatchdogClassification"
+          "$ref": "#/$defs/WatchdogClassification",
+          "description": "Inferred utilization/residency classification over the window."
         },
         "max_compute_pct": {
+          "description": "Maximum compute utilization percentage observed in the window.",
           "format": "double",
           "type": [
             "number",
@@ -2253,6 +2516,7 @@
           ]
         },
         "mean_compute_pct": {
+          "description": "Time-weighted mean compute utilization percentage across the window.",
           "format": "double",
           "type": [
             "number",
@@ -2260,6 +2524,7 @@
           ]
         },
         "memory_resident_pct": {
+          "description": "Time-weighted mean memory residency percentage across the window.",
           "format": "double",
           "type": [
             "number",
@@ -2267,31 +2532,38 @@
           ]
         },
         "memory_signal": {
+          "description": "Source identifier for the memory residency metric, if available.",
           "type": [
             "string",
             "null"
           ]
         },
         "message": {
+          "description": "Human-readable summary explaining this observation.",
           "type": "string"
         },
         "observed_seconds": {
+          "description": "Total duration covered by selected samples in seconds.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "resource": {
-          "$ref": "#/$defs/WatchdogResource"
+          "$ref": "#/$defs/WatchdogResource",
+          "description": "Resource evaluated by this observation (`gpu` or `cpu`)."
         },
         "sample_count": {
+          "description": "Number of timestamped samples evaluated in the window.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
         },
         "status": {
-          "$ref": "#/$defs/WatchdogStatus"
+          "$ref": "#/$defs/WatchdogStatus",
+          "description": "Resulting watchdog status for this resource."
         },
         "window_seconds": {
+          "description": "Configured sliding window duration in seconds.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -2310,45 +2582,60 @@
     },
     "WatchdogResource": {
       "description": "Resource classified by the idle-resource watchdog.",
-      "enum": [
-        "gpu",
-        "cpu"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "const": "gpu",
+          "description": "Accelerator (GPU) compute and VRAM residency telemetry.",
+          "type": "string"
+        },
+        {
+          "const": "cpu",
+          "description": "Host or Slurm-step CPU compute and RSS residency telemetry.",
+          "type": "string"
+        }
+      ]
     },
     "WatchdogSnapshot": {
       "description": "Advisory watchdog snapshot included in status/stats outputs.",
       "properties": {
         "action": {
-          "$ref": "#/$defs/WatchdogAction"
+          "$ref": "#/$defs/WatchdogAction",
+          "description": "Configured advisory action (`warn`, etc.)."
         },
         "confidence_notes": {
+          "description": "Confidence notes explaining degraded or partial telemetry coverage.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "enabled": {
+          "description": "Whether the watchdog is enabled for this run.",
           "type": "boolean"
         },
         "grace_period_seconds": {
+          "description": "Configured startup grace period in seconds before idle warnings fire.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "message": {
+          "description": "Human-readable summary of the overall watchdog verdict.",
           "type": "string"
         },
         "observations": {
+          "description": "Per-resource observations evaluated in this snapshot.",
           "items": {
             "$ref": "#/$defs/WatchdogObservation"
           },
           "type": "array"
         },
         "status": {
-          "$ref": "#/$defs/WatchdogStatus"
+          "$ref": "#/$defs/WatchdogStatus",
+          "description": "Overall status aggregated across resource observations."
         },
         "telemetry_coverage": {
+          "description": "Collector coverage summaries backing the evaluation.",
           "items": {
             "$ref": "#/$defs/CollectorCoverageSummary"
           },
@@ -2367,13 +2654,28 @@
     },
     "WatchdogStatus": {
       "description": "Status of the advisory idle-resource watchdog.",
-      "enum": [
-        "ok",
-        "warning",
-        "pending",
-        "unavailable"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "Observed resource utilization is active or no warning occurred.",
+          "type": "string"
+        },
+        {
+          "const": "warning",
+          "description": "Sustained low utilization crossed the configured watchdog threshold.",
+          "type": "string"
+        },
+        {
+          "const": "pending",
+          "description": "Job is not yet running, still within its grace period, or collecting history.",
+          "type": "string"
+        },
+        {
+          "const": "unavailable",
+          "description": "Telemetry is missing or incomplete for an allocation-wide conclusion.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/stats.schema.json",
@@ -2388,9 +2690,11 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "Optional `sacct` accounting snapshot when `--accounting` was requested."
     },
     "attempt": {
+      "description": "Current requeue attempt number recorded in runtime state, when available.",
       "format": "uint32",
       "minimum": 0,
       "type": [
@@ -2399,6 +2703,7 @@
       ]
     },
     "available": {
+      "description": "Whether any step, GPU, or CPU metrics were available for the job.",
       "type": "boolean"
     },
     "first_failure": {
@@ -2409,7 +2714,8 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "First observed service failure from runtime state, if any."
     },
     "host_facts": {
       "anyOf": [
@@ -2419,24 +2725,29 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "Optional allowlisted hardware and runtime facts from `host.json`."
     },
     "is_resume": {
+      "description": "Whether this execution resumed from an earlier checkpoint/requeue attempt.",
       "type": [
         "boolean",
         "null"
       ]
     },
     "job_id": {
+      "description": "Tracked or queried Slurm/local job identifier.",
       "type": "string"
     },
     "metrics_dir": {
+      "description": "Resolved job-local metrics directory inspected for sampler files.",
       "type": [
         "string",
         "null"
       ]
     },
     "notes": {
+      "description": "Non-fatal diagnostic, warning, and sampler notes collected while building the snapshot.",
       "items": {
         "type": "string"
       },
@@ -2450,9 +2761,11 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "Optional per-phase boundary-clipped telemetry report when `--by-phase` was requested."
     },
     "reason": {
+      "description": "Explanation when no runtime metrics were available.",
       "type": [
         "string",
         "null"
@@ -2466,9 +2779,11 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "Submission record associated with the job, when tracked locally or in an archive."
     },
     "resume_dir": {
+      "description": "Checkpoint or resume directory recorded in runtime state, when configured.",
       "type": [
         "string",
         "null"
@@ -2482,7 +2797,8 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "Latest job-local sampler snapshot, when sampler metadata exists."
     },
     "sampling_adequacy": {
       "anyOf": [
@@ -2495,7 +2811,8 @@
       ]
     },
     "scheduler": {
-      "$ref": "#/$defs/SchedulerStatus"
+      "$ref": "#/$defs/SchedulerStatus",
+      "description": "Scheduler or archive-derived job status snapshot."
     },
     "schema_version": {
       "const": 1,
@@ -2504,9 +2821,11 @@
       "type": "integer"
     },
     "source": {
+      "description": "Metrics data source label (such as `\"sampler\"`, `\"sampler+sstat\"`, `\"sstat\"`, or `\"archive\"`).",
       "type": "string"
     },
     "steps": {
+      "description": "Observed Slurm step metrics from the sampler or live `sstat` fallback.",
       "items": {
         "$ref": "#/$defs/StepStats"
       },
@@ -2520,7 +2839,8 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "Optional deterministic run-level telemetry rollup when `--summary` was requested."
     },
     "watchdog": {
       "anyOf": [
@@ -2530,7 +2850,8 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "Stall/idle watchdog assessment derived from observed telemetry and state."
     }
   },
   "required": [

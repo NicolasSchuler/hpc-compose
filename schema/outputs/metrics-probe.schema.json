@@ -1,15 +1,19 @@
 {
   "$defs": {
     "MetricsProbeCapabilities": {
+      "description": "Host capability probe outcomes across native telemetry interfaces.",
       "properties": {
         "nvml": {
-          "$ref": "#/$defs/NvmlCapability"
+          "$ref": "#/$defs/NvmlCapability",
+          "description": "Availability and supported event mask of dynamic NVML (`libnvidia-ml.so.1`)."
         },
         "perf_event_open": {
-          "$ref": "#/$defs/PerfEventOpenCapability"
+          "$ref": "#/$defs/PerfEventOpenCapability",
+          "description": "Availability and permissions of Linux `perf_event_open` hardware counters."
         },
         "tracepoints": {
-          "$ref": "#/$defs/TracepointCapability"
+          "$ref": "#/$defs/TracepointCapability",
+          "description": "Visibility and permissions of kernel tracepoints and unprivileged eBPF."
         }
       },
       "required": [
@@ -20,6 +24,7 @@
       "type": "object"
     },
     "MetricsProbeMeasurements": {
+      "description": "Sample probe measurements captured from available native collectors.",
       "properties": {
         "nvidia_smi": {
           "anyOf": [
@@ -29,7 +34,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional one-shot `nvidia-smi` latency comparison measurement."
         },
         "nvml": {
           "anyOf": [
@@ -39,7 +45,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Per-device NVML query sample, when NVML initialized successfully."
         },
         "perf": {
           "anyOf": [
@@ -49,26 +56,46 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Hardware counter sample from `perf_event_open`, when available."
         }
       },
       "type": "object"
     },
     "MetricsProbeRecommendation": {
-      "enum": [
-        "perf_only",
-        "perf_nvml_polling",
-        "admin_required_for_ebpf",
-        "not_viable"
-      ],
-      "type": "string"
+      "description": "Recommended native telemetry collection mode derived from host capabilities.",
+      "oneOf": [
+        {
+          "const": "perf_only",
+          "description": "Only `perf_event_open` hardware counters are viable without extra privileges.",
+          "type": "string"
+        },
+        {
+          "const": "perf_nvml_polling",
+          "description": "Both `perf_event_open` and dynamic NVML polling are available.",
+          "type": "string"
+        },
+        {
+          "const": "admin_required_for_ebpf",
+          "description": "Tracing infrastructure exists, but elevated privileges are required for eBPF/tracepoints.",
+          "type": "string"
+        },
+        {
+          "const": "not_viable",
+          "description": "Neither native hardware counters nor tracing interfaces are viable on this host.",
+          "type": "string"
+        }
+      ]
     },
     "NvidiaSmiComparison": {
+      "description": "One-shot latency and exit status comparison for invoking `nvidia-smi`.",
       "properties": {
         "available": {
+          "description": "Whether `nvidia-smi` ran and exited with status 0.",
           "type": "boolean"
         },
         "elapsed_ns": {
+          "description": "Wall-clock duration of the `nvidia-smi` invocation in nanoseconds.",
           "format": "uint128",
           "minimum": 0,
           "type": [
@@ -77,12 +104,14 @@
           ]
         },
         "note": {
+          "description": "Failure detail or captured stderr/stdout when `nvidia-smi` did not succeed.",
           "type": [
             "string",
             "null"
           ]
         },
         "status": {
+          "description": "Process exit code returned by `nvidia-smi`, if it exited normally.",
           "format": "int32",
           "type": [
             "integer",
@@ -96,11 +125,14 @@
       "type": "object"
     },
     "NvmlCapability": {
+      "description": "Availability and event-registration capabilities of dynamic NVML.",
       "properties": {
         "available": {
+          "description": "Whether `libnvidia-ml.so.1` loaded and `nvmlInit_v2` succeeded.",
           "type": "boolean"
         },
         "device_count": {
+          "description": "Number of GPUs reported by `nvmlDeviceGetCount_v2`, when available.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -109,15 +141,18 @@
           ]
         },
         "library": {
+          "description": "Shared library soname attempted for dynamic loading.",
           "type": "string"
         },
         "note": {
+          "description": "Human-readable status or failure explanation.",
           "type": [
             "string",
             "null"
           ]
         },
         "supported_event_mask": {
+          "description": "Bitmask of NVML event types accepted by `nvmlDeviceRegisterEvents`.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -126,6 +161,7 @@
           ]
         },
         "supported_event_names": {
+          "description": "Human-readable names corresponding to bits set in `supported_event_mask`.",
           "items": {
             "type": "string"
           },
@@ -140,13 +176,16 @@
       "type": "object"
     },
     "NvmlDeviceMeasurement": {
+      "description": "One GPU's query measurements collected directly through NVML.",
       "properties": {
         "index": {
+          "description": "Zero-based NVML device index.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "memory_total_bytes": {
+          "description": "Reported total GPU memory capacity in bytes, when supported.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -155,6 +194,7 @@
           ]
         },
         "memory_used_bytes": {
+          "description": "Reported allocated GPU memory in bytes, when supported.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -163,12 +203,14 @@
           ]
         },
         "note": {
+          "description": "Semicolon-separated non-fatal query warnings for individual NVML calls.",
           "type": [
             "string",
             "null"
           ]
         },
         "power_draw_mw": {
+          "description": "Instantaneous GPU power draw in milliwatts, when supported.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -177,6 +219,7 @@
           ]
         },
         "process_count": {
+          "description": "Number of running compute processes reported on the device, when supported.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -185,6 +228,7 @@
           ]
         },
         "total_energy_consumption_mj": {
+          "description": "Cumulative GPU energy counter in millijoules, when supported.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -193,6 +237,7 @@
           ]
         },
         "utilization_gpu_percent": {
+          "description": "Reported GPU compute utilization percentage, when supported.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -201,6 +246,7 @@
           ]
         },
         "utilization_memory_percent": {
+          "description": "Reported GPU memory controller utilization percentage, when supported.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -215,8 +261,10 @@
       "type": "object"
     },
     "NvmlMeasurement": {
+      "description": "Collection of per-device NVML probe readings.",
       "properties": {
         "devices": {
+          "description": "Measurements queried for each NVML device index.",
           "items": {
             "$ref": "#/$defs/NvmlDeviceMeasurement"
           },
@@ -229,11 +277,14 @@
       "type": "object"
     },
     "PerfEventOpenCapability": {
+      "description": "Availability and diagnostic metadata for Linux `perf_event_open`.",
       "properties": {
         "available": {
+          "description": "Whether grouped hardware CPU cycle and instruction counters could be opened.",
           "type": "boolean"
         },
         "errno": {
+          "description": "Raw OS `errno` returned when opening or reading counters failed.",
           "format": "int32",
           "type": [
             "integer",
@@ -241,18 +292,21 @@
           ]
         },
         "errno_name": {
+          "description": "Symbolic POSIX `errno` name (such as `\"EACCES\"` or `\"EPERM\"`), when recognized.",
           "type": [
             "string",
             "null"
           ]
         },
         "note": {
+          "description": "Human-readable status or remediation note.",
           "type": [
             "string",
             "null"
           ]
         },
         "perf_event_paranoid": {
+          "description": "Value read from `/proc/sys/kernel/perf_event_paranoid`, if readable.",
           "type": [
             "string",
             "null"
@@ -265,23 +319,28 @@
       "type": "object"
     },
     "PerfMeasurement": {
+      "description": "Hardware counter measurement captured over the synthetic probe workload.",
       "properties": {
         "cycles": {
+          "description": "User-space CPU cycles counted during the workload.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "elapsed_ns": {
+          "description": "Wall-clock elapsed time of the workload in nanoseconds.",
           "format": "uint128",
           "minimum": 0,
           "type": "integer"
         },
         "instructions": {
+          "description": "User-space retired instructions counted during the workload.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "ipc": {
+          "description": "Derived instructions per cycle (`instructions / cycles`), when `cycles > 0`.",
           "format": "double",
           "type": [
             "number",
@@ -289,16 +348,19 @@
           ]
         },
         "time_enabled_ns": {
+          "description": "Kernel `PERF_FORMAT_TOTAL_TIME_ENABLED` duration in nanoseconds.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "time_running_ns": {
+          "description": "Kernel `PERF_FORMAT_TOTAL_TIME_RUNNING` duration in nanoseconds.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "workload_iterations": {
+          "description": "Number of synthetic loop iterations executed during the measurement window.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -315,29 +377,35 @@
       "type": "object"
     },
     "TracepointCapability": {
+      "description": "Kernel tracepoint filesystem and unprivileged BPF visibility report.",
       "properties": {
         "available_events_readable": {
+          "description": "Whether `available_events` under `tracing_root` was readable.",
           "type": "boolean"
         },
         "note": {
+          "description": "Diagnostic explanation when tracefs or `available_events` could not be read.",
           "type": [
             "string",
             "null"
           ]
         },
         "selected_tracepoints": {
+          "description": "Probe results for representative syscall, block, and network tracepoints.",
           "items": {
             "$ref": "#/$defs/TracepointProbe"
           },
           "type": "array"
         },
         "tracing_root": {
+          "description": "Detected tracefs mount path (`/sys/kernel/tracing` or `/sys/kernel/debug/tracing`).",
           "type": [
             "string",
             "null"
           ]
         },
         "unprivileged_bpf_disabled": {
+          "description": "Value read from `/proc/sys/kernel/unprivileged_bpf_disabled`, if readable.",
           "type": [
             "string",
             "null"
@@ -351,11 +419,14 @@
       "type": "object"
     },
     "TracepointProbe": {
+      "description": "Visibility probe result for one kernel tracepoint event.",
       "properties": {
         "available": {
+          "description": "Whether the tracepoint appeared in `available_events` or had a readable event ID.",
           "type": "boolean"
         },
         "id": {
+          "description": "Numeric tracepoint event ID parsed from `events/<name>/id`, if readable.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -364,9 +435,11 @@
           ]
         },
         "name": {
+          "description": "Tracepoint path relative to `events/` (such as `\"syscalls/sys_enter_read\"`).",
           "type": "string"
         },
         "note": {
+          "description": "Diagnostic note when the tracepoint was not accessible.",
           "type": [
             "string",
             "null"
@@ -385,26 +458,32 @@
   "description": "Top-level report produced by `hpc-compose metrics-probe`.",
   "properties": {
     "capabilities": {
-      "$ref": "#/$defs/MetricsProbeCapabilities"
+      "$ref": "#/$defs/MetricsProbeCapabilities",
+      "description": "Detected host capability results across `perf`, NVML, and tracepoints."
     },
     "duration_seconds": {
+      "description": "Configured synthetic workload duration in seconds.",
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
     },
     "generated_at_unix": {
+      "description": "Unix timestamp in seconds when the probe completed.",
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
     },
     "measurements": {
-      "$ref": "#/$defs/MetricsProbeMeasurements"
+      "$ref": "#/$defs/MetricsProbeMeasurements",
+      "description": "Sample measurements gathered from available probe backends."
     },
     "recommendation": {
-      "$ref": "#/$defs/MetricsProbeRecommendation"
+      "$ref": "#/$defs/MetricsProbeRecommendation",
+      "description": "Recommended native metrics collection strategy for this host."
     },
     "schema_version": {
       "const": 1,
+      "description": "Schema version of the probe report.",
       "format": "uint32",
       "minimum": 0,
       "type": "integer"

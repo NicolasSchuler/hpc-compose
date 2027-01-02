@@ -4,15 +4,18 @@
       "description": "One value-level difference.",
       "properties": {
         "left": {
+          "description": "Formatted value on the left (baseline) side, or `None` when absent.",
           "type": [
             "string",
             "null"
           ]
         },
         "path": {
+          "description": "Dotted field path identifying the differing attribute.",
           "type": "string"
         },
         "right": {
+          "description": "Formatted value on the right (candidate) side, or `None` when absent.",
           "type": [
             "string",
             "null"
@@ -34,6 +37,7 @@
       "type": "string"
     },
     "config_changes": {
+      "description": "Differences across effective Compose configuration fields.",
       "items": {
         "$ref": "#/$defs/JobDiffChange"
       },
@@ -44,25 +48,27 @@
       "type": "string"
     },
     "notes": {
+      "description": "Advisory notes explaining normalization or redaction boundaries.",
       "items": {
         "type": "string"
       },
       "type": "array"
     },
     "redacted_uncomparable_count": {
-      "description": "Count of fields omitted from comparison because they were redacted or\nstripped when the archived run was exported (`FEAT-25`).",
+      "description": "Count of fields omitted from comparison because they were redacted or\nstripped when the archived run was exported.",
       "format": "uint",
       "minimum": 0,
       "type": "integer"
     },
     "redacted_uncomparable_paths": {
-      "description": "Paths of fields omitted from comparison because they were redacted or\nstripped in the archive snapshot (`FEAT-25`).",
+      "description": "Paths of fields omitted from comparison because they were redacted or\nstripped in the archive snapshot.",
       "items": {
         "type": "string"
       },
       "type": "array"
     },
     "resource_changes": {
+      "description": "Differences across top-level and per-service resource fields.",
       "items": {
         "$ref": "#/$defs/JobDiffChange"
       },
@@ -75,6 +81,7 @@
       "type": "integer"
     },
     "submitted_at": {
+      "description": "Unix timestamp (seconds) when the baseline tracked job was submitted.",
       "format": "uint64",
       "minimum": 0,
       "type": "integer"

@@ -5,6 +5,7 @@
       "properties": {
         "copied_relative_paths": {
           "default": [],
+          "description": "Payload-relative paths copied into this bundle.",
           "items": {
             "type": "string"
           },
@@ -12,6 +13,7 @@
         },
         "declared_source_patterns": {
           "default": [],
+          "description": "Source glob or path patterns declared for this bundle.",
           "items": {
             "type": "string"
           },
@@ -19,6 +21,7 @@
         },
         "matched_source_paths": {
           "default": [],
+          "description": "Container source paths matched during teardown collection.",
           "items": {
             "type": "string"
           },
@@ -26,6 +29,7 @@
         },
         "warnings": {
           "default": [],
+          "description": "Non-fatal warnings recorded while collecting this bundle.",
           "items": {
             "type": "string"
           },
@@ -38,14 +42,17 @@
       "description": "Verification summary for one exported artifact bundle.",
       "properties": {
         "checksum_path": {
+          "description": "Path to the verified `_hpc-compose/bundles/<name>.sha256` sidecar.",
           "type": "string"
         },
         "files_verified": {
+          "description": "Number of checksummed files verified in this bundle.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
         },
         "name": {
+          "description": "Verified artifact bundle name.",
           "type": "string"
         },
         "trust": {
@@ -56,7 +63,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional detached-signature trust evaluation report for this bundle."
         }
       },
       "required": [
@@ -70,24 +78,29 @@
       "description": "One exported artifact entry captured in provenance output.",
       "properties": {
         "entry_type": {
+          "description": "Entry kind (`file`, `directory`, or `symlink`).",
           "type": "string"
         },
         "link_target": {
+          "description": "Raw link target path for symbolic links.",
           "type": [
             "string",
             "null"
           ]
         },
         "relative_path": {
+          "description": "Bundle-relative path of the exported entry.",
           "type": "string"
         },
         "sha256": {
+          "description": "Lowercase hex SHA-256 digest for regular files.",
           "type": [
             "string",
             "null"
           ]
         },
         "size_bytes": {
+          "description": "File size in bytes for regular files.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -106,45 +119,55 @@
       "description": "Result of copying tracked artifacts into the configured export directory.",
       "properties": {
         "bundles": {
+          "description": "Per-bundle export summaries.",
           "items": {
             "$ref": "#/$defs/BundleExportReport"
           },
           "type": "array"
         },
         "export_dir": {
+          "description": "Resolved export root directory where artifacts were published.",
           "type": "string"
         },
         "exported_paths": {
+          "description": "All destination paths published across the selected bundles.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "manifest": {
-          "$ref": "#/$defs/ArtifactManifest"
+          "$ref": "#/$defs/ArtifactManifest",
+          "description": "Parsed teardown artifact manifest."
         },
         "manifest_path": {
+          "description": "Path to the teardown artifact manifest read for export.",
           "type": "string"
         },
         "payload_dir": {
+          "description": "Path to the tracked payload directory read for export.",
           "type": "string"
         },
         "record": {
-          "$ref": "#/$defs/PublicSubmission"
+          "$ref": "#/$defs/PublicSubmission",
+          "description": "Tracked submission record whose artifacts were exported."
         },
         "selected_bundles": {
+          "description": "Ordered bundle names selected for this export run.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "tarball_paths": {
+          "description": "Paths to `.tar.gz` archives generated when `--tarball` is enabled.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "warnings": {
+          "description": "Non-fatal warnings accumulated during collection and export.",
           "items": {
             "type": "string"
           },
@@ -170,6 +193,7 @@
       "properties": {
         "attempt": {
           "default": null,
+          "description": "Resume attempt index recorded in the manifest, if available.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -182,16 +206,20 @@
             "$ref": "#/$defs/ArtifactBundleManifest"
           },
           "default": {},
+          "description": "Named artifact bundles keyed by bundle name.",
           "type": "object"
         },
         "collect_policy": {
+          "description": "Artifact collection policy active during teardown (`always`, `on_success`, etc.).",
           "type": "string"
         },
         "collected_at": {
+          "description": "RFC 3339 timestamp when teardown collected the artifacts.",
           "type": "string"
         },
         "copied_relative_paths": {
           "default": [],
+          "description": "Legacy top-level payload-relative copied paths when named bundles are absent.",
           "items": {
             "type": "string"
           },
@@ -199,6 +227,7 @@
         },
         "declared_source_patterns": {
           "default": [],
+          "description": "Legacy top-level source patterns when named bundles are absent.",
           "items": {
             "type": "string"
           },
@@ -212,23 +241,28 @@
             ]
           },
           "default": {},
+          "description": "Compute-node SHA-256 digests recorded at teardown, keyed by payload-relative path.",
           "type": "object"
         },
         "is_resume": {
           "default": null,
+          "description": "Whether the recorded attempt was a resumed run.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "job_id": {
+          "description": "Tracked job identifier that produced the artifacts.",
           "type": "string"
         },
         "job_outcome": {
+          "description": "Recorded job outcome at artifact collection time.",
           "type": "string"
         },
         "matched_source_paths": {
           "default": [],
+          "description": "Legacy top-level matched container source paths when named bundles are absent.",
           "items": {
             "type": "string"
           },
@@ -236,6 +270,7 @@
         },
         "resume_dir": {
           "default": null,
+          "description": "Persistent resume directory used by the run, if configured.",
           "type": [
             "string",
             "null"
@@ -243,12 +278,14 @@
         },
         "schema_version": {
           "default": 1,
+          "description": "Artifact manifest schema version.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "warnings": {
           "default": [],
+          "description": "Non-fatal warnings recorded during artifact collection.",
           "items": {
             "type": "string"
           },
@@ -267,15 +304,18 @@
       "description": "Offline verification report returned by [`verify_exported_artifacts_with_trust`].",
       "properties": {
         "bundles": {
+          "description": "Per-bundle verification results.",
           "items": {
             "$ref": "#/$defs/ArtifactBundleVerifyEntry"
           },
           "type": "array"
         },
         "export_dir": {
+          "description": "Root export directory that was verified.",
           "type": "string"
         },
         "verified": {
+          "description": "Whether all selected bundles passed checksum and trust verification.",
           "type": "boolean"
         }
       },
@@ -290,27 +330,33 @@
       "description": "Export result for one artifact bundle.",
       "properties": {
         "checksum_path": {
+          "description": "Path to the written `_hpc-compose/bundles/<name>.sha256` checksum sidecar.",
           "type": "string"
         },
         "export_dir": {
+          "description": "Destination directory where this bundle's files were published.",
           "type": "string"
         },
         "exported_paths": {
+          "description": "Destination paths published for this bundle.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "files": {
+          "description": "Per-entry metadata and digests captured for exported payload files.",
           "items": {
             "$ref": "#/$defs/ArtifactEntryMetadata"
           },
           "type": "array"
         },
         "name": {
+          "description": "Exported artifact bundle name.",
           "type": "string"
         },
         "provenance_path": {
+          "description": "Path to the written `_hpc-compose/bundles/<name>.json` provenance file.",
           "type": "string"
         },
         "signature_path": {
@@ -328,18 +374,21 @@
           ]
         },
         "tarball_path": {
+          "description": "Path to the `.tar.gz` archive when `--tarball` is enabled.",
           "type": [
             "string",
             "null"
           ]
         },
         "tarball_sha256": {
+          "description": "Lowercase hex SHA-256 digest of the `.tar.gz` archive when generated.",
           "type": [
             "string",
             "null"
           ]
         },
         "warnings": {
+          "description": "Non-fatal warnings recorded for this bundle.",
           "items": {
             "type": "string"
           },
@@ -496,18 +545,22 @@
       "description": "Parent-child lineage edge stored on a tracked submission record.",
       "properties": {
         "parent_compose_file": {
+          "description": "Primary Compose file path of the parent submission, when known.",
           "type": [
             "string",
             "null"
           ]
         },
         "parent_job_id": {
+          "description": "Immediate predecessor job identifier.",
           "type": "string"
         },
         "relation": {
-          "$ref": "#/$defs/LineageRelation"
+          "$ref": "#/$defs/LineageRelation",
+          "description": "Relationship linking this job to its predecessor (`resume`, `rerun`, or `derived`)."
         },
         "root_job_id": {
+          "description": "Original root job identifier at the start of the lineage chain.",
           "type": "string"
         }
       },
@@ -726,9 +779,11 @@
       "description": "Parsed requested allocation walltime persisted with a tracked record.",
       "properties": {
         "original": {
+          "description": "Original Slurm walltime string from the Compose specification (e.g. `02:00:00`).",
           "type": "string"
         },
         "seconds": {
+          "description": "Parsed walltime duration in whole seconds.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

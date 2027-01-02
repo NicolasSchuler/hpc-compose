@@ -59,7 +59,7 @@
         },
         {
           "const": "unknown",
-          "description": "A kind produced by a newer (or older) tool version. Kept so that\n[`scan_cache`] never fails on a manifest it does not recognize and the\nentry still round-trips through deserialize/serialize.",
+          "description": "A kind produced by a newer (or older) tool version. Kept so that\n[`crate::cache::scan_cache`] never fails on a manifest it does not\nrecognize and the entry still round-trips through deserialize/serialize.",
           "type": "string"
         }
       ]
@@ -68,6 +68,7 @@
       "description": "Metadata stored next to a cached artifact.",
       "properties": {
         "artifact_path": {
+          "description": "On-disk path of the cached artifact file or staged directory.",
           "type": "string"
         },
         "base_content_digest": {
@@ -78,6 +79,7 @@
           ]
         },
         "cache_key": {
+          "description": "Deterministic content-addressed cache key for the artifact.",
           "type": "string"
         },
         "content_digest": {
@@ -88,34 +90,41 @@
           ]
         },
         "created_at": {
+          "description": "Unix epoch timestamp (seconds) when the manifest was first written.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "force_rebuild_due_to_mounts": {
+          "description": "Whether unhashable `prepare.mounts` required rebuilding on every prepare.",
           "type": "boolean"
         },
         "kind": {
-          "$ref": "#/$defs/CacheEntryKind"
+          "$ref": "#/$defs/CacheEntryKind",
+          "description": "Category of cached artifact tracked by this sidecar manifest."
         },
         "last_used_at": {
+          "description": "Unix epoch timestamp (seconds) when the artifact was most recently used.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "prepare_commands": {
+          "description": "Legacy placeholder kept in the wire format; always cleared on read so\nolder sidecars cannot replay plaintext prepare commands.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "prepare_env": {
+          "description": "Legacy placeholder kept in the wire format; always cleared on read so\nolder sidecars cannot replay resolved prepare environment values.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "prepare_mounts": {
+          "description": "Legacy placeholder kept in the wire format; always cleared on read so\nolder sidecars cannot replay plaintext prepare mount specs.",
           "items": {
             "type": "string"
           },
@@ -129,12 +138,14 @@
           ]
         },
         "prepare_root": {
+          "description": "Whether the prepare recipe ran as root inside the build container.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "registry": {
+          "description": "Registry hostname extracted from a remote OCI source image, if any.",
           "type": [
             "string",
             "null"
@@ -155,15 +166,18 @@
           ]
         },
         "service_names": {
+          "description": "Names of services that reference this cached artifact.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "source_image": {
+          "description": "Original image reference, local image path, or staged input descriptor.",
           "type": "string"
         },
         "tool_version": {
+          "description": "Version of `hpc-compose` that created or last updated this manifest.",
           "type": "string"
         },
         "uri": {

@@ -24,7 +24,8 @@
       "description": "Status for one concrete artifact path produced or reused during prepare.",
       "properties": {
         "action": {
-          "$ref": "#/$defs/ArtifactAction"
+          "$ref": "#/$defs/ArtifactAction",
+          "description": "Whether the artifact was already present, reused from cache, or built."
         },
         "artifact_sha256": {
           "description": "Lowercase hex SHA-256 of the materialized artifact file on disk.",
@@ -41,12 +42,14 @@
           ]
         },
         "note": {
+          "description": "Optional human-readable explanation of cache reuse or rebuild reasons.",
           "type": [
             "string",
             "null"
           ]
         },
         "path": {
+          "description": "On-disk path of the materialized container artifact.",
           "type": "string"
         },
         "prepare_recipe_sha256": {
@@ -151,12 +154,15 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Base image artifact status when a remote base was imported before prepare."
         },
         "runtime_image": {
-          "$ref": "#/$defs/ArtifactStatus"
+          "$ref": "#/$defs/ArtifactStatus",
+          "description": "Final runtime image artifact status used to launch the service."
         },
         "service_name": {
+          "description": "Name of the prepared service.",
           "type": "string"
         }
       },
@@ -208,6 +214,7 @@
       "type": "integer"
     },
     "services": {
+      "description": "Per-service preparation outcomes in plan order.",
       "items": {
         "$ref": "#/$defs/ServicePrepareResult"
       },

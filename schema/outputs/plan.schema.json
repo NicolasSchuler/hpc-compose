@@ -6,6 +6,7 @@
       "properties": {
         "paths": {
           "default": [],
+          "description": "Container or `/hpc-compose/job`-relative paths included in this bundle.",
           "items": {
             "type": "string"
           },
@@ -43,11 +44,13 @@
             "$ref": "#/$defs/ArtifactBundleSpec"
           },
           "default": {},
+          "description": "Named artifact bundles keyed by bundle identifier.",
           "type": "object"
         },
         "collect": {
           "$ref": "#/$defs/ArtifactCollectPolicy",
-          "default": "always"
+          "default": "always",
+          "description": "Exit condition controlling when artifacts are exported (`always`, `on_success`, `on_failure`)."
         },
         "digest_timeout": {
           "anyOf": [
@@ -58,14 +61,17 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Optional walltime budget for teardown SHA-256 digest computation."
         },
         "digests": {
           "default": false,
+          "description": "Whether to compute SHA-256 digests for exported artifacts during teardown.",
           "type": "boolean"
         },
         "export_dir": {
           "default": null,
+          "description": "Shared destination directory where collected artifacts are exported.",
           "type": [
             "string",
             "null"
@@ -73,6 +79,7 @@
         },
         "paths": {
           "default": [],
+          "description": "Default artifact source paths collected under the implicit `default` bundle.",
           "items": {
             "type": "string"
           },
@@ -87,6 +94,7 @@
       "properties": {
         "directives": {
           "default": [],
+          "description": "Raw `#BB ` or `#DW ` burst-buffer directive lines emitted verbatim.",
           "items": {
             "type": "string"
           },
@@ -101,7 +109,8 @@
       "properties": {
         "runtime_cache": {
           "$ref": "#/$defs/RuntimeCacheCleanupPolicy",
-          "default": "never"
+          "default": "never",
+          "description": "Teardown cleanup policy for per-job container runtime caches."
         }
       },
       "type": "object"
@@ -292,12 +301,15 @@
       "properties": {
         "kind": {
           "$ref": "#/$defs/HfStageKind",
-          "default": "model"
+          "default": "model",
+          "description": "Repository kind (`model` or `dataset`)."
         },
         "repo": {
+          "description": "HuggingFace repository identifier in `org/name` format.",
           "type": "string"
         },
         "revision": {
+          "description": "Immutable commit SHA or pinned revision tag to download.",
           "type": "string"
         }
       },
@@ -312,13 +324,15 @@
       "description": "Host MPI installation bindings injected into a containerized MPI service.",
       "properties": {
         "bind_paths": {
+          "description": "Bind-mount specifications exposing host MPI libraries into the container.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "env": {
-          "$ref": "#/$defs/EnvironmentSpec"
+          "$ref": "#/$defs/EnvironmentSpec",
+          "description": "Extra environment variables exported to wire host MPI libraries inside the container."
         }
       },
       "type": "object"
@@ -424,15 +438,18 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Scheduler dependency condition applied to `id` (defaults to `afterok`)."
         },
         "id": {
+          "description": "Upstream Slurm job ID or array task ID (`12345` or `12345_7`).",
           "type": [
             "string",
             "null"
           ]
         },
         "singleton": {
+          "description": "Whether to require Slurm `singleton` execution per job name.",
           "type": "boolean"
         }
       },
@@ -479,6 +496,7 @@
       "properties": {
         "collectors": {
           "default": [],
+          "description": "Explicit list of collectors to run (`gpu`, `slurm`, `cpu`); empty uses allocation-aware defaults.",
           "items": {
             "$ref": "#/$defs/MetricsCollector"
           },
@@ -486,6 +504,7 @@
         },
         "enabled": {
           "default": null,
+          "description": "Whether runtime telemetry sampling is enabled (defaults to `true` when block is present).",
           "type": [
             "boolean",
             "null"
@@ -500,7 +519,8 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Sampling interval between consecutive telemetry probes (defaults to `5s`)."
         }
       },
       "type": "object"
@@ -510,6 +530,7 @@
       "description": "First-class MPI launch configuration for one service step.",
       "properties": {
         "expected_ranks": {
+          "description": "Expected total MPI rank count validated against resolved step task geometry.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -525,7 +546,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional host MPI bind mounts and environment overrides injected into containers."
         },
         "implementation": {
           "anyOf": [
@@ -535,7 +557,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Explicit MPI implementation family override used for diagnostics."
         },
         "profile": {
           "anyOf": [
@@ -545,10 +568,12 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional high-level MPI compatibility profile (`openmpi`, `mpich`, `intel_mpi`)."
         },
         "type": {
-          "$ref": "#/$defs/MpiType"
+          "$ref": "#/$defs/MpiType",
+          "description": "Exact Slurm `srun --mpi=<type>` plugin token (for example `pmix` or `pmi2`)."
         }
       },
       "required": [
@@ -625,12 +650,14 @@
       "description": "Top-level `slurm.notify` email notification configuration.",
       "properties": {
         "on": {
+          "description": "Lifecycle events passed to Slurm `--mail-type` (defaults to `[end, fail]`).",
           "items": {
             "$ref": "#/$defs/NotifyEvent"
           },
           "type": "array"
         },
         "to": {
+          "description": "Email address passed to Slurm `--mail-user`.",
           "type": "string"
         }
       },
@@ -709,11 +736,13 @@
       "description": "Descriptive tensor/pipeline parallelism geometry for one Slurm scope.\n\nThis is advisory metadata only. It emits no `#SBATCH`/`srun` flag and does\nnot change allocation or placement; it surfaces as the\n`HPC_COMPOSE_TP_SIZE`/`HPC_COMPOSE_PP_SIZE` launch-environment variables and\nis cross-checked against `gpus_per_node` at validation time.",
       "properties": {
         "pipeline": {
+          "description": "Pipeline-parallel degree (`>= 1`).",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "tensor": {
+          "description": "Tensor-parallel degree (`>= 1`).",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -765,7 +794,8 @@
       "description": "One declared semantic lifecycle phase under `slurm.phases`.",
       "properties": {
         "enter": {
-          "$ref": "#/$defs/PhaseTriggerSpec"
+          "$ref": "#/$defs/PhaseTriggerSpec",
+          "description": "Trigger condition that enters this phase."
         },
         "exit": {
           "anyOf": [
@@ -775,7 +805,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional explicit trigger condition that exits this phase."
         },
         "expect": {
           "anyOf": [
@@ -785,9 +816,11 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional target expected phase duration for progress estimation."
         },
         "expect_count": {
+          "description": "Expected number of occurrences when `repeat` is `true`.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -796,6 +829,7 @@
           ]
         },
         "expect_idle": {
+          "description": "Resources expected to be idle during this phase (`gpu`, `cpu`).",
           "items": {
             "$ref": "#/$defs/PhaseIdleResource"
           },
@@ -809,15 +843,19 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional minimum expected phase duration."
         },
         "name": {
+          "description": "Unique phase identifier (`[A-Za-z0-9_][A-Za-z0-9_-]{0,63}`).",
           "type": "string"
         },
         "repeat": {
+          "description": "Whether this phase may repeat multiple times in one run (e.g. per epoch).",
           "type": "boolean"
         },
         "track": {
+          "description": "Optional concurrent phase track name (defaults to `\"main\"`).",
           "type": [
             "string",
             "null"
@@ -831,7 +869,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional duration threshold after which a stall warning is surfaced."
         },
         "watchdog": {
           "anyOf": [
@@ -841,7 +880,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional per-phase idle-watchdog threshold overrides."
         }
       },
       "required": [
@@ -936,7 +976,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Per-phase CPU watchdog threshold override."
         },
         "gpu": {
           "anyOf": [
@@ -946,7 +987,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Per-phase GPU watchdog threshold override."
         }
       },
       "type": "object"
@@ -1155,6 +1197,7 @@
       "description": "Top-level `slurm.resume` configuration.",
       "properties": {
         "path": {
+          "description": "Shared absolute directory holding durable checkpoints across resumed runs.",
           "type": "string"
         }
       },
@@ -1214,11 +1257,13 @@
       "properties": {
         "backend": {
           "$ref": "#/$defs/RuntimeBackend",
-          "default": "pyxis"
+          "default": "pyxis",
+          "description": "Container or host execution backend (`pyxis`, `apptainer`, `singularity`, or `host`)."
         },
         "gpu": {
           "$ref": "#/$defs/RuntimeGpuPolicy",
-          "default": "auto"
+          "default": "auto",
+          "description": "GPU passthrough policy applied by container backends."
         },
         "isolation": {
           "anyOf": [
@@ -1228,7 +1273,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional container filesystem and user-namespace hardening settings."
         },
         "verify": {
           "anyOf": [
@@ -1238,7 +1284,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional container image verification policy (`runtime.verify`)."
         }
       },
       "type": "object"
@@ -1288,22 +1335,27 @@
       "description": "A plan with concrete runtime image paths for every service.",
       "properties": {
         "cache_dir": {
+          "description": "Shared cache root directory used for imported and prepared artifacts.",
           "type": "string"
         },
         "name": {
+          "description": "Application name derived from the spec or its parent directory.",
           "type": "string"
         },
         "ordered_services": {
+          "description": "Services in topological start order with concrete artifact paths.",
           "items": {
             "$ref": "#/$defs/RuntimeService"
           },
           "type": "array"
         },
         "runtime": {
-          "$ref": "#/$defs/RuntimeConfig"
+          "$ref": "#/$defs/RuntimeConfig",
+          "description": "Resolved container runtime backend and verification settings."
         },
         "slurm": {
-          "$ref": "#/$defs/SlurmConfig"
+          "$ref": "#/$defs/SlurmConfig",
+          "description": "Allocation-level Slurm configuration for the job."
         }
       },
       "required": [
@@ -1326,15 +1378,18 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional post-run output assertions for this service."
         },
         "depends_on": {
+          "description": "Normalized service startup/readiness/completion dependencies.",
           "items": {
             "$ref": "#/$defs/ServiceDependency"
           },
           "type": "array"
         },
         "environment": {
+          "description": "Resolved environment variable key-value pairs passed to the service.",
           "items": {
             "maxItems": 2,
             "minItems": 2,
@@ -1351,16 +1406,20 @@
           "type": "array"
         },
         "execution": {
-          "$ref": "#/$defs/ExecutionSpec"
+          "$ref": "#/$defs/ExecutionSpec",
+          "description": "Normalized command or entrypoint execution form."
         },
         "failure_policy": {
-          "$ref": "#/$defs/ServiceFailurePolicy"
+          "$ref": "#/$defs/ServiceFailurePolicy",
+          "description": "Normalized failure-handling policy applied when the service exits non-zero."
         },
         "name": {
+          "description": "Service name as declared under `services:`.",
           "type": "string"
         },
         "placement": {
-          "$ref": "#/$defs/ServicePlacement"
+          "$ref": "#/$defs/ServicePlacement",
+          "description": "Resolved node placement within the Slurm allocation."
         },
         "prepare": {
           "anyOf": [
@@ -1370,9 +1429,11 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional image preparation recipe materialized before job launch."
         },
         "read_only": {
+          "description": "Whether the container root filesystem is mounted read-only.",
           "type": "boolean"
         },
         "readiness": {
@@ -1383,30 +1444,37 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional readiness probe evaluated before downstream services start."
         },
         "runtime_image": {
+          "description": "Resolved container image artifact path (or host placeholder for host mode).",
           "type": "string"
         },
         "slurm": {
-          "$ref": "#/$defs/ServiceSlurmConfig"
+          "$ref": "#/$defs/ServiceSlurmConfig",
+          "description": "Per-service Slurm overrides and hooks."
         },
         "source": {
-          "$ref": "#/$defs/ImageSource"
+          "$ref": "#/$defs/ImageSource",
+          "description": "Origin of the base image (remote OCI reference, local artifact, or host)."
         },
         "volumes": {
+          "description": "Normalized bind-mount specifications (`src:dst[:mode]`).",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "working_dir": {
+          "description": "Optional working directory inside the container or host step.",
           "type": [
             "string",
             "null"
           ]
         },
         "wrap": {
+          "description": "Optional command wrapper prefix argv prepended to the service command.",
           "items": {
             "type": "string"
           },
@@ -1435,21 +1503,25 @@
       "description": "Opt-in container verification policy (`runtime.verify`).",
       "properties": {
         "at_launch": {
+          "description": "Re-verify materialized container artifact digests at launch time.",
           "type": "boolean"
         },
         "cert_identity": {
+          "description": "Expected certificate identity for keyless OIDC `cosign` verification.",
           "type": [
             "string",
             "null"
           ]
         },
         "cert_oidc_issuer": {
+          "description": "Expected OIDC issuer URL for keyless `cosign` verification.",
           "type": [
             "string",
             "null"
           ]
         },
         "key": {
+          "description": "Public key path or `allowed_signers` path for offline verification.",
           "type": [
             "string",
             "null"
@@ -1457,13 +1529,16 @@
         },
         "method": {
           "$ref": "#/$defs/RuntimeVerifyMethod",
-          "default": "auto"
+          "default": "auto",
+          "description": "Verification mechanism (`auto`, `digest`, `ssh_sig`, `cosign`, or `apptainer`)."
         },
         "policy": {
           "$ref": "#/$defs/ContainerTrustPolicy",
-          "default": "off"
+          "default": "off",
+          "description": "Enforcement mode (`off`, `warn`, `base`, or `strict`)."
         },
         "require_digest": {
+          "description": "Whether remote OCI references must include an immutable `@sha256:` digest pin.",
           "type": [
             "boolean",
             "null"
@@ -1527,18 +1602,22 @@
       "description": "Top-level scratch configuration.",
       "properties": {
         "base": {
+          "description": "Host base directory under which per-job scratch directories are created.",
           "type": "string"
         },
         "cleanup": {
           "$ref": "#/$defs/ScratchCleanupPolicy",
-          "default": "always"
+          "default": "always",
+          "description": "Cleanup policy applied to scratch directories during batch teardown."
         },
         "mount": {
+          "description": "Absolute mount path inside service containers where scratch is exposed.",
           "type": "string"
         },
         "scope": {
           "$ref": "#/$defs/ScratchScope",
-          "default": "node_local"
+          "default": "node_local",
+          "description": "Whether scratch storage is node-local or shared across allocation nodes."
         }
       },
       "required": [
@@ -1568,6 +1647,7 @@
       "properties": {
         "artifacts_contain": {
           "default": null,
+          "description": "Artifact glob pattern that must match at least one produced file under `/hpc-compose/job`.",
           "type": [
             "string",
             "null"
@@ -1575,6 +1655,7 @@
         },
         "exit_code": {
           "default": null,
+          "description": "Expected service exit code (`0..=255`).",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,
@@ -1592,7 +1673,8 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Upper bound on how long the service is allowed to run."
         }
       },
       "type": "object"
@@ -1601,7 +1683,8 @@
       "description": "A normalized service dependency edge.",
       "properties": {
         "condition": {
-          "$ref": "#/$defs/DependencyCondition"
+          "$ref": "#/$defs/DependencyCondition",
+          "description": "Readiness or lifecycle condition required from the upstream service."
         },
         "implicit": {
           "default": false,
@@ -1609,6 +1692,7 @@
           "type": "boolean"
         },
         "name": {
+          "description": "Name of the upstream service that must satisfy `condition`.",
           "type": "string"
         }
       },
@@ -1624,12 +1708,15 @@
       "properties": {
         "context": {
           "$ref": "#/$defs/ServiceHookContext",
-          "default": "host"
+          "default": "host",
+          "description": "Execution context (`host` only for event-driven hooks)."
         },
         "on": {
-          "$ref": "#/$defs/ServiceHookEvent"
+          "$ref": "#/$defs/ServiceHookEvent",
+          "description": "Failure-policy lifecycle event that triggers this hook."
         },
         "script": {
+          "description": "Shell script body executed when the event fires.",
           "type": "string"
         }
       },
@@ -1663,24 +1750,29 @@
       "description": "Normalized per-service failure policy with defaults resolved.",
       "properties": {
         "backoff": {
+          "description": "Backoff delay between restart attempts in seconds (`0` unless `restart_on_failure`).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "max_restarts": {
+          "description": "Maximum total restarts permitted (`0` unless `restart_on_failure`).",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "max_restarts_in_window": {
+          "description": "Maximum restarts permitted within `window_seconds` (`0` unless `restart_on_failure`).",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "mode": {
-          "$ref": "#/$defs/ServiceFailureMode"
+          "$ref": "#/$defs/ServiceFailureMode",
+          "description": "Failure handling mode (`fail_job`, `ignore`, or `restart_on_failure`)."
         },
         "window": {
+          "description": "Rolling restart-window duration in seconds (`0` unless `restart_on_failure`).",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1708,10 +1800,12 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Optional delay before each restart attempt under `restart_on_failure`."
         },
         "max_restarts": {
           "default": null,
+          "description": "Optional maximum total restart count under `restart_on_failure`.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1721,6 +1815,7 @@
         },
         "max_restarts_in_window": {
           "default": null,
+          "description": "Optional maximum restarts allowed within `window` under `restart_on_failure`.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1730,7 +1825,8 @@
         },
         "mode": {
           "$ref": "#/$defs/ServiceFailureMode",
-          "default": "fail_job"
+          "default": "fail_job",
+          "description": "Failure handling mode (`fail_job`, `ignore`, or `restart_on_failure`)."
         },
         "window": {
           "anyOf": [
@@ -1741,7 +1837,8 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Optional rolling restart-window duration under `restart_on_failure`."
         }
       },
       "type": "object"
@@ -1890,10 +1987,12 @@
       "properties": {
         "allow_overlap": {
           "default": false,
+          "description": "Whether this service may overlap nodes assigned to other services.",
           "type": "boolean"
         },
         "exclude": {
           "default": null,
+          "description": "Optional 0-based node index/range expression excluded from selection.",
           "type": [
             "string",
             "null"
@@ -1901,6 +2000,7 @@
         },
         "node_count": {
           "default": null,
+          "description": "Number of allocation nodes assigned to this service.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1910,6 +2010,7 @@
         },
         "node_percent": {
           "default": null,
+          "description": "Percentage (`1..=100`) of allocation nodes assigned to this service.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1919,6 +2020,7 @@
         },
         "node_range": {
           "default": null,
+          "description": "Explicit 0-based allocation node index or range expression (for example `\"0\"` or `\"1-3\"`).",
           "type": [
             "string",
             "null"
@@ -1926,6 +2028,7 @@
         },
         "share_with": {
           "default": null,
+          "description": "Name of another service whose resolved node set this service shares.",
           "type": [
             "string",
             "null"
@@ -1933,6 +2036,7 @@
         },
         "start_index": {
           "default": null,
+          "description": "Optional 0-based starting node index used with `node_count` or `node_percent`.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1949,6 +2053,7 @@
       "properties": {
         "enabled": {
           "default": null,
+          "description": "Explicit opt-in or opt-out for mounting job-level scratch into this service.",
           "type": [
             "boolean",
             "null"
@@ -1963,6 +2068,7 @@
       "properties": {
         "cpu_bind": {
           "default": null,
+          "description": "Step CPU binding policy (`--cpu-bind`).",
           "type": [
             "string",
             "null"
@@ -1970,6 +2076,7 @@
         },
         "cpus_per_gpu": {
           "default": null,
+          "description": "Step CPUs per GPU (`--cpus-per-gpu`).",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1979,6 +2086,7 @@
         },
         "cpus_per_task": {
           "default": null,
+          "description": "Step CPUs per task (`--cpus-per-task`).",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1988,6 +2096,7 @@
         },
         "distribution": {
           "default": null,
+          "description": "Step task distribution policy (`--distribution`).",
           "type": [
             "string",
             "null"
@@ -1997,6 +2106,7 @@
           "additionalProperties": {
             "type": "string"
           },
+          "description": "Per-service host-side environment variables exported before `srun`.",
           "type": "object"
         },
         "epilogue": {
@@ -2008,10 +2118,12 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Optional epilogue hook run after the service exits."
         },
         "extra_srun_args": {
           "default": [],
+          "description": "Extra literal `srun` arguments appended to the step command.",
           "items": {
             "type": "string"
           },
@@ -2026,10 +2138,12 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Optional failure-handling policy declaration for this service."
         },
         "gpu_bind": {
           "default": null,
+          "description": "Step GPU binding policy (`--gpu-bind`).",
           "type": [
             "string",
             "null"
@@ -2037,6 +2151,7 @@
         },
         "gpus": {
           "default": null,
+          "description": "Step GPU count (`--gpus`).",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2046,6 +2161,7 @@
         },
         "gpus_per_node": {
           "default": null,
+          "description": "Step GPUs per node (`--gpus-per-node`).",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2055,6 +2171,7 @@
         },
         "gpus_per_task": {
           "default": null,
+          "description": "Step GPUs per task (`--gpus-per-task`).",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2064,6 +2181,7 @@
         },
         "gres": {
           "default": null,
+          "description": "Step generic resource request (`--gres`).",
           "type": [
             "string",
             "null"
@@ -2071,6 +2189,7 @@
         },
         "hint": {
           "default": null,
+          "description": "Step compute/memory hint (`--hint`).",
           "type": [
             "string",
             "null"
@@ -2078,6 +2197,7 @@
         },
         "hooks": {
           "default": [],
+          "description": "Optional event-driven hooks run on restart or window exhaustion.",
           "items": {
             "$ref": "#/$defs/ServiceEventHookSpec"
           },
@@ -2085,6 +2205,7 @@
         },
         "mem_bind": {
           "default": null,
+          "description": "Step memory binding policy (`--mem-bind`).",
           "type": [
             "string",
             "null"
@@ -2092,6 +2213,7 @@
         },
         "mem_per_gpu": {
           "default": null,
+          "description": "Step memory per GPU (`--mem-per-gpu`).",
           "type": [
             "string",
             "null"
@@ -2106,10 +2228,12 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Optional first-class MPI configuration for this step."
         },
         "nodes": {
           "default": null,
+          "description": "Explicit node count requested for this step (`--nodes`).",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2119,6 +2243,7 @@
         },
         "ntasks": {
           "default": null,
+          "description": "Step task count (`--ntasks`).",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2128,6 +2253,7 @@
         },
         "ntasks_per_node": {
           "default": null,
+          "description": "Step tasks per node (`--ntasks-per-node`).",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2143,7 +2269,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional descriptive tensor/pipeline parallelism geometry."
         },
         "placement": {
           "anyOf": [
@@ -2154,7 +2281,8 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Optional intra-allocation node placement selector."
         },
         "prologue": {
           "anyOf": [
@@ -2165,7 +2293,8 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Optional prologue hook run before the service starts."
         },
         "scratch": {
           "anyOf": [
@@ -2176,10 +2305,12 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Optional per-service scratch mount override."
         },
         "time_limit": {
           "default": null,
+          "description": "Advisory per-service walltime limit string or non-negative integer minutes.",
           "type": [
             "string",
             "null"
@@ -2193,14 +2324,17 @@
       "description": "First-class Slurm `--signal` early-warning configuration.",
       "properties": {
         "at": {
-          "$ref": "#/$defs/SpecDuration"
+          "$ref": "#/$defs/SpecDuration",
+          "description": "Lead time before the Slurm walltime limit (`1..=65535` seconds)."
         },
         "name": {
-          "$ref": "#/$defs/SignalName"
+          "$ref": "#/$defs/SignalName",
+          "description": "Early-warning POSIX signal delivered before walltime expiry."
         },
         "shell": {
           "$ref": "#/$defs/SignalShellTarget",
-          "default": "step"
+          "default": "step",
+          "description": "Delivery target (`step` directly or `batch` shell with forwarding trap)."
         }
       },
       "required": [
@@ -2265,6 +2399,7 @@
       "properties": {
         "account": {
           "default": null,
+          "description": "Slurm billing `--account`.",
           "type": [
             "string",
             "null"
@@ -2272,6 +2407,7 @@
         },
         "array": {
           "default": null,
+          "description": "Slurm job array specification (`--array`).",
           "type": [
             "string",
             "null"
@@ -2286,7 +2422,8 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Optional teardown artifact collection configuration."
         },
         "burst_buffer": {
           "anyOf": [
@@ -2297,10 +2434,12 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Optional site-specific burst-buffer directives."
         },
         "cache_dir": {
           "default": null,
+          "description": "Shared cache root directory visible to login and compute nodes.",
           "type": [
             "string",
             "null"
@@ -2308,6 +2447,7 @@
         },
         "chdir": {
           "default": null,
+          "description": "Slurm working directory (`--chdir`).",
           "type": [
             "string",
             "null"
@@ -2317,7 +2457,8 @@
           "$ref": "#/$defs/CleanupConfig",
           "default": {
             "runtime_cache": "never"
-          }
+          },
+          "description": "Per-job runtime-cache cleanup policy during teardown."
         },
         "complete_on": {
           "description": "Driver services whose joint successful completion ends the allocation cleanly.",
@@ -2331,6 +2472,7 @@
         },
         "constraint": {
           "default": null,
+          "description": "Node feature constraint expression (`--constraint`).",
           "type": [
             "string",
             "null"
@@ -2338,6 +2480,7 @@
         },
         "cpu_bind": {
           "default": null,
+          "description": "CPU binding policy (`--cpu-bind`).",
           "type": [
             "string",
             "null"
@@ -2345,6 +2488,7 @@
         },
         "cpus_per_gpu": {
           "default": null,
+          "description": "CPUs per GPU (`--cpus-per-gpu`).",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2354,6 +2498,7 @@
         },
         "cpus_per_task": {
           "default": null,
+          "description": "Requested CPUs per task (`--cpus-per-task`).",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2369,10 +2514,12 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Scheduler-level job dependency configuration (`--dependency`)."
         },
         "distribution": {
           "default": null,
+          "description": "Task distribution policy (`--distribution`).",
           "type": [
             "string",
             "null"
@@ -2390,10 +2537,12 @@
           "additionalProperties": {
             "type": "string"
           },
+          "description": "Host-side environment variables exported in the batch script.",
           "type": "object"
         },
         "error": {
           "default": null,
+          "description": "Batch stderr log pattern (`--error`).",
           "type": [
             "string",
             "null"
@@ -2408,6 +2557,7 @@
         },
         "gpu_bind": {
           "default": null,
+          "description": "GPU binding policy (`--gpu-bind`).",
           "type": [
             "string",
             "null"
@@ -2415,6 +2565,7 @@
         },
         "gpus": {
           "default": null,
+          "description": "Total GPU count (`--gpus`).",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2424,6 +2575,7 @@
         },
         "gpus_per_node": {
           "default": null,
+          "description": "GPUs per node (`--gpus-per-node`).",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2433,6 +2585,7 @@
         },
         "gpus_per_task": {
           "default": null,
+          "description": "GPUs per task (`--gpus-per-task`).",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2442,6 +2595,7 @@
         },
         "gres": {
           "default": null,
+          "description": "Generic resource request (`--gres`).",
           "type": [
             "string",
             "null"
@@ -2449,6 +2603,7 @@
         },
         "hint": {
           "default": null,
+          "description": "Slurm compute/memory hint (`--hint`).",
           "type": [
             "string",
             "null"
@@ -2456,6 +2611,7 @@
         },
         "job_name": {
           "default": null,
+          "description": "Explicit Slurm `--job-name` override.",
           "type": [
             "string",
             "null"
@@ -2463,6 +2619,7 @@
         },
         "licenses": {
           "default": null,
+          "description": "Slurm software `--licenses` request.",
           "type": [
             "string",
             "null"
@@ -2470,6 +2627,7 @@
         },
         "mem": {
           "default": null,
+          "description": "Requested memory per node (`--mem`).",
           "type": [
             "string",
             "null"
@@ -2477,6 +2635,7 @@
         },
         "mem_bind": {
           "default": null,
+          "description": "Memory binding policy (`--mem-bind`).",
           "type": [
             "string",
             "null"
@@ -2484,6 +2643,7 @@
         },
         "mem_per_gpu": {
           "default": null,
+          "description": "Memory per GPU (`--mem-per-gpu`).",
           "type": [
             "string",
             "null"
@@ -2498,10 +2658,12 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Optional runtime telemetry sampling configuration."
         },
         "nodes": {
           "default": null,
+          "description": "Requested allocation node count (`--nodes`).",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2518,10 +2680,12 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Optional Slurm email notification configuration."
         },
         "ntasks": {
           "default": null,
+          "description": "Requested total task count (`--ntasks`).",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2531,6 +2695,7 @@
         },
         "ntasks_per_node": {
           "default": null,
+          "description": "Requested tasks per node (`--ntasks-per-node`).",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2540,6 +2705,7 @@
         },
         "output": {
           "default": null,
+          "description": "Batch stdout log pattern (`--output`).",
           "type": [
             "string",
             "null"
@@ -2553,10 +2719,12 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional descriptive tensor/pipeline parallelism geometry."
         },
         "partition": {
           "default": null,
+          "description": "Target Slurm `--partition`.",
           "type": [
             "string",
             "null"
@@ -2571,6 +2739,7 @@
         },
         "qos": {
           "default": null,
+          "description": "Slurm quality of service (`--qos`).",
           "type": [
             "string",
             "null"
@@ -2578,6 +2747,7 @@
         },
         "requeue": {
           "default": null,
+          "description": "Explicit `--requeue` / `--no-requeue` policy.",
           "type": [
             "boolean",
             "null"
@@ -2585,6 +2755,7 @@
         },
         "reservation": {
           "default": null,
+          "description": "Slurm reservation name (`--reservation`).",
           "type": [
             "string",
             "null"
@@ -2592,6 +2763,7 @@
         },
         "resources": {
           "default": null,
+          "description": "Optional named resource profile from settings supplying default allocation fields.",
           "type": [
             "string",
             "null"
@@ -2606,7 +2778,8 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Optional shared checkpoint resume directory configuration."
         },
         "runtime_root": {
           "default": null,
@@ -2625,10 +2798,12 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Optional job-level scratch storage configuration."
         },
         "setup": {
           "default": [],
+          "description": "Shell commands executed in the batch script before services start.",
           "items": {
             "type": "string"
           },
@@ -2643,10 +2818,12 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Early-warning `--signal` configuration."
         },
         "stage_in": {
           "default": [],
+          "description": "Stage-in mappings executed before service launch.",
           "items": {
             "$ref": "#/$defs/StageInConfig"
           },
@@ -2654,6 +2831,7 @@
         },
         "stage_out": {
           "default": [],
+          "description": "Stage-out mappings executed during batch teardown.",
           "items": {
             "$ref": "#/$defs/StageOutConfig"
           },
@@ -2661,6 +2839,7 @@
         },
         "submit_args": {
           "default": [],
+          "description": "Additional raw `#SBATCH` directive arguments.",
           "items": {
             "type": "string"
           },
@@ -2679,6 +2858,7 @@
         },
         "time": {
           "default": null,
+          "description": "Slurm `--time` walltime limit string or non-negative integer minutes.",
           "type": [
             "string",
             "null"
@@ -2693,7 +2873,8 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Optional advisory idle-resource watchdog configuration."
         }
       },
       "type": "object"
@@ -2716,6 +2897,7 @@
       "description": "Stage-in path mapping run before service launch.\n\nEither a filesystem `from` path or a typed `hf://` source (`hf`) is staged\ninto `to`; exactly one of the two must be set.",
       "properties": {
         "from": {
+          "description": "Source filesystem path copied into the job before launch.",
           "type": [
             "string",
             "null"
@@ -2729,13 +2911,16 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Optional HuggingFace model or dataset source staged on the compute node."
         },
         "mode": {
           "$ref": "#/$defs/StageMode",
-          "default": "rsync"
+          "default": "rsync",
+          "description": "File transfer tool used for filesystem stage-in (`rsync` or `copy`)."
         },
         "to": {
+          "description": "Destination path on the compute node or scratch tree.",
           "type": "string"
         }
       },
@@ -2764,18 +2949,22 @@
       "description": "Stage-out path mapping run during batch teardown.",
       "properties": {
         "from": {
+          "description": "Source path inside the job or scratch tree to copy out at teardown.",
           "type": "string"
         },
         "mode": {
           "$ref": "#/$defs/StageMode",
-          "default": "rsync"
+          "default": "rsync",
+          "description": "File transfer tool used for stage-out (`rsync` or `copy`)."
         },
         "to": {
+          "description": "Destination path on persistent shared storage.",
           "type": "string"
         },
         "when": {
           "$ref": "#/$defs/StageOutWhen",
-          "default": "always"
+          "default": "always",
+          "description": "Exit condition controlling when this stage-out mapping runs."
         }
       },
       "required": [
@@ -2832,7 +3021,8 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Action taken when sustained idleness is detected (`warn` is currently supported)."
         },
         "cpu": {
           "anyOf": [
@@ -2843,10 +3033,12 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Per-CPU idleness threshold overrides."
         },
         "enabled": {
           "default": null,
+          "description": "Whether idle-resource watchdog advisories are enabled (defaults to `true` when block is present).",
           "type": [
             "boolean",
             "null"
@@ -2861,7 +3053,8 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Per-GPU idleness threshold overrides."
         },
         "grace_period": {
           "anyOf": [
@@ -2872,7 +3065,8 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Initial startup grace period ignored before idleness detection begins."
         }
       },
       "type": "object"
@@ -2883,6 +3077,7 @@
       "properties": {
         "compute_below_pct": {
           "default": null,
+          "description": "Compute utilization percentage (`0..=100`) below which the resource is considered idle.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2892,6 +3087,7 @@
         },
         "memory_resident_above_pct": {
           "default": null,
+          "description": "Resident memory percentage (`0..=100`) above which an idle resource is flagged as stalled/leaked.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2908,7 +3104,8 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Sustained window duration below the compute threshold before triggering an advisory."
         }
       },
       "type": "object"

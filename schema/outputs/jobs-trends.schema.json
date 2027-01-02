@@ -189,7 +189,7 @@
           "type": "boolean"
         },
         "spec_group": {
-          "description": "Experiment / spec group name (derived from spec `name:`, service set,\nor compose file) so dissimilar experiments are not mixed (`ANA-25`).",
+          "description": "Experiment / spec group name (derived from spec `name:`, service set,\nor compose file) so dissimilar experiments are not mixed.",
           "type": [
             "string",
             "null"
@@ -233,7 +233,7 @@
       "type": "object"
     },
     "JobTrendGroup": {
-      "description": "Per-spec experiment trend group preventing dissimilar workloads from being\nmixed into one sparkline or compared against unrelated runs (`ANA-25`).",
+      "description": "Per-spec experiment trend group preventing dissimilar workloads from being\nmixed into one sparkline or compared against unrelated runs.",
       "properties": {
         "gpu_energy_lower_bounds": {
           "description": "Per-point lower-bound flags aligned 1:1 with `job_ids` for\n`gpu_energy_wh` (`true` when that run's energy is a `≥` lower bound).",
@@ -496,7 +496,7 @@
       "type": "array"
     },
     "groups": {
-      "description": "Per-spec experiment groups with isolated sparklines and per-point\nlower-bound indicators (`ANA-25`).",
+      "description": "Per-spec experiment groups with isolated sparklines and per-point\nlower-bound indicators.",
       "items": {
         "$ref": "#/$defs/JobTrendGroup"
       },

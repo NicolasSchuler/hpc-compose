@@ -174,11 +174,13 @@
           ]
         },
         "age_seconds": {
+          "description": "Elapsed wall-clock seconds between submission and the inventory scan.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "archived_script_path": {
+          "description": "Sealed per-job copy of the submitted batch script, when present.",
           "type": [
             "string",
             "null"
@@ -192,17 +194,21 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Deterministic attention summary attached when status enrichment runs."
         },
         "batch_log": {
           "default": "",
+          "description": "Path to the Slurm batch stdout/stderr log file.",
           "type": "string"
         },
         "batch_log_managed": {
           "default": false,
+          "description": "True when `batch_log` is owned by `hpc-compose` and eligible for cleanup.",
           "type": "boolean"
         },
         "bytes_reclaimed": {
+          "description": "Reclaimed (or reclaimable) byte count for this job when disk usage is measured.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -211,13 +217,16 @@
           ]
         },
         "compose_file": {
+          "description": "Primary Compose specification file recorded for this submission.",
           "type": "string"
         },
         "compose_metadata_root": {
+          "description": "Project `.hpc-compose` metadata directory containing this job record.",
           "type": "string"
         },
         "disk_usage_bytes": {
           "default": null,
+          "description": "Total byte size across tracked files owned by this job when disk usage is requested.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -251,21 +260,27 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Transport freshness summary attached when status enrichment runs."
         },
         "is_latest": {
+          "description": "True when this record is the latest submission for its Compose file and kind.",
           "type": "boolean"
         },
         "job_id": {
+          "description": "Scheduler job identifier.",
           "type": "string"
         },
         "kind": {
-          "$ref": "#/$defs/SubmissionKind"
+          "$ref": "#/$defs/SubmissionKind",
+          "description": "Submission kind (`main`, `run`, or `notebook`)."
         },
         "legacy_runtime_job_root": {
+          "description": "Legacy per-job runtime directory under `.hpc-compose/<job_id>`.",
           "type": "string"
         },
         "legacy_runtime_job_root_present": {
+          "description": "Whether `legacy_runtime_job_root` currently exists on disk.",
           "type": "boolean"
         },
         "lineage": {
@@ -276,38 +291,47 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Recorded job lineage linking restarts or follow-up runs to parent submissions."
         },
         "record_path": {
+          "description": "Path to the canonical JSON submission record file.",
           "type": "string"
         },
         "runtime_cache_dir": {
           "default": "",
+          "description": "Per-job container runtime cache directory under `cache_dir`.",
           "type": "string"
         },
         "runtime_cache_dir_present": {
           "default": false,
+          "description": "Whether `runtime_cache_dir` currently exists on disk.",
           "type": "boolean"
         },
         "runtime_job_root": {
+          "description": "Active per-job runtime directory holding state, logs, and metrics.",
           "type": "string"
         },
         "runtime_job_root_present": {
+          "description": "Whether `runtime_job_root` currently exists on disk.",
           "type": "boolean"
         },
         "scheduler_state": {
+          "description": "Normalized scheduler or local runtime state token when known.",
           "type": [
             "string",
             "null"
           ]
         },
         "scheduler_terminal": {
+          "description": "Whether `scheduler_state` represents a terminal job state.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "selected": {
+          "description": "`true` when this job is selected for removal.",
           "type": "boolean"
         },
         "services": {
@@ -318,9 +342,11 @@
           "type": "array"
         },
         "submit_dir": {
+          "description": "Working directory from which the job was submitted.",
           "type": "string"
         },
         "submitted_at": {
+          "description": "Unix timestamp (seconds) when the job was submitted.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -377,9 +403,11 @@
       "description": "Extra cleanup details included by `clean --deep`.",
       "properties": {
         "cache_dir": {
+          "description": "Shared cache directory scanned for orphaned per-job runtime directories.",
           "type": "string"
         },
         "orphan_runtime_dirs": {
+          "description": "Per-job orphan runtime directories inspected under `cache_dir/runtime/`.",
           "items": {
             "$ref": "#/$defs/OrphanRuntimeDirReport"
           },
@@ -497,6 +525,7 @@
           "type": "array"
         },
         "exit_code": {
+          "description": "Non-zero exit code recorded for the failed job or first failing service.",
           "format": "int32",
           "type": [
             "integer",
@@ -504,12 +533,14 @@
           ]
         },
         "first_failure_node": {
+          "description": "Node where the first failing service ran, when known.",
           "type": [
             "string",
             "null"
           ]
         },
         "first_failure_service": {
+          "description": "Name of the chronologically first service that failed, when known.",
           "type": [
             "string",
             "null"
@@ -537,6 +568,7 @@
           ]
         },
         "scheduler_state": {
+          "description": "Normalized terminal scheduler state token (for example `FAILED` or `TIMEOUT`).",
           "type": "string"
         },
         "signal": {
@@ -596,6 +628,7 @@
           "type": "array"
         },
         "exit_code": {
+          "description": "Final process exit code recorded when the service exited, if any.",
           "format": "int32",
           "type": [
             "integer",
@@ -620,15 +653,18 @@
           ]
         },
         "healthy": {
+          "description": "Whether the service passed its configured readiness check, when recorded.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "name": {
+          "description": "Service name as declared in the Compose specification.",
           "type": "string"
         },
         "node": {
+          "description": "Execution node hosting the service, when known.",
           "type": [
             "string",
             "null"
@@ -643,6 +679,7 @@
         },
         "restarts": {
           "default": 0,
+          "description": "Number of supervisor-driven restarts recorded for this service.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -691,6 +728,7 @@
           "type": "array"
         },
         "cpu_util_pct": {
+          "description": "Mean host CPU utilization in percent at the latest sample.",
           "format": "double",
           "type": [
             "number",
@@ -785,6 +823,7 @@
           ]
         },
         "power_limit_w": {
+          "description": "Aggregate GPU power limit in watts at the latest sample.",
           "format": "double",
           "type": [
             "number",
@@ -792,6 +831,7 @@
           ]
         },
         "power_w": {
+          "description": "Aggregate GPU power draw in watts at the latest sample.",
           "format": "double",
           "type": [
             "number",
@@ -807,6 +847,7 @@
           ]
         },
         "vram_total_mib": {
+          "description": "Aggregate GPU memory capacity in MiB at the latest sample.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -815,6 +856,7 @@
           ]
         },
         "vram_used_mib": {
+          "description": "Aggregate GPU memory used in MiB at the latest sample.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -829,18 +871,22 @@
       "description": "Parent-child lineage edge stored on a tracked submission record.",
       "properties": {
         "parent_compose_file": {
+          "description": "Primary Compose file path of the parent submission, when known.",
           "type": [
             "string",
             "null"
           ]
         },
         "parent_job_id": {
+          "description": "Immediate predecessor job identifier.",
           "type": "string"
         },
         "relation": {
-          "$ref": "#/$defs/LineageRelation"
+          "$ref": "#/$defs/LineageRelation",
+          "description": "Relationship linking this job to its predecessor (`resume`, `rerun`, or `derived`)."
         },
         "root_job_id": {
+          "description": "Original root job identifier at the start of the lineage chain.",
           "type": "string"
         }
       },
@@ -875,6 +921,7 @@
       "description": "One per-job enroot runtime directory found under `cache_dir/runtime/`.",
       "properties": {
         "bytes_reclaimed": {
+          "description": "Bytes reclaimed (or reclaimable) when disk usage is measured.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -883,9 +930,11 @@
           ]
         },
         "job_id": {
+          "description": "Directory basename corresponding to a job identifier.",
           "type": "string"
         },
         "modified_at": {
+          "description": "Last modification Unix timestamp (seconds) of the directory, when readable.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -894,12 +943,15 @@
           ]
         },
         "path": {
+          "description": "Full path to the orphaned runtime directory.",
           "type": "string"
         },
         "reason": {
+          "description": "Human-readable reason the directory was selected or kept.",
           "type": "string"
         },
         "selected": {
+          "description": "`true` when this directory is selected for removal.",
           "type": "boolean"
         }
       },
@@ -937,6 +989,7 @@
   "description": "`clean` / `gc` tracked-job cleanup report (`--format json`).",
   "properties": {
     "compose_file": {
+      "description": "Primary Compose specification file scoped by this cleanup run.",
       "type": "string"
     },
     "deep": {
@@ -947,45 +1000,54 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "Optional orphan runtime-cache cleanup details produced by `clean --deep`."
     },
     "dry_run": {
+      "description": "`true` when cleanup ran in dry-run preview mode without deleting files.",
       "type": "boolean"
     },
     "jobs": {
+      "description": "Per-job cleanup planning entries.",
       "items": {
         "$ref": "#/$defs/CleanupJobReport"
       },
       "type": "array"
     },
     "kept_job_ids": {
+      "description": "Job IDs retained by the cleanup policy.",
       "items": {
         "type": "string"
       },
       "type": "array"
     },
     "latest_job_id_after": {
+      "description": "Newest canonical main job ID remaining after cleanup, if any.",
       "type": [
         "string",
         "null"
       ]
     },
     "latest_job_id_before": {
+      "description": "Newest canonical main job ID before cleanup, if any.",
       "type": [
         "string",
         "null"
       ]
     },
     "latest_pointer_job_id_before": {
+      "description": "Job ID recorded in the `latest.json` pointer before cleanup, if any.",
       "type": [
         "string",
         "null"
       ]
     },
     "mode": {
+      "description": "Selection mode label (`older_than_days` or `all_except_latest`).",
       "type": "string"
     },
     "removed_job_ids": {
+      "description": "Job IDs selected for (or deleted by) cleanup.",
       "items": {
         "type": "string"
       },
@@ -998,6 +1060,7 @@
       "type": "integer"
     },
     "total_bytes_reclaimed": {
+      "description": "Total bytes reclaimed (or reclaimable) across selected jobs when disk usage is measured.",
       "format": "uint64",
       "minimum": 0,
       "type": [

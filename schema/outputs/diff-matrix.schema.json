@@ -4,12 +4,15 @@
       "description": "One differing field projected across every run; `values` is positionally\naligned to [`JobMatrixReport::runs`] (one cell per run, `None` when absent).",
       "properties": {
         "path": {
+          "description": "Dotted field or metric path within the section.",
           "type": "string"
         },
         "section": {
+          "description": "Logical comparison section (e.g. `outcome`, `provenance`, `host`, `resources`, `config`, `evidence`, `metrics`, `phases`).",
           "type": "string"
         },
         "values": {
+          "description": "Per-run formatted cell values aligned with [`JobMatrixReport::runs`].",
           "items": {
             "type": [
               "string",
@@ -30,30 +33,37 @@
       "description": "Metadata for one column (run) of a [`JobMatrixReport`].",
       "properties": {
         "backend": {
-          "$ref": "#/$defs/SubmissionBackend"
+          "$ref": "#/$defs/SubmissionBackend",
+          "description": "Execution backend (`slurm` or `local`)."
         },
         "compose_file": {
+          "description": "Primary Compose specification file path for the submission.",
           "type": "string"
         },
         "job_id": {
+          "description": "Tracked scheduler job identifier.",
           "type": "string"
         },
         "kind": {
-          "$ref": "#/$defs/SubmissionKind"
+          "$ref": "#/$defs/SubmissionKind",
+          "description": "Submission kind (`main`, `run`, or `notebook`)."
         },
         "scheduler_failed": {
+          "description": "Whether the scheduler or local supervisor reported job failure.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "scheduler_state": {
+          "description": "Observed scheduler state string when available.",
           "type": [
             "string",
             "null"
           ]
         },
         "submitted_at": {
+          "description": "Unix timestamp (seconds) when the job was submitted.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -72,10 +82,12 @@
       "description": "Per-run phase telemetry rollup attached to [`JobMatrixReport`] when\n`diff --jobs --by-phase` is requested.",
       "properties": {
         "job_id": {
+          "description": "Tracked job identifier for this phase rollup.",
           "type": "string"
         },
         "phases": {
-          "$ref": "#/$defs/PhaseTelemetryReport"
+          "$ref": "#/$defs/PhaseTelemetryReport",
+          "description": "Computed phase-aligned telemetry breakdown for this run."
         }
       },
       "required": [
@@ -88,9 +100,11 @@
       "description": "Conservation check proving that disjoint `\"main\"`-track phases +\n`(unattributed)` + withheld sub-interval energy + explicit partial-coverage\nresidual sum to whole-run totals within documented rounding tolerance.",
       "properties": {
         "conserved_within_tolerance": {
+          "description": "Whether duration, idle GPU-seconds, and GPU energy all conserve within tolerance.",
           "type": "boolean"
         },
         "declared_idle_gpu_seconds_total": {
+          "description": "Total idle GPU-seconds falling inside declared `expect_idle` intervals.",
           "format": "double",
           "type": [
             "number",
@@ -98,6 +112,7 @@
           ]
         },
         "gpu_energy_wh_total": {
+          "description": "Whole-run physical GPU energy total in Watt-hours.",
           "format": "double",
           "type": [
             "number",
@@ -105,6 +120,7 @@
           ]
         },
         "idle_gpu_residual_seconds": {
+          "description": "Difference between whole-run idle GPU-seconds and the attributed sum.",
           "format": "double",
           "type": [
             "number",
@@ -112,6 +128,7 @@
           ]
         },
         "idle_gpu_seconds_total": {
+          "description": "Whole-run idle GPU-seconds total used as the conservation reference.",
           "format": "double",
           "type": [
             "number",
@@ -119,10 +136,12 @@
           ]
         },
         "main_track_duration_seconds": {
+          "description": "Sum of durations across non-queue `\"main\"`-track phases, in seconds.",
           "format": "double",
           "type": "number"
         },
         "main_track_gpu_energy_wh": {
+          "description": "Sum of physical GPU energy attributed to `\"main\"`-track phases, in Watt-hours.",
           "format": "double",
           "type": [
             "number",
@@ -130,6 +149,7 @@
           ]
         },
         "main_track_idle_gpu_seconds": {
+          "description": "Sum of idle GPU-seconds attributed to `\"main\"`-track phases.",
           "format": "double",
           "type": [
             "number",
@@ -137,6 +157,7 @@
           ]
         },
         "partial_coverage_residual_gpu_energy_wh": {
+          "description": "Residual between whole-run GPU energy and the sum of phase components, in Watt-hours.",
           "format": "double",
           "type": [
             "number",
@@ -144,10 +165,12 @@
           ]
         },
         "unattributed_duration_seconds": {
+          "description": "Duration of the in-allocation `(unattributed)` complement, in seconds.",
           "format": "double",
           "type": "number"
         },
         "unattributed_gpu_energy_wh": {
+          "description": "Physical GPU energy attributed to `(unattributed)`, in Watt-hours.",
           "format": "double",
           "type": [
             "number",
@@ -155,6 +178,7 @@
           ]
         },
         "unattributed_idle_gpu_seconds": {
+          "description": "Idle GPU-seconds attributed to the `(unattributed)` complement.",
           "format": "double",
           "type": [
             "number",
@@ -162,6 +186,7 @@
           ]
         },
         "undeclared_idle_gpu_seconds_total": {
+          "description": "Total idle GPU-seconds falling outside declared `expect_idle` intervals.",
           "format": "double",
           "type": [
             "number",
@@ -169,6 +194,7 @@
           ]
         },
         "wall_seconds_total": {
+          "description": "Whole-run wall-clock duration in seconds, if known.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -177,6 +203,7 @@
           ]
         },
         "withheld_sub_interval_gpu_energy_wh": {
+          "description": "Physical GPU energy withheld from sub-interval phases, in Watt-hours.",
           "format": "double",
           "type": [
             "number",
@@ -225,21 +252,25 @@
       "description": "Complete phase-attributed telemetry report returned by `stats --by-phase`.",
       "properties": {
         "conservation": {
-          "$ref": "#/$defs/PhaseConservationSummary"
+          "$ref": "#/$defs/PhaseConservationSummary",
+          "description": "Conservation summary reconciling phase totals against whole-run totals."
         },
         "phases": {
+          "description": "Ordered per-phase telemetry rows, including `(unattributed)` when non-empty.",
           "items": {
             "$ref": "#/$defs/PhaseTelemetryRow"
           },
           "type": "array"
         },
         "sampler_interval_seconds": {
+          "description": "Sampler cadence in seconds used for sub-interval and coverage evaluation.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "source": {
-          "$ref": "#/$defs/PhaseSourceKind"
+          "$ref": "#/$defs/PhaseSourceKind",
+          "description": "Whether phase boundaries came from declared phases or the canonical lifecycle split."
         }
       },
       "required": [
@@ -254,9 +285,11 @@
       "description": "Per-phase boundary-clipped telemetry rollup row.",
       "properties": {
         "active": {
+          "description": "Whether this phase is currently active at the observation cutoff.",
           "type": "boolean"
         },
         "boundary_energy_uncertainty_wh": {
+          "description": "Estimated GPU energy uncertainty in Watt-hours attributable to boundary detection lag.",
           "format": "double",
           "type": [
             "number",
@@ -264,6 +297,7 @@
           ]
         },
         "boundary_uncertainty_seconds": {
+          "description": "Maximum boundary detection uncertainty in seconds for polled triggers.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -272,6 +306,7 @@
           ]
         },
         "coverage_ratio": {
+          "description": "Fraction of phase duration covered by telemetry (`observed / (observed + uncovered)`).",
           "format": "double",
           "type": [
             "number",
@@ -286,9 +321,11 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Boundary-clipped CPU utilization summary across the phase."
         },
         "declared_idle_gpu_seconds": {
+          "description": "Idle GPU-seconds occurring inside declared `expect_idle: [gpu]` intervals.",
           "format": "double",
           "type": [
             "number",
@@ -296,13 +333,16 @@
           ]
         },
         "degraded_coverage": {
+          "description": "Whether any portion of this phase had missing or partial telemetry coverage.",
           "type": "boolean"
         },
         "duration_seconds": {
+          "description": "Total duration of this phase across all merged intervals, in seconds.",
           "format": "double",
           "type": "number"
         },
         "end_unix": {
+          "description": "Latest Unix timestamp (seconds) where this phase ended (or observation end while active).",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -311,12 +351,14 @@
           ]
         },
         "expect_idle": {
+          "description": "Resources explicitly declared as expected-idle during this phase.",
           "items": {
             "$ref": "#/$defs/PhaseIdleResource"
           },
           "type": "array"
         },
         "expect_seconds": {
+          "description": "Expected target duration in seconds from `slurm.phases`, if configured.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -325,6 +367,7 @@
           ]
         },
         "expected_count": {
+          "description": "Expected number of iterations configured in `slurm.phases`, if any.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -333,6 +376,7 @@
           ]
         },
         "gpu_energy_joules": {
+          "description": "Boundary-clipped physical GPU energy in Joules (withheld for sub-interval phases).",
           "format": "double",
           "type": [
             "number",
@@ -340,6 +384,7 @@
           ]
         },
         "gpu_energy_wh": {
+          "description": "Boundary-clipped physical GPU energy in Watt-hours (withheld for sub-interval phases).",
           "format": "double",
           "type": [
             "number",
@@ -347,6 +392,7 @@
           ]
         },
         "gpu_power_mean_w": {
+          "description": "Mean physical GPU power draw in Watts over covered phase intervals.",
           "format": "double",
           "type": [
             "number",
@@ -361,9 +407,11 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Boundary-clipped GPU utilization summary across the phase."
         },
         "idle_gpu_seconds": {
+          "description": "Total idle GPU-seconds observed during this phase.",
           "format": "double",
           "type": [
             "number",
@@ -371,14 +419,17 @@
           ]
         },
         "iteration_count": {
+          "description": "Number of observed iterations of this phase.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "kind": {
+          "description": "Phase classification (`\"declared\"`, `\"builtin\"`, `\"builtin_queue\"`, or `\"unattributed\"`).",
           "type": "string"
         },
         "min_seconds": {
+          "description": "Minimum expected duration in seconds from `slurm.phases`, if configured.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -387,9 +438,11 @@
           ]
         },
         "name": {
+          "description": "Phase name (declared name, canonical lifecycle name, or `(unattributed)`).",
           "type": "string"
         },
         "not_before_unix": {
+          "description": "Earliest lower-bound Unix timestamp before which a polled phase transition could not occur.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -398,13 +451,16 @@
           ]
         },
         "observed_seconds": {
+          "description": "Seconds within this phase covered by sampler telemetry.",
           "format": "double",
           "type": "number"
         },
         "overrun": {
+          "description": "Whether any iteration of this phase exceeded its `warn_after` threshold.",
           "type": "boolean"
         },
         "peak_gpu_memory_mib": {
+          "description": "Peak observed GPU memory usage (MiB) within the phase intervals.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -413,6 +469,7 @@
           ]
         },
         "start_unix": {
+          "description": "Earliest Unix timestamp (seconds) where this phase started.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -421,19 +478,24 @@
           ]
         },
         "sub_interval": {
+          "description": "Whether the phase duration was shorter than one sampler interval (energy withheld).",
           "type": "boolean"
         },
         "too_short": {
+          "description": "Whether any iteration exited before its `min_seconds` floor.",
           "type": "boolean"
         },
         "track": {
+          "description": "Phase track name (`\"main\"` for the primary disjoint timeline or an overlay track).",
           "type": "string"
         },
         "uncovered_seconds": {
+          "description": "Seconds within this phase lacking sampler coverage.",
           "format": "double",
           "type": "number"
         },
         "undeclared_idle_gpu_seconds": {
+          "description": "Idle GPU-seconds occurring outside declared `expect_idle: [gpu]` intervals.",
           "format": "double",
           "type": [
             "number",
@@ -441,9 +503,11 @@
           ]
         },
         "unobserved": {
+          "description": "Whether this phase had no usable telemetry coverage.",
           "type": "boolean"
         },
         "warn_after_seconds": {
+          "description": "Warning duration threshold in seconds from `slurm.phases`, if configured.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -508,6 +572,7 @@
       "description": "Time-weighted utilization percentiles across observed intervals.",
       "properties": {
         "max": {
+          "description": "Maximum observed utilization percentage across the series or window.",
           "format": "double",
           "type": [
             "number",
@@ -515,6 +580,7 @@
           ]
         },
         "mean": {
+          "description": "Time-weighted mean utilization percentage across observed intervals.",
           "format": "double",
           "type": [
             "number",
@@ -522,6 +588,7 @@
           ]
         },
         "min": {
+          "description": "Minimum observed utilization percentage across the series or window.",
           "format": "double",
           "type": [
             "number",
@@ -529,6 +596,7 @@
           ]
         },
         "p95": {
+          "description": "Time-weighted 95th-percentile utilization percentage across observed intervals.",
           "format": "double",
           "type": [
             "number",
@@ -536,6 +604,7 @@
           ]
         },
         "sample_count": {
+          "description": "Number of observed samples contributing to this utilization summary.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -552,24 +621,28 @@
   "description": "`diff --matrix` N-way comparison (`--format json`).",
   "properties": {
     "notes": {
+      "description": "Advisory notes flagging confounders, missing data, or telemetry caveats.",
       "items": {
         "type": "string"
       },
       "type": "array"
     },
     "phase_summaries": {
+      "description": "Per-run phase telemetry summaries attached when `--by-phase` is requested.",
       "items": {
         "$ref": "#/$defs/JobMatrixRunPhases"
       },
       "type": "array"
     },
     "rows": {
+      "description": "Sectioned comparison rows aligned positionally to [`Self::runs`].",
       "items": {
         "$ref": "#/$defs/JobMatrixRow"
       },
       "type": "array"
     },
     "runs": {
+      "description": "Column metadata for each compared job submission.",
       "items": {
         "$ref": "#/$defs/JobMatrixRun"
       },

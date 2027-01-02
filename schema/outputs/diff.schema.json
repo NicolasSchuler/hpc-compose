@@ -63,6 +63,7 @@
       "description": "Best-effort first service failure observed by the runtime supervisor.",
       "properties": {
         "at_unix": {
+          "description": "Unix timestamp (seconds) when the first failure occurred, when recorded.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -71,22 +72,26 @@
           ]
         },
         "exit_code": {
+          "description": "Non-zero exit code reported for the first failure.",
           "format": "int32",
           "type": "integer"
         },
         "node": {
+          "description": "Compute node where the first failure occurred, when recorded.",
           "type": [
             "string",
             "null"
           ]
         },
         "rank": {
+          "description": "Process rank where the first failure occurred, when recorded.",
           "type": [
             "string",
             "null"
           ]
         },
         "service": {
+          "description": "Name of the service that recorded the first failure.",
           "type": "string"
         }
       },
@@ -100,15 +105,18 @@
       "description": "Git state captured at submit time; only populated inside a working tree.",
       "properties": {
         "branch": {
+          "description": "Active local branch name at submit time, when attached to a branch.",
           "type": [
             "string",
             "null"
           ]
         },
         "dirty": {
+          "description": "`true` when the working tree had uncommitted changes at submit time.",
           "type": "boolean"
         },
         "sha": {
+          "description": "Full lowercase hexadecimal `HEAD` commit SHA at submit time.",
           "type": "string"
         }
       },
@@ -122,15 +130,18 @@
       "description": "One value-level difference.",
       "properties": {
         "left": {
+          "description": "Formatted value on the left (baseline) side, or `None` when absent.",
           "type": [
             "string",
             "null"
           ]
         },
         "path": {
+          "description": "Dotted field path identifying the differing attribute.",
           "type": "string"
         },
         "right": {
+          "description": "Formatted value on the right (candidate) side, or `None` when absent.",
           "type": [
             "string",
             "null"
@@ -222,6 +233,7 @@
       "description": "Service status projected into a diff report.",
       "properties": {
         "last_exit_code": {
+          "description": "Last recorded process exit code for this service, if any.",
           "format": "int32",
           "type": [
             "integer",
@@ -229,9 +241,11 @@
           ]
         },
         "service_name": {
+          "description": "Service name as declared in the Compose specification.",
           "type": "string"
         },
         "status": {
+          "description": "Derived runtime status string, when known.",
           "type": [
             "string",
             "null"
@@ -247,9 +261,11 @@
       "description": "One side of a tracked job diff.",
       "properties": {
         "backend": {
-          "$ref": "#/$defs/SubmissionBackend"
+          "$ref": "#/$defs/SubmissionBackend",
+          "description": "Execution backend (`slurm` or `local`)."
         },
         "compose_file": {
+          "description": "Primary Compose specification file path for the submission.",
           "type": "string"
         },
         "first_failure": {
@@ -260,13 +276,16 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Chronologically first service failure observed by the supervisor, if any."
         },
         "job_id": {
+          "description": "Tracked scheduler job identifier.",
           "type": "string"
         },
         "kind": {
-          "$ref": "#/$defs/SubmissionKind"
+          "$ref": "#/$defs/SubmissionKind",
+          "description": "Submission kind (`main`, `run`, or `notebook`)."
         },
         "provenance": {
           "anyOf": [
@@ -276,27 +295,32 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Redaction-safe submit-time provenance when recorded."
         },
         "scheduler_failed": {
+          "description": "Whether the scheduler or local supervisor reported job failure.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "scheduler_state": {
+          "description": "Observed scheduler state string when available.",
           "type": [
             "string",
             "null"
           ]
         },
         "services": {
+          "description": "Per-service status summary projected into the diff report.",
           "items": {
             "$ref": "#/$defs/JobDiffServiceStatus"
           },
           "type": "array"
         },
         "submitted_at": {
+          "description": "Unix timestamp (seconds) when the job was submitted.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -323,7 +347,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Git working-tree metadata when submitted from inside a git repository."
         },
         "image_digests": {
           "additionalProperties": {
@@ -336,6 +361,7 @@
           "additionalProperties": {
             "type": "string"
           },
+          "description": "Per-service container image references recorded at submit time.",
           "type": "object"
         },
         "service_wraps": {
@@ -360,6 +386,7 @@
           "type": "object"
         },
         "tool_version": {
+          "description": "`hpc-compose` crate version that built and submitted the job.",
           "type": "string"
         }
       },
@@ -513,53 +540,61 @@
   "description": "`diff` two-run comparison (`--format json`).",
   "properties": {
     "config_changes": {
+      "description": "Differences across effective Compose configuration fields.",
       "items": {
         "$ref": "#/$defs/JobDiffChange"
       },
       "type": "array"
     },
     "host_changes": {
+      "description": "Differences in recorded compute-host hardware and software facts.",
       "items": {
         "$ref": "#/$defs/JobDiffChange"
       },
       "type": "array"
     },
     "left": {
-      "$ref": "#/$defs/JobDiffSide"
+      "$ref": "#/$defs/JobDiffSide",
+      "description": "Summary metadata for the baseline (left) submission."
     },
     "metric_changes": {
-      "description": "Runtime, GPU, energy, and application-reported metric comparisons\nbetween the two runs (`ANA-05`).",
+      "description": "Runtime, GPU, energy, and application-reported metric comparisons\nbetween the two runs.",
       "items": {
         "$ref": "#/$defs/JobDiffMetricChange"
       },
       "type": "array"
     },
     "notes": {
+      "description": "Advisory notes flagging confounders, missing data, or redaction boundaries.",
       "items": {
         "type": "string"
       },
       "type": "array"
     },
     "outcome_changes": {
+      "description": "Differences in scheduler outcome, first failure, or per-service exit state.",
       "items": {
         "$ref": "#/$defs/JobDiffChange"
       },
       "type": "array"
     },
     "provenance_changes": {
+      "description": "Differences in tool version, git state, image digests, wrappers, or script digest.",
       "items": {
         "$ref": "#/$defs/JobDiffChange"
       },
       "type": "array"
     },
     "resource_changes": {
+      "description": "Differences in top-level and per-service Slurm resource requests.",
       "items": {
         "$ref": "#/$defs/JobDiffChange"
       },
       "type": "array"
     },
     "right": {
-      "$ref": "#/$defs/JobDiffSide"
+      "$ref": "#/$defs/JobDiffSide",
+      "description": "Summary metadata for the candidate (right) submission."
     },
     "schema_version": {
       "const": 1,

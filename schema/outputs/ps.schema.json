@@ -63,18 +63,22 @@
       "description": "Parent-child lineage edge stored on a tracked submission record.",
       "properties": {
         "parent_compose_file": {
+          "description": "Primary Compose file path of the parent submission, when known.",
           "type": [
             "string",
             "null"
           ]
         },
         "parent_job_id": {
+          "description": "Immediate predecessor job identifier.",
           "type": "string"
         },
         "relation": {
-          "$ref": "#/$defs/LineageRelation"
+          "$ref": "#/$defs/LineageRelation",
+          "description": "Relationship linking this job to its predecessor (`resume`, `rerun`, or `derived`)."
         },
         "root_job_id": {
+          "description": "Original root job identifier at the start of the lineage chain.",
           "type": "string"
         }
       },
@@ -109,17 +113,21 @@
       "description": "One active secondary-track overlay chip rendered beside the main phase strip.",
       "properties": {
         "elapsed_seconds": {
+          "description": "Seconds elapsed since the active overlay iteration started.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "name": {
+          "description": "Active overlay phase name.",
           "type": "string"
         },
         "overrun": {
+          "description": "Whether the active overlay iteration has exceeded its `warn_after` threshold.",
           "type": "boolean"
         },
         "track": {
+          "description": "Secondary track name (`\"checkpoint\"`, `\"io\"`, etc.).",
           "type": "string"
         }
       },
@@ -135,12 +143,14 @@
       "description": "Lightweight live phase progress summary attached to `StatusSnapshot`.",
       "properties": {
         "active_overlays": {
+          "description": "Currently active overlay chips from secondary tracks.",
           "items": {
             "$ref": "#/$defs/LivePhaseOverlayItem"
           },
           "type": "array"
         },
         "main_phases": {
+          "description": "Ordered main-track phase chips.",
           "items": {
             "$ref": "#/$defs/LivePhaseStripItem"
           },
@@ -156,6 +166,7 @@
       "description": "One main-track phase chip rendered in `watch` TUI and `status --format json`.",
       "properties": {
         "elapsed_seconds": {
+          "description": "Active iteration elapsed seconds, or cumulative completed seconds once exited.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -164,6 +175,7 @@
           ]
         },
         "expect_seconds": {
+          "description": "Expected target duration in seconds from `slurm.phases`, if configured.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -172,6 +184,7 @@
           ]
         },
         "expected_count": {
+          "description": "Expected number of iterations configured in `slurm.phases`, if any.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -180,17 +193,21 @@
           ]
         },
         "iteration": {
+          "description": "Current or completed iteration count for this phase.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "name": {
+          "description": "Phase name displayed in the strip chip.",
           "type": "string"
         },
         "state": {
-          "$ref": "#/$defs/LivePhaseStripItemState"
+          "$ref": "#/$defs/LivePhaseStripItemState",
+          "description": "Current lifecycle/budget state of the phase chip."
         },
         "warn_after_seconds": {
+          "description": "Warning duration threshold in seconds from `slurm.phases`, if configured.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -210,12 +227,23 @@
       "description": "Visual state of one main-track phase item in the live `watch` phase strip.",
       "oneOf": [
         {
-          "enum": [
-            "pending",
-            "active",
-            "completed",
-            "overrun"
-          ],
+          "const": "pending",
+          "description": "The phase has not been entered yet.",
+          "type": "string"
+        },
+        {
+          "const": "active",
+          "description": "The phase is currently active and within its budget.",
+          "type": "string"
+        },
+        {
+          "const": "completed",
+          "description": "The phase finished without exceeding its `warn_after` budget.",
+          "type": "string"
+        },
+        {
+          "const": "overrun",
+          "description": "The phase is currently active and has exceeded its `warn_after` budget.",
           "type": "string"
         },
         {
@@ -237,10 +265,12 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Post-run assertion evaluation summary for this service, if configured."
         },
         "completed_successfully": {
           "default": null,
+          "description": "Whether the service exited cleanly according to the supervisor.",
           "type": [
             "boolean",
             "null"
@@ -248,6 +278,7 @@
         },
         "duration_seconds": {
           "default": null,
+          "description": "Observed service runtime duration in seconds.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -257,6 +288,7 @@
         },
         "failure_policy_mode": {
           "default": null,
+          "description": "Configured failure policy mode (`fail_fast`, `restart`, `continue`, etc.).",
           "type": [
             "string",
             "null"
@@ -264,6 +296,7 @@
         },
         "finished_at": {
           "default": null,
+          "description": "Unix timestamp (seconds) when the service exited or was stopped.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -273,6 +306,7 @@
         },
         "healthy": {
           "default": null,
+          "description": "Latest readiness/health probe result for this service, when probed.",
           "type": [
             "boolean",
             "null"
@@ -280,6 +314,7 @@
         },
         "last_exit_code": {
           "default": null,
+          "description": "Most recent observed exit code for the service process.",
           "format": "int32",
           "type": [
             "integer",
@@ -288,6 +323,7 @@
         },
         "launch_index": {
           "default": null,
+          "description": "Zero-based launch order index of this service within the supervisor.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -297,6 +333,7 @@
         },
         "launcher_pid": {
           "default": null,
+          "description": "Active supervisor launcher process ID for this service, if running.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -306,6 +343,7 @@
         },
         "log_path": {
           "default": null,
+          "description": "Runtime-reported log path override from `state.json`, when present.",
           "type": [
             "string",
             "null"
@@ -313,6 +351,7 @@
         },
         "max_restarts": {
           "default": null,
+          "description": "Maximum allowed restarts under the service failure policy.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -322,6 +361,7 @@
         },
         "max_restarts_in_window": {
           "default": null,
+          "description": "Maximum restarts permitted within `window_seconds`, if configured.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -331,6 +371,7 @@
         },
         "nodelist": {
           "default": null,
+          "description": "Slurm hostlist assigned to this service step, if recorded.",
           "type": [
             "string",
             "null"
@@ -338,6 +379,7 @@
         },
         "nodes": {
           "default": null,
+          "description": "Number of nodes allocated to this service step.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -347,6 +389,7 @@
         },
         "ntasks": {
           "default": null,
+          "description": "Total task count launched for this service step.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -356,6 +399,7 @@
         },
         "ntasks_per_node": {
           "default": null,
+          "description": "Tasks launched per node for this service step.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -364,20 +408,24 @@
           ]
         },
         "path": {
+          "description": "Expected service log file path on disk.",
           "type": "string"
         },
         "placement_mode": {
           "default": null,
+          "description": "Placement strategy applied to this service (`shared`, `exclusive`, `distributed`, etc.).",
           "type": [
             "string",
             "null"
           ]
         },
         "present": {
+          "description": "Whether the service log file currently exists on disk.",
           "type": "boolean"
         },
         "readiness_configured": {
           "default": null,
+          "description": "Whether a readiness or healthcheck probe is configured for this service.",
           "type": [
             "boolean",
             "null"
@@ -385,6 +433,7 @@
         },
         "ready_at": {
           "default": null,
+          "description": "Unix timestamp (seconds) when the service first became ready.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -394,6 +443,7 @@
         },
         "restart_count": {
           "default": null,
+          "description": "Total number of supervisor restarts recorded for this service.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -403,6 +453,7 @@
         },
         "restart_failures_in_window": {
           "default": null,
+          "description": "Restart failures counted inside the active sliding window.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -411,10 +462,12 @@
           ]
         },
         "service_name": {
+          "description": "Name of the tracked service from the Compose spec.",
           "type": "string"
         },
         "started_at": {
           "default": null,
+          "description": "Unix timestamp (seconds) when the service first started.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -424,6 +477,7 @@
         },
         "status": {
           "default": null,
+          "description": "Derived service lifecycle status string (`starting`, `running`, `ready`, `exited`, `failed`, etc.).",
           "type": [
             "string",
             "null"
@@ -431,18 +485,21 @@
         },
         "step_name": {
           "default": null,
+          "description": "Slurm step name associated with this service (`hpc-compose:<service>`).",
           "type": [
             "string",
             "null"
           ]
         },
         "stop_reason": {
+          "description": "Supervisor-recorded stop reason when the service was intentionally terminated.",
           "type": [
             "string",
             "null"
           ]
         },
         "updated_age_seconds": {
+          "description": "Seconds elapsed since the service log file was last modified.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -451,6 +508,7 @@
           ]
         },
         "updated_at": {
+          "description": "Last modification timestamp of the service log file in Unix seconds.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -460,6 +518,7 @@
         },
         "window_seconds": {
           "default": null,
+          "description": "Sliding restart budget window length in seconds, if configured.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -663,18 +722,21 @@
       "description": "Optional queue-facing scheduler diagnostics returned only by `status`.",
       "properties": {
         "eligible_time": {
+          "description": "Slurm accounting `Eligible` timestamp, when available.",
           "type": [
             "string",
             "null"
           ]
         },
         "pending_reason": {
+          "description": "Slurm pending reason code while the job is queued, when reported.",
           "type": [
             "string",
             "null"
           ]
         },
         "start_time": {
+          "description": "Actual or estimated Slurm `Start` timestamp, when available.",
           "type": [
             "string",
             "null"
@@ -687,9 +749,11 @@
       "description": "Parsed requested allocation walltime persisted with a tracked record.",
       "properties": {
         "original": {
+          "description": "Original Slurm walltime string from the Compose specification (e.g. `02:00:00`).",
           "type": "string"
         },
         "seconds": {
+          "description": "Parsed walltime duration in whole seconds.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -781,21 +845,26 @@
       "description": "Scheduler state as observed by the tracker.",
       "properties": {
         "detail": {
+          "description": "Optional human-readable diagnostic detail or Slurm cancellation attribution.",
           "type": [
             "string",
             "null"
           ]
         },
         "failed": {
+          "description": "Whether the observed terminal outcome represents a failed or cancelled job.",
           "type": "boolean"
         },
         "source": {
-          "$ref": "#/$defs/SchedulerSource"
+          "$ref": "#/$defs/SchedulerSource",
+          "description": "Source that supplied this status (`squeue`, `sacct`, or `local_only`)."
         },
         "state": {
+          "description": "Normalized scheduler state token (for example `PENDING`, `RUNNING`, `COMPLETED`, `FAILED`).",
           "type": "string"
         },
         "terminal": {
+          "description": "Whether the observed state is a terminal job outcome.",
           "type": "boolean"
         }
       },
@@ -811,15 +880,18 @@
       "description": "Post-run assertion result for one tracked service.",
       "properties": {
         "artifacts_contain": {
+          "description": "Required artifact glob or path checked by the assertion, if configured.",
           "type": [
             "string",
             "null"
           ]
         },
         "configured": {
+          "description": "Whether post-run assertions were configured for this service.",
           "type": "boolean"
         },
         "duration_seconds": {
+          "description": "Observed service runtime duration in seconds evaluated against `max_duration_seconds`.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -828,6 +900,7 @@
           ]
         },
         "expected_exit_code": {
+          "description": "Expected exit code checked by the assertion, if configured.",
           "format": "int32",
           "type": [
             "integer",
@@ -835,12 +908,14 @@
           ]
         },
         "failures": {
+          "description": "List of individual assertion failure descriptions.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "max_duration_seconds": {
+          "description": "Maximum allowed runtime duration in seconds, if configured.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -849,6 +924,7 @@
           ]
         },
         "status": {
+          "description": "Assertion verdict string (`passed`, `failed`, `pending`, etc.).",
           "type": [
             "string",
             "null"
@@ -932,6 +1008,7 @@
   "description": "`ps` per-service snapshot (`--format json`).",
   "properties": {
     "attempt": {
+      "description": "Active restart attempt index, if recorded in `state.json`.",
       "format": "uint32",
       "minimum": 0,
       "type": [
@@ -940,6 +1017,7 @@
       ]
     },
     "is_resume": {
+      "description": "Whether this attempt resumed from prior checkpoints, if recorded.",
       "type": [
         "boolean",
         "null"
@@ -955,6 +1033,7 @@
       ]
     },
     "log_dir": {
+      "description": "Active per-job service log directory.",
       "type": "string"
     },
     "phase_strip": {
@@ -965,7 +1044,8 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "Compact live phase progression strip derived from `events.jsonl`, when phases exist."
     },
     "queue_diagnostics": {
       "anyOf": [
@@ -975,19 +1055,23 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "Queue-wait diagnostics while pending, when available."
     },
     "record": {
-      "$ref": "#/$defs/PublicSubmission"
+      "$ref": "#/$defs/PublicSubmission",
+      "description": "Tracked submission metadata (projected via the public observation view on wire)."
     },
     "resume_dir": {
+      "description": "Shared resume directory for this attempt, if configured.",
       "type": [
         "string",
         "null"
       ]
     },
     "scheduler": {
-      "$ref": "#/$defs/SchedulerStatus"
+      "$ref": "#/$defs/SchedulerStatus",
+      "description": "Observed Slurm or local scheduler status for the job."
     },
     "schema_version": {
       "const": 1,
@@ -996,6 +1080,7 @@
       "type": "integer"
     },
     "services": {
+      "description": "Per-service runtime status rows in dependency order.",
       "items": {
         "$ref": "#/$defs/PsServiceRow"
       },
