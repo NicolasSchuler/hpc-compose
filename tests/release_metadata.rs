@@ -3252,6 +3252,41 @@ fn unwrap_single_branch<'a>(root: &'a JsonValue, node: &'a JsonValue) -> &'a Jso
     inner(root, node, 0)
 }
 
+/// Unwraps one layer of a nullable `Option<T>` (`[non_null, {"type": "null"}]`)
+/// or single-element `allOf` wrapper without resolving the inner `$ref`, so
+/// callers can recurse while preserving `$ref` cycle tracking.
+fn unwrap_single_step<'a>(root: &'a JsonValue, resolved: &'a JsonValue) -> Option<&'a JsonValue> {
+    let obj = resolved.as_object()?;
+    if obj.contains_key("properties") || obj.contains_key("items") {
+        return None;
+    }
+    if let Some(all_of) = obj.get("allOf").and_then(JsonValue::as_array)
+        && all_of.len() == 1
+    {
+        return Some(&all_of[0]);
+    }
+    for combinator in ["anyOf", "oneOf"] {
+        if let Some(branches) = obj.get(combinator).and_then(JsonValue::as_array) {
+            let non_null: Vec<&JsonValue> = branches
+                .iter()
+                .filter(|b| !is_null_branch(root, b))
+                .collect();
+            if non_null.len() == 1 && non_null.len() < branches.len() {
+                return Some(non_null[0]);
+            }
+        }
+    }
+    None
+}
+
+/// Extracts the discriminator property name from an internally tagged branch
+/// key (`tag:<field>=<value>`).
+fn discriminator_field(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix("tag:")?;
+    let (field, value) = rest.split_once('=')?;
+    (!field.is_empty() && !value.is_empty()).then_some(field)
+}
+
 /// Derives a structural key identifying one branch of a multi-branch
 /// `oneOf`/`anyOf`/`allOf` combinator so branches can be matched across
 /// released and current schemas independent of ordering.
@@ -3325,8 +3360,11 @@ fn branch_identity(root: &JsonValue, raw_branch: &JsonValue) -> Option<String> {
 /// - Output string enums forbid removing existing variants while allowing additive
 ///   variants (e.g. `PromptStateKind::NeedsAction` in `prompt.schema.json`) as
 ///   forward-compatible extensions.
-/// - Multi-branch `oneOf`/`anyOf`/`allOf` combinators recurse into matched branches
-///   and forbid widening a structural union with new unmatched branches.
+/// - Discriminator-tagged `oneOf` unions (where every released branch carries a
+///   unique `tag:<field>=<value>` key on the same discriminator field) allow
+///   additive variants carrying a distinct tag on that same discriminator field
+///   when every released branch remains matched, while forbidding removed
+///   branches, modified existing branches, or anonymous/unkeyed widening.
 fn check_schema_backward_compatible(
     released_root: &JsonValue,
     current_root: &JsonValue,
@@ -3398,17 +3436,46 @@ fn check_schema_backward_compatible(
                 })
                 .collect();
 
+            let mut matched_old_keys: BTreeSet<String> = BTreeSet::new();
             let mut new_unmatched: Vec<(&'a JsonValue, Option<String>)> = Vec::new();
             for (&branch, key_opt) in new_branches.iter().zip(new_keys.iter()) {
                 if let Some(key) = key_opt
                     && new_key_counts.get(key) == Some(&1)
                     && let Some(&old_branch) = old_by_unique_key.get(key)
                 {
+                    matched_old_keys.insert(key.clone());
                     self.walk(old_branch, branch, &format!("{path}[{combinator}:{key}]"));
                 } else {
                     new_unmatched.push((branch, key_opt.clone()));
                 }
             }
+
+            let mut missing_old_keys = Vec::new();
+            if forbid_new_unmatched {
+                for old_key in old_by_unique_key.keys() {
+                    if !matched_old_keys.contains(old_key) {
+                        missing_old_keys.push(old_key.as_str());
+                        self.errors.push(format!(
+                            "{path}: {combinator} branch '{old_key}' was removed"
+                        ));
+                    }
+                }
+            }
+
+            // Discriminator-tagged `oneOf` unions (every old branch uniquely tagged
+            // on the same discriminator field, and every old branch matched) allow
+            // additive variants carrying a distinct tag on that same discriminator.
+            let old_discriminator_field = if combinator == "oneOf"
+                && old_unkeyed.is_empty()
+                && !old_by_unique_key.is_empty()
+                && missing_old_keys.is_empty()
+            {
+                let mut fields = old_by_unique_key.keys().map(|k| discriminator_field(k));
+                let first = fields.next().flatten();
+                first.filter(|f| fields.all(|other| other == Some(*f)))
+            } else {
+                None
+            };
 
             if !new_unmatched.is_empty() {
                 if new_unmatched.len() == old_unkeyed.len() {
@@ -3423,12 +3490,24 @@ fn check_schema_backward_compatible(
                     }
                 } else if forbid_new_unmatched {
                     for (_, key_opt) in new_unmatched {
-                        let label = key_opt.as_deref().unwrap_or("anonymous");
-                        self.errors.push(format!(
-                            "{path}: {combinator} widened with unmatched branch '{label}'"
-                        ));
+                        let is_additive_tagged = old_discriminator_field.is_some()
+                            && key_opt.as_deref().is_some_and(|key| {
+                                discriminator_field(key) == old_discriminator_field
+                                    && new_key_counts.get(key) == Some(&1)
+                            });
+                        if !is_additive_tagged {
+                            let label = key_opt.as_deref().unwrap_or("anonymous");
+                            self.errors.push(format!(
+                                "{path}: {combinator} widened with unmatched branch '{label}'"
+                            ));
+                        }
                     }
                 }
+            } else if forbid_new_unmatched && !old_unkeyed.is_empty() {
+                self.errors.push(format!(
+                    "{path}: {combinator} removed {} unkeyed branch(es)",
+                    old_unkeyed.len()
+                ));
             }
         }
 
@@ -3456,6 +3535,21 @@ fn check_schema_backward_compatible(
                         ));
                     }
                 }
+            }
+
+            // 1b. Peel nullable `Option<T>` (`anyOf`/`oneOf: [T, null]`) and
+            //     single-element `allOf` wrappers after the covariant type check
+            //     above so unions or enums nested inside `Option<T>` (such as
+            //     `Option<SuggestedFix>`) are inspected with full `$ref` tracking.
+            let old_step = unwrap_single_step(self.old_root, old_res);
+            let new_step = unwrap_single_step(self.new_root, new_res);
+            if old_step.is_some() || new_step.is_some() {
+                self.walk(
+                    old_step.unwrap_or(old_res),
+                    new_step.unwrap_or(new_res),
+                    path,
+                );
+                return;
             }
 
             // 2. Output string enum / const-union check: removing released variants is
@@ -3490,13 +3584,15 @@ fn check_schema_backward_compatible(
                 self.compare_branch_lists(&old_refs, &new_refs, "allOf", false, path);
             }
 
-            // 4. Multi-branch `oneOf`/`anyOf` structural unions (not already handled
-            //    as pure string enums above and not simple single-branch nullable wrappers).
+            // 4. Structural `oneOf`/`anyOf` unions (not pure string enums above
+            //    and not nullable wrappers already peeled in step 1b). Includes
+            //    single-branch tagged `oneOf` enums so both mutations to the
+            //    existing variant and additive variants are checked.
             let old_union = non_null_union_branches(self.old_root, old_res);
             let new_union = non_null_union_branches(self.new_root, new_res);
-            let has_multi_union = old_union.as_ref().is_some_and(|(_, b)| b.len() > 1)
-                || new_union.as_ref().is_some_and(|(_, b)| b.len() > 1);
-            if has_multi_union {
+            let has_union = old_union.as_ref().is_some_and(|(_, b)| !b.is_empty())
+                || new_union.as_ref().is_some_and(|(_, b)| !b.is_empty());
+            if has_union {
                 let combinator = new_union
                     .as_ref()
                     .or(old_union.as_ref())
@@ -3775,8 +3871,8 @@ fn output_schema_compatibility_checker_enforces_covariance_and_branch_recursion(
         "expected removed enum variant error, got {errs:?}"
     );
 
-    // Breaking a multi-branch `oneOf` (dropping a property inside a branch or
-    // widening the union with a brand-new structural branch) fails.
+    // Breaking a multi-branch `oneOf` (dropping a property inside a branch,
+    // widening a field type, or widening the union with an untagged branch) fails.
     let broken_one_of = serde_json::json!({
         "type": "object",
         "required": ["schema_version", "job_id", "count"],
@@ -3806,9 +3902,8 @@ fn output_schema_compatibility_checker_enforces_covariance_and_branch_recursion(
                     },
                     {
                         "type": "object",
-                        "required": ["type"],
                         "properties": {
-                            "type": { "const": "grpc", "type": "string" }
+                            "untagged": { "type": "string" }
                         }
                     }
                 ]
@@ -3828,8 +3923,8 @@ fn output_schema_compatibility_checker_enforces_covariance_and_branch_recursion(
     );
     assert!(
         errs.iter()
-            .any(|e| e.contains("$.check: oneOf widened with unmatched branch 'tag:type=grpc'")),
-        "expected widened oneOf union branch error, got {errs:?}"
+            .any(|e| e.contains("$.check: oneOf widened with unmatched branch 'type:object'")),
+        "expected untagged oneOf union widening error, got {errs:?}"
     );
 
     // Bumping `schema_version` permits breaking changes, while regressing it fails.
@@ -3855,5 +3950,119 @@ fn output_schema_compatibility_checker_enforces_covariance_and_branch_recursion(
     assert!(
         errs.iter().any(|e| e.contains("schema_version regressed")),
         "expected schema_version regression error, got {errs:?}"
+    );
+}
+
+#[test]
+fn output_schema_compatibility_allows_additive_discriminator_tagged_one_of_variants() {
+    let make_schema = |variants: JsonValue| {
+        serde_json::json!({
+            "$defs": {
+                "SuggestedFix": {
+                    "oneOf": variants
+                }
+            },
+            "type": "object",
+            "required": ["schema_version"],
+            "properties": {
+                "schema_version": { "type": "integer", "const": 1 },
+                "fix": {
+                    "anyOf": [
+                        { "$ref": "#/$defs/SuggestedFix" },
+                        { "type": "null" }
+                    ]
+                }
+            }
+        })
+    };
+
+    let depends_on_variant = serde_json::json!({
+        "type": "object",
+        "required": ["kind", "service", "dependency", "condition"],
+        "properties": {
+            "kind": { "const": "depends_on_condition", "type": "string" },
+            "service": { "type": "string" },
+            "dependency": { "type": "string" },
+            "condition": { "type": "string" }
+        }
+    });
+    let second_variant = serde_json::json!({
+        "type": "object",
+        "required": ["kind", "service", "field", "value"],
+        "properties": {
+            "kind": { "const": "set_field", "type": "string" },
+            "service": { "type": "string" },
+            "field": { "type": "string" },
+            "value": { "type": "string" }
+        }
+    });
+
+    let baseline = make_schema(serde_json::json!([depends_on_variant]));
+
+    // Adding a second distinct `kind`-tagged variant is forward-compatible.
+    let additive = make_schema(serde_json::json!([depends_on_variant, second_variant]));
+    let errs = check_schema_backward_compatible(&baseline, &additive);
+    assert!(
+        errs.is_empty(),
+        "adding a second kind-tagged oneOf variant must pass under schema_version = 1, got {errs:?}"
+    );
+
+    // Removing an existing `kind`-tagged variant fails.
+    let removed = make_schema(serde_json::json!([second_variant]));
+    let errs = check_schema_backward_compatible(&baseline, &removed);
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("oneOf branch 'tag:kind=depends_on_condition' was removed")),
+        "removing an existing tagged variant must fail, got {errs:?}"
+    );
+
+    // Breaking an existing `kind`-tagged variant while adding a second variant fails.
+    let broken_existing = make_schema(serde_json::json!([
+        {
+            "type": "object",
+            "required": ["kind", "service", "dependency"],
+            "properties": {
+                "kind": { "const": "depends_on_condition", "type": "string" },
+                "service": { "type": "string" },
+                "dependency": { "type": "string" }
+            }
+        },
+        second_variant
+    ]));
+    let errs = check_schema_backward_compatible(&baseline, &broken_existing);
+    assert!(
+        errs.iter().any(|e| e.contains(
+            "$.fix[oneOf:tag:kind=depends_on_condition].condition: property was removed"
+        )),
+        "breaking an existing tagged variant must fail, got {errs:?}"
+    );
+
+    // Widening with an anonymous/unkeyed branch or a different discriminator key fails.
+    let untagged_widening = make_schema(serde_json::json!([
+        depends_on_variant,
+        {
+            "type": "object",
+            "properties": {
+                "freeform": { "type": "string" }
+            }
+        },
+        {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+                "type": { "const": "wrong_discriminator", "type": "string" }
+            }
+        }
+    ]));
+    let errs = check_schema_backward_compatible(&baseline, &untagged_widening);
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("$.fix: oneOf widened with unmatched branch 'type:object'")),
+        "anonymous/untagged oneOf widening must fail, got {errs:?}"
+    );
+    assert!(
+        errs.iter().any(|e| e
+            .contains("$.fix: oneOf widened with unmatched branch 'tag:type=wrong_discriminator'")),
+        "mismatched discriminator key widening must fail, got {errs:?}"
     );
 }
