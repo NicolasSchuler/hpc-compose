@@ -173,7 +173,6 @@ pub mod measurements {
     pub use super::phases::{
         LivePhaseOverlayItem, LivePhaseStrip, LivePhaseStripItem, LivePhaseStripItemState,
         PhaseConservationSummary, PhaseSourceKind, PhaseTelemetryReport, PhaseTelemetryRow,
-        build_phase_telemetry_report_bounded_in_window,
     };
     pub(crate) use super::phases::{load_declared_phases_for_record, reconstruct_phase_strip};
     pub use super::sampler_protocol::load_collector_coverage_summaries;

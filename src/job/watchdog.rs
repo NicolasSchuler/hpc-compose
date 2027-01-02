@@ -362,16 +362,18 @@ fn build_watchdog(
         ),
     };
     let snapshot = classify_watchdog_for_record_with_end(
-        record,
+        &WatchdogEvalContext {
+            record,
+            started_at,
+            finished_at,
+            config,
+            expected_nodes,
+            phase_ctx: &phase_ctx,
+            archive_boundary,
+            source: history,
+        },
         scheduler,
-        started_at,
-        finished_at,
         now,
-        config,
-        expected_nodes,
-        &phase_ctx,
-        archive_boundary,
-        history,
     );
     WatchdogBuildOutcome {
         snapshot: Some(snapshot),
@@ -412,58 +414,42 @@ fn watchdog_config_for_record(
     }
 }
 
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-fn classify_watchdog_for_record(
-    record: &SubmissionRecord,
-    scheduler: &SchedulerStatus,
-    started_at: Option<u64>,
-    now: u64,
-    config: EffectiveWatchdogConfig,
-    expected_nodes: u32,
-    phase_ctx: &PhaseWatchdogContext,
-    archive_boundary: Option<&Path>,
-    source: HistorySource<'_>,
-) -> WatchdogSnapshot {
-    classify_watchdog_for_record_with_end(
-        record,
-        scheduler,
-        started_at,
-        None,
-        now,
-        config,
-        expected_nodes,
-        phase_ctx,
-        archive_boundary,
-        source,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn classify_watchdog_for_record_with_end(
-    record: &SubmissionRecord,
-    scheduler: &SchedulerStatus,
+struct WatchdogEvalContext<'a> {
+    record: &'a SubmissionRecord,
     started_at: Option<u64>,
     finished_at: Option<u64>,
-    now: u64,
     config: EffectiveWatchdogConfig,
     expected_nodes: u32,
-    phase_ctx: &PhaseWatchdogContext,
-    archive_boundary: Option<&Path>,
-    source: HistorySource<'_>,
+    phase_ctx: &'a PhaseWatchdogContext,
+    archive_boundary: Option<&'a Path>,
+    source: HistorySource<'a>,
+}
+
+#[cfg(test)]
+fn classify_watchdog_for_record(
+    ctx: &WatchdogEvalContext<'_>,
+    scheduler: &SchedulerStatus,
+    now: u64,
 ) -> WatchdogSnapshot {
+    classify_watchdog_for_record_with_end(ctx, scheduler, now)
+}
+
+fn classify_watchdog_for_record_with_end(
+    ctx: &WatchdogEvalContext<'_>,
+    scheduler: &SchedulerStatus,
+    now: u64,
+) -> WatchdogSnapshot {
+    let record = ctx.record;
+    let started_at = ctx.started_at;
+    let config = &ctx.config;
+    let expected_nodes = ctx.expected_nodes;
+    let phase_ctx = ctx.phase_ctx;
+    let archive_boundary = ctx.archive_boundary;
+    let source = ctx.source;
+
     let parsed_state = JobState::parse(&scheduler.state);
     if scheduler.terminal || parsed_state.is_terminal() {
-        return classify_terminal_watchdog_for_record(
-            record,
-            started_at,
-            finished_at,
-            config,
-            expected_nodes,
-            phase_ctx,
-            archive_boundary,
-            source,
-        );
+        return classify_terminal_watchdog_for_record(ctx);
     }
 
     if parsed_state != JobState::Running {
@@ -657,20 +643,17 @@ fn classify_watchdog_for_record_with_end(
     }
 }
 
-/// Evaluates recorded telemetry retrospectively for a finished/terminal job
-/// (`ANA-15`). Never emits `WatchdogStatus::Pending` or
-/// `"watchdog waits for RUNNING jobs"`.
-#[allow(clippy::too_many_arguments)]
-fn classify_terminal_watchdog_for_record(
-    record: &SubmissionRecord,
-    started_at: Option<u64>,
-    finished_at: Option<u64>,
-    config: EffectiveWatchdogConfig,
-    expected_nodes: u32,
-    phase_ctx: &PhaseWatchdogContext,
-    archive_boundary: Option<&Path>,
-    source: HistorySource<'_>,
-) -> WatchdogSnapshot {
+/// Evaluates recorded telemetry retrospectively for a finished/terminal job.
+/// Never emits `WatchdogStatus::Pending` or `"watchdog waits for RUNNING jobs"`.
+fn classify_terminal_watchdog_for_record(ctx: &WatchdogEvalContext<'_>) -> WatchdogSnapshot {
+    let record = ctx.record;
+    let started_at = ctx.started_at;
+    let finished_at = ctx.finished_at;
+    let config = &ctx.config;
+    let expected_nodes = ctx.expected_nodes;
+    let phase_ctx = ctx.phase_ctx;
+    let archive_boundary = ctx.archive_boundary;
+    let source = ctx.source;
     // Fast path when start & finish bounds already show the job ended before
     // the grace period: avoids scanning metrics history on short runs.
     if let (Some(start), Some(end)) = (started_at, finished_at)
@@ -763,30 +746,30 @@ fn classify_terminal_watchdog_for_record(
         &phase_ctx.expect_idle_cpu_intervals,
     );
 
-    let gpu_hit = find_earliest_terminal_warning(
-        WatchdogResource::Gpu,
-        &config.gpu,
-        &gpu_samples,
-        history.interval_seconds,
+    let gpu_hit = find_earliest_terminal_warning(&TerminalScanContext {
+        resource: WatchdogResource::Gpu,
+        base_policy: &config.gpu,
+        samples: &gpu_samples,
+        interval_seconds: history.interval_seconds,
         grace_end_ts,
-        &gpu_coverage,
+        coverage: &gpu_coverage,
         expected_nodes,
         coverage_events,
-        &phase_ctx.main_phase_intervals,
-        false,
-    );
-    let cpu_hit = find_earliest_terminal_warning(
-        WatchdogResource::Cpu,
-        &config.cpu,
-        &cpu_samples,
-        history.interval_seconds,
+        main_phase_intervals: &phase_ctx.main_phase_intervals,
+        skip_coverage_suppression: false,
+    });
+    let cpu_hit = find_earliest_terminal_warning(&TerminalScanContext {
+        resource: WatchdogResource::Cpu,
+        base_policy: &config.cpu,
+        samples: &cpu_samples,
+        interval_seconds: history.interval_seconds,
         grace_end_ts,
-        &cpu_coverage,
+        coverage: &cpu_coverage,
         expected_nodes,
         coverage_events,
-        &phase_ctx.main_phase_intervals,
-        history.cpu_uses_job_level,
-    );
+        main_phase_intervals: &phase_ctx.main_phase_intervals,
+        skip_coverage_suppression: history.cpu_uses_job_level,
+    });
 
     let earliest = match (&gpu_hit, &cpu_hit) {
         (Some((t_g, obs_g)), Some((t_c, obs_c))) => {
@@ -866,24 +849,39 @@ fn earliest_telemetry_timestamp(telemetry: &RecordedTelemetry) -> Option<u64> {
         .min()
 }
 
+struct TerminalScanContext<'a> {
+    resource: WatchdogResource,
+    base_policy: &'a EffectiveWatchdogResourceConfig,
+    samples: &'a BTreeMap<String, ResourceWindowSample>,
+    interval_seconds: Option<u64>,
+    grace_end_ts: u64,
+    coverage: &'a CollectorCoverage,
+    expected_nodes: u32,
+    coverage_events: &'a [CoverageEvent],
+    main_phase_intervals: &'a [MainPhaseWatchdogInterval],
+    skip_coverage_suppression: bool,
+}
+
 /// Scans recorded samples chronologically in O(N) to find the earliest
 /// timestamp `ts >= grace_end_ts` at which `base_policy` (with per-phase
 /// watchdog overrides applied for the active phase at each evaluated window)
 /// would have raised a sustained idle warning (honoring coverage suppression
 /// strictly within `[window_start, ts_unix]`).
-#[allow(clippy::too_many_arguments)]
 fn find_earliest_terminal_warning(
-    resource: WatchdogResource,
-    base_policy: &EffectiveWatchdogResourceConfig,
-    samples: &BTreeMap<String, ResourceWindowSample>,
-    interval_seconds: Option<u64>,
-    grace_end_ts: u64,
-    coverage: &CollectorCoverage,
-    expected_nodes: u32,
-    coverage_events: &[CoverageEvent],
-    main_phase_intervals: &[MainPhaseWatchdogInterval],
-    skip_coverage_suppression: bool,
+    ctx: &TerminalScanContext<'_>,
 ) -> Option<(u64, WatchdogObservation)> {
+    let TerminalScanContext {
+        resource,
+        base_policy,
+        samples,
+        interval_seconds,
+        grace_end_ts,
+        coverage,
+        expected_nodes,
+        coverage_events,
+        main_phase_intervals,
+        skip_coverage_suppression,
+    } = *ctx;
     if samples.is_empty() {
         return None;
     }
@@ -1952,16 +1950,20 @@ mod tests {
             cpu: policy(),
         };
         let start = idle_run_start_unix();
+        let phase_ctx = PhaseWatchdogContext::default();
         let snapshot = classify_watchdog_for_record(
-            &record,
+            &WatchdogEvalContext {
+                record: &record,
+                started_at: Some(start),
+                finished_at: None,
+                config,
+                expected_nodes: 2,
+                phase_ctx: &phase_ctx,
+                archive_boundary: None,
+                source: HistorySource::Files,
+            },
             &scheduler,
-            Some(start),
             start + IDLE_RUN_LAST_OFFSET_SECONDS + 20,
-            config,
-            2,
-            &PhaseWatchdogContext::default(),
-            None,
-            HistorySource::Files,
         );
         snapshot
             .observations
@@ -2154,16 +2156,20 @@ mod tests {
             gpu: policy(),
             cpu: policy(),
         };
+        let phase_ctx = PhaseWatchdogContext::default();
         let pending = classify_watchdog_for_record(
-            &record,
+            &WatchdogEvalContext {
+                record: &record,
+                started_at: None,
+                finished_at: None,
+                config,
+                expected_nodes: 2,
+                phase_ctx: &phase_ctx,
+                archive_boundary: None,
+                source: HistorySource::Files,
+            },
             &scheduler,
-            None,
             idle_run_start_unix() + 9999,
-            config,
-            2,
-            &PhaseWatchdogContext::default(),
-            None,
-            HistorySource::Files,
         );
         assert_eq!(pending.status, WatchdogStatus::Pending);
         assert!(pending.message.contains("waiting for job start timestamp"));
@@ -2299,16 +2305,20 @@ mod tests {
             cpu: policy(),
         };
         let start = idle_run_start_unix();
+        let phase_ctx = PhaseWatchdogContext::default();
         let active_snap = classify_watchdog_for_record(
-            &record,
+            &WatchdogEvalContext {
+                record: &record,
+                started_at: Some(start),
+                finished_at: None,
+                config: config.clone(),
+                expected_nodes: 1,
+                phase_ctx: &phase_ctx,
+                archive_boundary: None,
+                source: HistorySource::Files,
+            },
             &running,
-            Some(start),
             start + 180,
-            config.clone(),
-            1,
-            &PhaseWatchdogContext::default(),
-            None,
-            HistorySource::Files,
         );
         assert_eq!(
             active_snap.status,
@@ -2340,15 +2350,18 @@ mod tests {
         )
         .expect("slurm.jsonl");
         let idle_snap = classify_watchdog_for_record(
-            &record,
+            &WatchdogEvalContext {
+                record: &record,
+                started_at: Some(start),
+                finished_at: None,
+                config,
+                expected_nodes: 1,
+                phase_ctx: &phase_ctx,
+                archive_boundary: None,
+                source: HistorySource::Files,
+            },
             &running,
-            Some(start),
             start + 180,
-            config,
-            1,
-            &PhaseWatchdogContext::default(),
-            None,
-            HistorySource::Files,
         );
         assert_eq!(
             idle_snap.status,
@@ -2378,17 +2391,20 @@ mod tests {
         };
 
         // 1. Short completed job ending before the 10m grace period.
+        let phase_ctx = PhaseWatchdogContext::default();
         let short = classify_watchdog_for_record_with_end(
-            &record,
+            &WatchdogEvalContext {
+                record: &record,
+                started_at: Some(start),
+                finished_at: Some(start + 120),
+                config: config.clone(),
+                expected_nodes: 1,
+                phase_ctx: &phase_ctx,
+                archive_boundary: None,
+                source: HistorySource::Files,
+            },
             &mk_terminal("COMPLETED", false),
-            Some(start),
-            Some(start + 120),
             start + 900,
-            config.clone(),
-            1,
-            &PhaseWatchdogContext::default(),
-            None,
-            HistorySource::Files,
         );
         assert_ne!(short.status, WatchdogStatus::Pending);
         assert!(!short.message.contains("waits for RUNNING"));
@@ -2431,16 +2447,18 @@ mod tests {
         fs::write(metrics_dir.join("gpu.jsonl"), gpu_lines).expect("gpu.jsonl");
 
         let warned = classify_watchdog_for_record_with_end(
-            &record,
+            &WatchdogEvalContext {
+                record: &record,
+                started_at: Some(start),
+                finished_at: Some(start + 900),
+                config: config.clone(),
+                expected_nodes: 1,
+                phase_ctx: &phase_ctx,
+                archive_boundary: None,
+                source: HistorySource::Files,
+            },
             &mk_terminal("COMPLETED", false),
-            Some(start),
-            Some(start + 900),
             start + 1200,
-            config.clone(),
-            1,
-            &PhaseWatchdogContext::default(),
-            None,
-            HistorySource::Files,
         );
         assert_eq!(warned.status, WatchdogStatus::Warning);
         assert!(
@@ -2467,16 +2485,18 @@ mod tests {
             ("CANCELLED", true),
         ] {
             let clean = classify_watchdog_for_record_with_end(
-                &record,
+                &WatchdogEvalContext {
+                    record: &record,
+                    started_at: Some(start),
+                    finished_at: Some(start + 900),
+                    config: config.clone(),
+                    expected_nodes: 1,
+                    phase_ctx: &phase_ctx,
+                    archive_boundary: None,
+                    source: HistorySource::Files,
+                },
                 &mk_terminal(state, failed),
-                Some(start),
-                Some(start + 900),
                 start + 1200,
-                config.clone(),
-                1,
-                &PhaseWatchdogContext::default(),
-                None,
-                HistorySource::Files,
             );
             assert_eq!(clean.status, WatchdogStatus::Ok, "state={state}");
             assert_eq!(clean.message, "no warning during the run", "state={state}");
@@ -2525,17 +2545,20 @@ mod tests {
             gpu: policy(),
             cpu: policy(),
         };
+        let phase_ctx = PhaseWatchdogContext::default();
         let snap = classify_watchdog_for_record_with_end(
-            &record,
+            &WatchdogEvalContext {
+                record: &record,
+                started_at: Some(start),
+                finished_at: Some(start + IDLE_RUN_LAST_OFFSET_SECONDS + 20),
+                config,
+                expected_nodes: 2,
+                phase_ctx: &phase_ctx,
+                archive_boundary: None,
+                source: HistorySource::Files,
+            },
             &terminal,
-            Some(start),
-            Some(start + IDLE_RUN_LAST_OFFSET_SECONDS + 20),
             start + IDLE_RUN_LAST_OFFSET_SECONDS + 30,
-            config,
-            2,
-            &PhaseWatchdogContext::default(),
-            None,
-            HistorySource::Files,
         );
         assert_eq!(
             snap.status,
@@ -2695,16 +2718,18 @@ mod tests {
             detail: None,
         };
         let snap = classify_watchdog_for_record_with_end(
-            &record,
+            &WatchdogEvalContext {
+                record: &record,
+                started_at: Some(start),
+                finished_at: Some(start + 180),
+                config: base_config,
+                expected_nodes: 1,
+                phase_ctx: &phase_ctx,
+                archive_boundary: None,
+                source: HistorySource::Files,
+            },
             &terminal,
-            Some(start),
-            Some(start + 180),
             start + 200,
-            base_config,
-            1,
-            &phase_ctx,
-            None,
-            HistorySource::Files,
         );
         assert_eq!(
             snap.status,
@@ -3015,17 +3040,21 @@ mod tests {
             failed: false,
             detail: None,
         };
+        let empty_telemetry = RecordedTelemetry::default();
+        let default_phase = PhaseWatchdogContext::default();
         let pending_snap = classify_watchdog_for_record_with_end(
-            &record,
+            &WatchdogEvalContext {
+                record: &record,
+                started_at: Some(start),
+                finished_at: None,
+                config: config.clone(),
+                expected_nodes: 1,
+                phase_ctx: &default_phase,
+                archive_boundary: None,
+                source: HistorySource::Recorded(&empty_telemetry),
+            },
             &pending_sched,
-            Some(start),
-            None,
             start + 300,
-            config.clone(),
-            1,
-            &PhaseWatchdogContext::default(),
-            None,
-            HistorySource::Recorded(&RecordedTelemetry::default()),
         );
         assert_eq!(pending_snap.status, WatchdogStatus::Pending);
         assert!(
@@ -3043,16 +3072,18 @@ mod tests {
             detail: None,
         };
         let grace_snap = classify_watchdog_for_record_with_end(
-            &record,
+            &WatchdogEvalContext {
+                record: &record,
+                started_at: Some(start),
+                finished_at: None,
+                config: config.clone(),
+                expected_nodes: 1,
+                phase_ctx: &default_phase,
+                archive_boundary: None,
+                source: HistorySource::Recorded(&empty_telemetry),
+            },
             &running_sched,
-            Some(start),
-            None,
             start + 45,
-            config.clone(),
-            1,
-            &PhaseWatchdogContext::default(),
-            None,
-            HistorySource::Recorded(&RecordedTelemetry::default()),
         );
         assert_eq!(grace_snap.status, WatchdogStatus::Pending);
         assert!(
@@ -3088,16 +3119,18 @@ mod tests {
         telemetry.meta =
             Some(serde_json::from_str(r#"{"interval_seconds":60,"collectors":[]}"#).unwrap());
         let active_snap = classify_watchdog_for_record_with_end(
-            &record,
+            &WatchdogEvalContext {
+                record: &record,
+                started_at: Some(start),
+                finished_at: None,
+                config: config.clone(),
+                expected_nodes: 1,
+                phase_ctx: &default_phase,
+                archive_boundary: None,
+                source: HistorySource::Recorded(&telemetry),
+            },
             &running_sched,
-            Some(start),
-            None,
             start + 200,
-            config.clone(),
-            1,
-            &PhaseWatchdogContext::default(),
-            None,
-            HistorySource::Recorded(&telemetry),
         );
         assert_eq!(active_snap.status, WatchdogStatus::Ok);
         assert_eq!(active_snap.observations.len(), 2);
@@ -3117,16 +3150,18 @@ mod tests {
             ..PhaseWatchdogContext::default()
         };
         let suppressed_snap = classify_watchdog_for_record_with_end(
-            &record,
+            &WatchdogEvalContext {
+                record: &record,
+                started_at: Some(start),
+                finished_at: None,
+                config,
+                expected_nodes: 1,
+                phase_ctx: &phase_ctx,
+                archive_boundary: None,
+                source: HistorySource::Recorded(&empty_telemetry),
+            },
             &running_sched,
-            Some(start),
-            None,
             start + 200,
-            config,
-            1,
-            &phase_ctx,
-            None,
-            HistorySource::Recorded(&RecordedTelemetry::default()),
         );
         assert_eq!(suppressed_snap.status, WatchdogStatus::Ok);
         assert!(suppressed_snap.observations[0].message.contains(
@@ -3159,16 +3194,18 @@ mod tests {
         let start = parse_scheduler_timestamp("2026-04-10T10:00:00Z").unwrap();
 
         // 1. No timestamps & no samples -> Ok ("no warning during the run")
-        let empty_snap = classify_terminal_watchdog_for_record(
-            &record,
-            None,
-            None,
-            config.clone(),
-            1,
-            &PhaseWatchdogContext::default(),
-            None,
-            HistorySource::Recorded(&RecordedTelemetry::default()),
-        );
+        let empty_telemetry = RecordedTelemetry::default();
+        let default_phase = PhaseWatchdogContext::default();
+        let empty_snap = classify_terminal_watchdog_for_record(&WatchdogEvalContext {
+            record: &record,
+            started_at: None,
+            finished_at: None,
+            config: config.clone(),
+            expected_nodes: 1,
+            phase_ctx: &default_phase,
+            archive_boundary: None,
+            source: HistorySource::Recorded(&empty_telemetry),
+        });
         assert_eq!(empty_snap.status, WatchdogStatus::Ok);
         assert_eq!(empty_snap.message, "no warning during the run");
 
@@ -3186,16 +3223,16 @@ mod tests {
             ],
             ..RecordedTelemetry::default()
         };
-        let short_snap = classify_terminal_watchdog_for_record(
-            &record,
-            None,
-            None,
-            config.clone(),
-            1,
-            &PhaseWatchdogContext::default(),
-            None,
-            HistorySource::Recorded(&short_telemetry),
-        );
+        let short_snap = classify_terminal_watchdog_for_record(&WatchdogEvalContext {
+            record: &record,
+            started_at: None,
+            finished_at: None,
+            config: config.clone(),
+            expected_nodes: 1,
+            phase_ctx: &default_phase,
+            archive_boundary: None,
+            source: HistorySource::Recorded(&short_telemetry),
+        });
         assert_eq!(short_snap.status, WatchdogStatus::Ok);
         assert!(short_snap.message.contains("did not run: job ended before"));
 
@@ -3225,16 +3262,16 @@ mod tests {
             ],
             ..RecordedTelemetry::default()
         };
-        let gpu_tie = classify_terminal_watchdog_for_record(
-            &record,
-            Some(start),
-            Some(start + 180),
-            config.clone(),
-            1,
-            &PhaseWatchdogContext::default(),
-            None,
-            HistorySource::Recorded(&tie_telemetry),
-        );
+        let gpu_tie = classify_terminal_watchdog_for_record(&WatchdogEvalContext {
+            record: &record,
+            started_at: Some(start),
+            finished_at: Some(start + 180),
+            config: config.clone(),
+            expected_nodes: 1,
+            phase_ctx: &default_phase,
+            archive_boundary: None,
+            source: HistorySource::Recorded(&tie_telemetry),
+        });
         assert_eq!(gpu_tie.status, WatchdogStatus::Warning);
         assert_eq!(gpu_tie.observations.len(), 2);
         assert!(
@@ -3269,16 +3306,16 @@ mod tests {
             ],
             ..RecordedTelemetry::default()
         };
-        let cpu_first = classify_terminal_watchdog_for_record(
-            &record,
-            Some(start),
-            Some(start + 180),
-            config.clone(),
-            1,
-            &PhaseWatchdogContext::default(),
-            None,
-            HistorySource::Recorded(&cpu_earlier_telemetry),
-        );
+        let cpu_first = classify_terminal_watchdog_for_record(&WatchdogEvalContext {
+            record: &record,
+            started_at: Some(start),
+            finished_at: Some(start + 180),
+            config: config.clone(),
+            expected_nodes: 1,
+            phase_ctx: &default_phase,
+            archive_boundary: None,
+            source: HistorySource::Recorded(&cpu_earlier_telemetry),
+        });
         assert_eq!(cpu_first.status, WatchdogStatus::Warning);
         assert_eq!(cpu_first.observations.len(), 2);
         assert!(
@@ -3305,16 +3342,16 @@ mod tests {
             ],
             ..RecordedTelemetry::default()
         };
-        let no_warn = classify_terminal_watchdog_for_record(
-            &record,
-            Some(start),
-            Some(start + 180),
+        let no_warn = classify_terminal_watchdog_for_record(&WatchdogEvalContext {
+            record: &record,
+            started_at: Some(start),
+            finished_at: Some(start + 180),
             config,
-            1,
-            &PhaseWatchdogContext::default(),
-            None,
-            HistorySource::Recorded(&active_telemetry),
-        );
+            expected_nodes: 1,
+            phase_ctx: &default_phase,
+            archive_boundary: None,
+            source: HistorySource::Recorded(&active_telemetry),
+        });
         assert_eq!(no_warn.status, WatchdogStatus::Ok);
         assert_eq!(no_warn.message, "no warning during the run");
     }
@@ -3411,20 +3448,21 @@ mod tests {
             degraded_ticks: Some(0),
             reason: None,
         };
+        let base_policy = policy();
         let empty = BTreeMap::new();
         assert!(
-            find_earliest_terminal_warning(
-                WatchdogResource::Gpu,
-                &policy(),
-                &empty,
-                Some(60),
-                0,
-                &full_cov,
-                1,
-                &[],
-                &[],
-                true,
-            )
+            find_earliest_terminal_warning(&TerminalScanContext {
+                resource: WatchdogResource::Gpu,
+                base_policy: &base_policy,
+                samples: &empty,
+                interval_seconds: Some(60),
+                grace_end_ts: 0,
+                coverage: &full_cov,
+                expected_nodes: 1,
+                coverage_events: &[],
+                main_phase_intervals: &[],
+                skip_coverage_suppression: true,
+            })
             .is_none()
         );
 
@@ -3436,18 +3474,18 @@ mod tests {
             ("not-a-date".to_string(), sample(0.5, Some(1.0))),
             ("2026-04-10T10:03:00Z".to_string(), sample(0.5, Some(1.0))),
         ]);
-        let hit = find_earliest_terminal_warning(
-            WatchdogResource::Gpu,
-            &policy(),
-            &samples,
-            Some(60),
-            parse_scheduler_timestamp("2026-04-10T10:00:00Z").unwrap(),
-            &full_cov,
-            1,
-            &[],
-            &[],
-            true,
-        );
+        let hit = find_earliest_terminal_warning(&TerminalScanContext {
+            resource: WatchdogResource::Gpu,
+            base_policy: &base_policy,
+            samples: &samples,
+            interval_seconds: Some(60),
+            grace_end_ts: parse_scheduler_timestamp("2026-04-10T10:00:00Z").unwrap(),
+            coverage: &full_cov,
+            expected_nodes: 1,
+            coverage_events: &[],
+            main_phase_intervals: &[],
+            skip_coverage_suppression: true,
+        });
         let (warn_ts, obs) = hit.expect("should warn at 10:03 after reset at 10:01");
         assert_eq!(
             warn_ts,

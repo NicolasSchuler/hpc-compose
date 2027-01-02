@@ -273,7 +273,6 @@ pub(crate) fn load_declared_phases_for_record(
 /// `status` and `watch`, loading `events.jsonl` bounded by `archive_boundary`.
 #[cfg(test)]
 #[must_use]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn build_live_phase_strip_bounded(
     spec_path: Option<&Path>,
     record: &SubmissionRecord,
@@ -306,7 +305,6 @@ pub(super) fn build_live_phase_strip_bounded(
 /// `terminal_end_unix` (or the recorded `job.finished`/last event timestamp)
 /// instead of advancing with live wall-clock `now_unix`.
 #[must_use]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn build_live_phase_strip_from_events(
     spec_path: Option<&Path>,
     record: &SubmissionRecord,
@@ -563,9 +561,17 @@ fn phase_watchdog_context(
     }
 }
 
+/// Query options for [`build_phase_telemetry_report_bounded_in_window`].
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct PhaseTelemetryReportOptions<'a> {
+    pub(super) archive_boundary: Option<&'a Path>,
+    pub(super) archive_mode: bool,
+    pub(super) window: Option<(u64, u64)>,
+}
+
 /// Computes the deterministic per-phase telemetry report for `record`.
 #[must_use]
-#[allow(clippy::too_many_arguments)]
 #[cfg(test)]
 pub(super) fn build_phase_telemetry_report_bounded(
     record: &SubmissionRecord,
@@ -582,36 +588,35 @@ pub(super) fn build_phase_telemetry_report_bounded(
         host_facts,
         scheduler_bounds,
         run_summary,
-        archive_boundary,
-        archive_mode,
-        None,
+        &PhaseTelemetryReportOptions {
+            archive_boundary,
+            archive_mode,
+            window: None,
+        },
     )
 }
 
 /// Computes the deterministic per-phase telemetry report for `record`,
-/// optionally clipped to an explicit `[start_unix, end_unix]` analysis window
-/// (`stats --by-phase --window <start>..<end>`).
+/// optionally clipped to an explicit `[start_unix, end_unix]` analysis window.
+#[cfg(test)]
 #[must_use]
-#[allow(clippy::too_many_arguments)]
-pub fn build_phase_telemetry_report_bounded_in_window(
+pub(super) fn build_phase_telemetry_report_bounded_in_window(
     record: &SubmissionRecord,
     runtime_state: Option<&ServiceRuntimeStateFile>,
     host_facts: Option<&HostFacts>,
     scheduler_bounds: (Option<u64>, Option<u64>),
     run_summary: Option<&RunTelemetrySummary>,
-    archive_boundary: Option<&Path>,
-    archive_mode: bool,
-    window: Option<(u64, u64)>,
+    options: &PhaseTelemetryReportOptions<'_>,
 ) -> Option<PhaseTelemetryReport> {
-    if let Some((w_start, w_end)) = window
+    if let Some((w_start, w_end)) = options.window
         && w_end <= w_start
     {
         return None;
     }
-    let metrics_dir = metrics_dir_for_record_bounded(record, archive_boundary);
-    let samples = RecordedTelemetry::load(&metrics_dir, archive_boundary);
+    let metrics_dir = metrics_dir_for_record_bounded(record, options.archive_boundary);
+    let samples = RecordedTelemetry::load(&metrics_dir, options.archive_boundary);
     let events_report =
-        load_job_events_bounded(record, &JobEventsQuery::default(), archive_boundary).ok();
+        load_job_events_bounded(record, &JobEventsQuery::default(), options.archive_boundary).ok();
     let events = events_report
         .as_ref()
         .map(|r| r.events.as_slice())
@@ -620,36 +625,52 @@ pub fn build_phase_telemetry_report_bounded_in_window(
     let host_facts = match host_facts {
         Some(h) => Some(h),
         None => {
-            host_facts_loaded = load_host_facts_bounded(record, archive_boundary);
+            host_facts_loaded = load_host_facts_bounded(record, options.archive_boundary);
             host_facts_loaded.as_ref()
         }
     };
+    let view = TelemetryView::new(&samples, options.window);
 
-    phase_report_from_observations(
+    phase_report_from_observations(&PhaseObservationInput {
         record,
         runtime_state,
         host_facts,
         scheduler_bounds,
         run_summary,
-        archive_mode,
-        &TelemetryView::new(&samples, window),
+        archive_mode: options.archive_mode,
+        view: &view,
         events,
-        None,
-    )
+        observed_until: None,
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Preloaded run state, telemetry, and event inputs for [`phase_report_from_observations`].
+pub(super) struct PhaseObservationInput<'a> {
+    pub(super) record: &'a SubmissionRecord,
+    pub(super) runtime_state: Option<&'a ServiceRuntimeStateFile>,
+    pub(super) host_facts: Option<&'a HostFacts>,
+    pub(super) scheduler_bounds: (Option<u64>, Option<u64>),
+    pub(super) run_summary: Option<&'a RunTelemetrySummary>,
+    pub(super) archive_mode: bool,
+    pub(super) view: &'a TelemetryView<'a>,
+    pub(super) events: &'a [JobEvent],
+    pub(super) observed_until: Option<u64>,
+}
+
 pub(super) fn phase_report_from_observations(
-    record: &SubmissionRecord,
-    runtime_state: Option<&ServiceRuntimeStateFile>,
-    host_facts: Option<&HostFacts>,
-    scheduler_bounds: (Option<u64>, Option<u64>),
-    run_summary: Option<&RunTelemetrySummary>,
-    archive_mode: bool,
-    view: &TelemetryView<'_>,
-    events: &[JobEvent],
-    observed_until: Option<u64>,
+    input: &PhaseObservationInput<'_>,
 ) -> Option<PhaseTelemetryReport> {
+    let PhaseObservationInput {
+        record,
+        runtime_state,
+        scheduler_bounds,
+        run_summary,
+        archive_mode,
+        view,
+        events,
+        observed_until,
+        ..
+    } = *input;
     let samples = view.samples;
     let window = view.window;
     if window.is_some_and(|(start, end)| start >= end) {
@@ -670,17 +691,7 @@ pub(super) fn phase_report_from_observations(
         .map(|m| m.interval_seconds.max(1))
         .unwrap_or(DEFAULT_SAMPLER_INTERVAL_SECONDS);
 
-    let mut bounds = resolve_job_bounds(
-        record,
-        runtime_state,
-        host_facts,
-        scheduler_bounds,
-        events,
-        coverage_events,
-        gpu_rows,
-        cpu_rows,
-        meta.as_ref(),
-    );
+    let mut bounds = resolve_job_bounds(input);
 
     if let Some(end) = observed_until
         && scheduler_bounds.1.is_none()
@@ -787,19 +798,20 @@ struct ResolvedJobBounds {
     job_end: Option<u64>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn resolve_job_bounds(
-    record: &SubmissionRecord,
-    runtime_state: Option<&ServiceRuntimeStateFile>,
-    host_facts: Option<&HostFacts>,
-    scheduler_bounds: (Option<u64>, Option<u64>),
-    events: &[JobEvent],
-    coverage_events: &[CoverageEvent],
-    gpu_rows: &[GpuDeviceSampleRow],
-    cpu_rows: &[CpuSampleRow],
-    meta: Option<&SamplerMetaFile>,
-) -> ResolvedJobBounds {
-    let (scheduler_start_unix, scheduler_end_unix) = scheduler_bounds;
+fn resolve_job_bounds(input: &PhaseObservationInput<'_>) -> ResolvedJobBounds {
+    let record = input.record;
+    let runtime_state = input.runtime_state;
+    let host_facts = input.host_facts;
+    let (scheduler_start_unix, scheduler_end_unix) = input.scheduler_bounds;
+    let events = input.events;
+    let RecordedTelemetry {
+        meta,
+        gpu_rows,
+        cpu_rows,
+        coverage_events,
+        ..
+    } = input.view.samples;
+    let meta = meta.as_ref();
     let submitted_at = (record.submitted_at > 0).then_some(record.submitted_at);
 
     let min_started = runtime_state
@@ -1378,38 +1390,40 @@ fn expected_partial_outage_energy_delta_wh(
     delta_joules / 3600.0
 }
 
+/// Test input bundle for [`integrate_phase_telemetry`].
+#[cfg(test)]
+pub(super) struct PhaseIntegrationInput<'a> {
+    pub(super) source: PhaseSourceKind,
+    pub(super) candidates: &'a [PhaseCandidate],
+    pub(super) expect_idle_gpu_union: &'a [(u64, u64)],
+    pub(super) allocation: (Option<u64>, Option<u64>),
+    pub(super) sampler_interval_seconds: u64,
+    pub(super) gpu_rows: &'a [GpuDeviceSampleRow],
+    pub(super) cpu_rows: &'a [CpuSampleRow],
+    pub(super) coverage_events: &'a [CoverageEvent],
+    pub(super) meta: Option<&'a SamplerMetaFile>,
+    pub(super) run_summary: Option<&'a RunTelemetrySummary>,
+}
+
 /// Core pure boundary-clipped integrator shared by production code and
 /// conservation property tests.
-#[allow(clippy::too_many_arguments)]
 #[cfg(test)]
-pub(super) fn integrate_phase_telemetry(
-    source: PhaseSourceKind,
-    candidates: &[PhaseCandidate],
-    expect_idle_gpu_union: &[(u64, u64)],
-    alloc_start: Option<u64>,
-    alloc_end: Option<u64>,
-    sampler_interval_seconds: u64,
-    gpu_rows: &[GpuDeviceSampleRow],
-    cpu_rows: &[CpuSampleRow],
-    coverage_events: &[CoverageEvent],
-    meta: Option<&SamplerMetaFile>,
-    run_summary: Option<&RunTelemetrySummary>,
-) -> PhaseTelemetryReport {
+pub(super) fn integrate_phase_telemetry(input: &PhaseIntegrationInput<'_>) -> PhaseTelemetryReport {
     let samples = RecordedTelemetry {
-        meta: meta.cloned(),
-        gpu_rows: gpu_rows.to_vec(),
-        cpu_rows: cpu_rows.to_vec(),
-        coverage_events: coverage_events.to_vec(),
+        meta: input.meta.cloned(),
+        gpu_rows: input.gpu_rows.to_vec(),
+        cpu_rows: input.cpu_rows.to_vec(),
+        coverage_events: input.coverage_events.to_vec(),
         ..RecordedTelemetry::default()
     };
     integrate_phase_telemetry_in_window(
-        source,
-        candidates,
-        expect_idle_gpu_union,
-        (alloc_start, alloc_end),
-        sampler_interval_seconds,
+        input.source,
+        input.candidates,
+        input.expect_idle_gpu_union,
+        input.allocation,
+        input.sampler_interval_seconds,
         &TelemetryView::new(&samples, None),
-        run_summary,
+        input.run_summary,
     )
 }
 
@@ -1509,20 +1523,21 @@ fn integrate_phase_telemetry_in_window(
     let mut saw_any_idle_interval = false;
     let mut saw_any_energy_interval = false;
 
+    let prepared_series = PreparedTelemetrySeries {
+        expect_idle_gpu_union,
+        sampler_interval_seconds,
+        power_by_device: &power_by_device,
+        util_by_device: &util_by_device,
+        cpu_by_node: &cpu_by_node,
+        gpu_rows,
+        node_timestamps: &node_timestamps,
+        coverage_events,
+        cov_windows,
+        meta,
+    };
+
     for cand in candidates {
-        let eval = evaluate_candidate(
-            cand,
-            expect_idle_gpu_union,
-            sampler_interval_seconds,
-            &power_by_device,
-            &util_by_device,
-            &cpu_by_node,
-            gpu_rows,
-            &node_timestamps,
-            coverage_events,
-            cov_windows,
-            meta,
-        );
+        let eval = evaluate_candidate(cand, &prepared_series);
         if cand.track == DEFAULT_PHASE_TRACK && cand.kind != "builtin_queue" {
             main_track_duration_s += eval.duration_s;
             if let Some(idle) = eval.idle_s {
@@ -1566,19 +1581,7 @@ fn integrate_phase_telemetry_in_window(
             boundary_uncertainty_seconds: None,
             force_unobserved: false,
         };
-        let eval = evaluate_candidate(
-            &unattr_cand,
-            expect_idle_gpu_union,
-            sampler_interval_seconds,
-            &power_by_device,
-            &util_by_device,
-            &cpu_by_node,
-            gpu_rows,
-            &node_timestamps,
-            coverage_events,
-            cov_windows,
-            meta,
-        );
+        let eval = evaluate_candidate(&unattr_cand, &prepared_series);
         unattr_duration_s = eval.duration_s;
         if let Some(idle) = eval.idle_s {
             saw_any_idle_interval = true;
@@ -1699,20 +1702,35 @@ struct EvaluatedCandidate {
     raw_joules: Option<f64>,
 }
 
-#[allow(clippy::too_many_arguments)]
+struct PreparedTelemetrySeries<'a> {
+    expect_idle_gpu_union: &'a [(u64, u64)],
+    sampler_interval_seconds: u64,
+    power_by_device: &'a BTreeMap<(String, String), Vec<(u64, f64)>>,
+    util_by_device: &'a BTreeMap<(String, String), Vec<(u64, f64)>>,
+    cpu_by_node: &'a BTreeMap<String, Vec<(u64, Option<f64>)>>,
+    gpu_rows: &'a [GpuDeviceSampleRow],
+    node_timestamps: &'a BTreeMap<String, BTreeSet<u64>>,
+    coverage_events: &'a [CoverageEvent],
+    cov_windows: &'a [(u64, u64, f64)],
+    meta: Option<&'a SamplerMetaFile>,
+}
+
 fn evaluate_candidate(
     cand: &PhaseCandidate,
-    expect_idle_gpu_union: &[(u64, u64)],
-    sampler_interval_seconds: u64,
-    power_by_device: &BTreeMap<(String, String), Vec<(u64, f64)>>,
-    util_by_device: &BTreeMap<(String, String), Vec<(u64, f64)>>,
-    cpu_by_node: &BTreeMap<String, Vec<(u64, Option<f64>)>>,
-    gpu_rows: &[GpuDeviceSampleRow],
-    node_timestamps: &BTreeMap<String, BTreeSet<u64>>,
-    coverage_events: &[CoverageEvent],
-    cov_windows: &[(u64, u64, f64)],
-    meta: Option<&SamplerMetaFile>,
+    series: &PreparedTelemetrySeries<'_>,
 ) -> EvaluatedCandidate {
+    let PreparedTelemetrySeries {
+        expect_idle_gpu_union,
+        sampler_interval_seconds,
+        power_by_device,
+        util_by_device,
+        cpu_by_node,
+        gpu_rows,
+        node_timestamps,
+        coverage_events,
+        cov_windows,
+        meta,
+    } = *series;
     // The recorded interval, not the defaulted `sampler_interval_seconds`:
     // without `meta.json` no sample pair is a stalled stretch.
     let recorded_interval_seconds = meta.map(|meta| meta.interval_seconds);
@@ -2313,22 +2331,7 @@ mod tests {
     use super::*;
 
     fn format_utc_rfc3339(ts: u64) -> String {
-        // Howard Hinnant's civil-from-days inverse algorithm.
-        let z = (ts / 86_400) as i64 + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = (z - era * 146_097) as u64;
-        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-        let y = yoe as i64 + era * 400;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 };
-        let year = y + i64::from(m <= 2);
-        let rem = ts % 86_400;
-        let h = rem / 3600;
-        let min = (rem % 3600) / 60;
-        let s = rem % 60;
-        format!("{year:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}Z")
+        crate::time_util::format_unix_rfc3339_utc(ts)
     }
 
     fn gpu_row(ts: u64, node: &str, uuid: &str, util: f64, power_w: f64) -> GpuDeviceSampleRow {
@@ -2410,19 +2413,18 @@ mod tests {
             PhaseCandidate::builtin("phase_a", 100, 104, false),
             PhaseCandidate::builtin("phase_b", 104, 110, false),
         ];
-        let report = integrate_phase_telemetry(
-            PhaseSourceKind::Declared,
-            &cands,
-            &[(100, 104)], // phase_a expects idle GPU
-            Some(100),
-            Some(110),
-            1, // sampler interval 1s so neither phase is sub-interval
-            &rows,
-            &[],
-            &[],
-            None,
-            None,
-        );
+        let report = integrate_phase_telemetry(&PhaseIntegrationInput {
+            source: PhaseSourceKind::Declared,
+            candidates: &cands,
+            expect_idle_gpu_union: &[(100, 104)], // phase_a expects idle GPU
+            allocation: (Some(100), Some(110)),
+            sampler_interval_seconds: 1, // sampler interval 1s so neither phase is sub-interval
+            gpu_rows: &rows,
+            cpu_rows: &[],
+            coverage_events: &[],
+            meta: None,
+            run_summary: None,
+        });
         assert!(report.conservation.conserved_within_tolerance);
         assert_eq!(report.phases[0].gpu_energy_joules, Some(480.0));
         assert_eq!(report.phases[1].gpu_energy_joules, Some(1020.0));
@@ -2481,19 +2483,18 @@ mod tests {
             PhaseCandidate::builtin("serve", base + 300, base + 620, false),
         ];
         let integrate = |meta: Option<&SamplerMetaFile>| {
-            integrate_phase_telemetry(
-                PhaseSourceKind::Declared,
-                &cands,
-                &[],
-                Some(base),
-                Some(base + 620),
-                5,
-                &rows,
-                &[],
-                &ticks,
+            integrate_phase_telemetry(&PhaseIntegrationInput {
+                source: PhaseSourceKind::Declared,
+                candidates: &cands,
+                expect_idle_gpu_union: &[],
+                allocation: (Some(base), Some(base + 620)),
+                sampler_interval_seconds: 5,
+                gpu_rows: &rows,
+                cpu_rows: &[],
+                coverage_events: &ticks,
                 meta,
-                None,
-            )
+                run_summary: None,
+            })
         };
 
         let meta = sampler_meta(5);
@@ -2544,19 +2545,18 @@ mod tests {
             PhaseCandidate::builtin("short_warmup", 100, 102, false),
             PhaseCandidate::builtin("eval", 102, 110, false),
         ];
-        let report = integrate_phase_telemetry(
-            PhaseSourceKind::Declared,
-            &cands,
-            &[],
-            Some(100),
-            Some(110),
-            5,
-            &rows,
-            &[],
-            &[],
-            None,
-            None,
-        );
+        let report = integrate_phase_telemetry(&PhaseIntegrationInput {
+            source: PhaseSourceKind::Declared,
+            candidates: &cands,
+            expect_idle_gpu_union: &[],
+            allocation: (Some(100), Some(110)),
+            sampler_interval_seconds: 5,
+            gpu_rows: &rows,
+            cpu_rows: &[],
+            coverage_events: &[],
+            meta: None,
+            run_summary: None,
+        });
         assert!(report.phases[0].sub_interval);
         assert_eq!(report.phases[0].gpu_energy_wh, None);
         assert_eq!(report.phases[1].gpu_energy_joules, Some(1600.0));
@@ -2632,19 +2632,19 @@ mod tests {
                 }
             }
 
-            let report = integrate_phase_telemetry(
-                PhaseSourceKind::Declared,
-                &cands,
-                &merge_intervals(&idle_union),
-                Some(base),
-                Some(ts),
-                5,
-                &rows,
-                &[],
-                &[],
-                None,
-                None,
-            );
+            let idle_union_merged = merge_intervals(&idle_union);
+            let report = integrate_phase_telemetry(&PhaseIntegrationInput {
+                source: PhaseSourceKind::Declared,
+                candidates: &cands,
+                expect_idle_gpu_union: &idle_union_merged,
+                allocation: (Some(base), Some(ts)),
+                sampler_interval_seconds: 5,
+                gpu_rows: &rows,
+                cpu_rows: &[],
+                coverage_events: &[],
+                meta: None,
+                run_summary: None,
+            });
 
             // Duration conservation.
             let main_dur = report.conservation.main_track_duration_seconds
@@ -3124,19 +3124,18 @@ slurm:
             total_attempts: None,
             attempt_scope: None,
         };
-        let bad_energy = integrate_phase_telemetry(
-            PhaseSourceKind::Declared,
-            &cands,
-            &[],
-            Some(100),
-            Some(110),
-            1,
-            &rows,
-            &[],
-            &[],
-            None,
-            Some(&bogus_summary),
-        );
+        let bad_energy = integrate_phase_telemetry(&PhaseIntegrationInput {
+            source: PhaseSourceKind::Declared,
+            candidates: &cands,
+            expect_idle_gpu_union: &[],
+            allocation: (Some(100), Some(110)),
+            sampler_interval_seconds: 1,
+            gpu_rows: &rows,
+            cpu_rows: &[],
+            coverage_events: &[],
+            meta: None,
+            run_summary: Some(&bogus_summary),
+        });
         assert!(
             !bad_energy.conservation.conserved_within_tolerance,
             "deliberately inconsistent total Wh MUST fail conservation"
@@ -3144,19 +3143,18 @@ slurm:
 
         // Over-attributed energy (computed 0.5556 Wh > reported 0.1 Wh) also fails.
         bogus_summary.gpu_energy_wh = Some(0.1);
-        let over_attr = integrate_phase_telemetry(
-            PhaseSourceKind::Declared,
-            &cands,
-            &[],
-            Some(100),
-            Some(110),
-            1,
-            &rows,
-            &[],
-            &[],
-            None,
-            Some(&bogus_summary),
-        );
+        let over_attr = integrate_phase_telemetry(&PhaseIntegrationInput {
+            source: PhaseSourceKind::Declared,
+            candidates: &cands,
+            expect_idle_gpu_union: &[],
+            allocation: (Some(100), Some(110)),
+            sampler_interval_seconds: 1,
+            gpu_rows: &rows,
+            cpu_rows: &[],
+            coverage_events: &[],
+            meta: None,
+            run_summary: Some(&bogus_summary),
+        });
         assert!(!over_attr.conservation.conserved_within_tolerance);
 
         // Overlapping main-track candidates fail duration consistency.
@@ -3165,19 +3163,18 @@ slurm:
             PhaseCandidate::builtin("p1", 100, 108, false),
             PhaseCandidate::builtin("p2", 104, 110, false),
         ];
-        let bad_dur = integrate_phase_telemetry(
-            PhaseSourceKind::Declared,
-            &overlapping,
-            &[],
-            Some(100),
-            Some(110),
-            1,
-            &rows,
-            &[],
-            &[],
-            None,
-            Some(&bogus_summary),
-        );
+        let bad_dur = integrate_phase_telemetry(&PhaseIntegrationInput {
+            source: PhaseSourceKind::Declared,
+            candidates: &overlapping,
+            expect_idle_gpu_union: &[],
+            allocation: (Some(100), Some(110)),
+            sampler_interval_seconds: 1,
+            gpu_rows: &rows,
+            cpu_rows: &[],
+            coverage_events: &[],
+            meta: None,
+            run_summary: Some(&bogus_summary),
+        });
         assert!(!bad_dur.conservation.conserved_within_tolerance);
     }
 
@@ -3365,17 +3362,17 @@ slurm:
         let summary = rollup.summary.as_ref().expect("run summary");
         assert_eq!(summary.wall_seconds, Some(40));
 
-        let report = phase_report_from_observations(
-            &record,
-            Some(&runtime_state),
-            None,
-            (None, None),
-            Some(summary),
-            true,
-            &view,
-            &[],
-            Some(140),
-        )
+        let report = phase_report_from_observations(&PhaseObservationInput {
+            record: &record,
+            runtime_state: Some(&runtime_state),
+            host_facts: None,
+            scheduler_bounds: (None, None),
+            run_summary: Some(summary),
+            archive_mode: true,
+            view: &view,
+            events: &[],
+            observed_until: Some(140),
+        })
         .expect("phase report");
         assert_eq!(report.conservation.wall_seconds_total, Some(40));
         assert!(
@@ -3418,19 +3415,18 @@ slurm:
             PhaseCandidate::builtin("eval", base, base + 20, false),
             PhaseCandidate::builtin("teardown", base + 20, base + 24, false),
         ];
-        let report = integrate_phase_telemetry(
-            PhaseSourceKind::Declared,
-            &cands,
-            &[],
-            Some(base),
-            Some(base + 24),
-            5,
-            &rows,
-            &[],
-            &cov,
-            Some(&meta),
-            None,
-        );
+        let report = integrate_phase_telemetry(&PhaseIntegrationInput {
+            source: PhaseSourceKind::Declared,
+            candidates: &cands,
+            expect_idle_gpu_union: &[],
+            allocation: (Some(base), Some(base + 24)),
+            sampler_interval_seconds: 5,
+            gpu_rows: &rows,
+            cpu_rows: &[],
+            coverage_events: &cov,
+            meta: Some(&meta),
+            run_summary: None,
+        });
         let eval = report.phases.iter().find(|p| p.name == "eval").unwrap();
         let teardown = report.phases.iter().find(|p| p.name == "teardown").unwrap();
         assert!(!eval.unobserved);
@@ -3447,19 +3443,18 @@ slurm:
         // Even without coverage.jsonl, a teardown phase with only a boundary
         // sample at its start timestamp (no interior samples or covered pairs)
         // must withhold gpu_util_pct.
-        let no_cov_report = integrate_phase_telemetry(
-            PhaseSourceKind::Declared,
-            &cands,
-            &[],
-            Some(base),
-            Some(base + 24),
-            5,
-            &rows,
-            &[],
-            &[],
-            None,
-            None,
-        );
+        let no_cov_report = integrate_phase_telemetry(&PhaseIntegrationInput {
+            source: PhaseSourceKind::Declared,
+            candidates: &cands,
+            expect_idle_gpu_union: &[],
+            allocation: (Some(base), Some(base + 24)),
+            sampler_interval_seconds: 5,
+            gpu_rows: &rows,
+            cpu_rows: &[],
+            coverage_events: &[],
+            meta: None,
+            run_summary: None,
+        });
         let teardown_no_cov = no_cov_report
             .phases
             .iter()

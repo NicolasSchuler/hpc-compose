@@ -996,22 +996,17 @@ fn export_job_artifacts(
     }
 }
 
-fn copy_regular_files_only(
-    src_root: &Path,
-    dst_root: &Path,
-    job_id: &str,
-    boundary: Option<&Path>,
-    omissions: &mut Vec<BundleOmission>,
-) -> Result<BTreeSet<String>> {
-    fn walk(
-        base: &Path,
-        current: &Path,
-        dst_root: &Path,
-        job_id: &str,
-        boundary: Option<&Path>,
-        omissions: &mut Vec<BundleOmission>,
-        copied: &mut BTreeSet<String>,
-    ) -> Result<()> {
+struct ArtifactCopyContext<'a> {
+    base: &'a Path,
+    dst_root: &'a Path,
+    job_id: &'a str,
+    boundary: Option<&'a Path>,
+    omissions: &'a mut Vec<BundleOmission>,
+    copied: BTreeSet<String>,
+}
+
+impl ArtifactCopyContext<'_> {
+    fn walk(&mut self, current: &Path) -> Result<()> {
         let mut entries: Vec<PathBuf> = fs::read_dir(current)
             .with_context(|| format!("failed to read {}", current.display()))?
             .collect::<std::io::Result<Vec<_>>>()?
@@ -1022,14 +1017,14 @@ fn copy_regular_files_only(
         for path in entries {
             let meta = fs::symlink_metadata(&path)
                 .with_context(|| format!("failed to stat {}", path.display()))?;
-            let rel = path.strip_prefix(base).expect("path under base");
+            let rel = path.strip_prefix(self.base).expect("path under base");
             let file_name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             if meta.file_type().is_symlink() {
-                omissions.push(BundleOmission {
-                    job_id: Some(job_id.to_string()),
+                self.omissions.push(BundleOmission {
+                    job_id: Some(self.job_id.to_string()),
                     category: "artifact_symlink".to_string(),
                     reason: format!(
                         "skipped symlink {} in artifacts payload to prevent archive escape",
@@ -1039,8 +1034,8 @@ fn copy_regular_files_only(
                 continue;
             }
             if has_unsupported_bundle_name_chars(&file_name) {
-                omissions.push(BundleOmission {
-                    job_id: Some(job_id.to_string()),
+                self.omissions.push(BundleOmission {
+                    job_id: Some(self.job_id.to_string()),
                     category: "unsafe_artifact_filename".to_string(),
                     reason: format!(
                         "skipped artifact {:?} with unsupported filename character (backslash or newline)",
@@ -1050,8 +1045,8 @@ fn copy_regular_files_only(
                 continue;
             }
             if is_excluded_dotenv_name(&file_name) {
-                omissions.push(BundleOmission {
-                    job_id: Some(job_id.to_string()),
+                self.omissions.push(BundleOmission {
+                    job_id: Some(self.job_id.to_string()),
                     category: "dotenv".to_string(),
                     reason: format!(
                         "excluded dotenv file {} inside artifacts payload under publish-safe policy",
@@ -1060,7 +1055,7 @@ fn copy_regular_files_only(
                 });
                 continue;
             }
-            if let Some(root) = boundary
+            if let Some(root) = self.boundary
                 && !path_within_boundary(&path, Some(root))
             {
                 bail!(
@@ -1069,11 +1064,11 @@ fn copy_regular_files_only(
                     root.display()
                 );
             }
-            let target = dst_root.join(rel);
+            let target = self.dst_root.join(rel);
             if meta.is_dir() {
                 fs::create_dir_all(&target)
                     .with_context(|| format!("failed to create {}", target.display()))?;
-                walk(base, &path, dst_root, job_id, boundary, omissions, copied)?;
+                self.walk(&path)?;
             } else if meta.is_file() {
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent)?;
@@ -1085,22 +1080,30 @@ fn copy_regular_files_only(
                         target.display()
                     )
                 })?;
-                copied.insert(rel.to_string_lossy().replace('\\', "/"));
+                self.copied.insert(rel.to_string_lossy().replace('\\', "/"));
             }
         }
         Ok(())
     }
-    let mut copied = BTreeSet::new();
-    walk(
-        src_root,
-        src_root,
+}
+
+fn copy_regular_files_only(
+    src_root: &Path,
+    dst_root: &Path,
+    job_id: &str,
+    boundary: Option<&Path>,
+    omissions: &mut Vec<BundleOmission>,
+) -> Result<BTreeSet<String>> {
+    let mut ctx = ArtifactCopyContext {
+        base: src_root,
         dst_root,
         job_id,
         boundary,
         omissions,
-        &mut copied,
-    )?;
-    Ok(copied)
+        copied: BTreeSet::new(),
+    };
+    ctx.walk(src_root)?;
+    Ok(ctx.copied)
 }
 
 fn resolve_resume_log_dir(record: &SubmissionRecord, boundary: Option<&Path>) -> PathBuf {

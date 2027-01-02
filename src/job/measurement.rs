@@ -7,7 +7,7 @@ use crate::time_util::parse_rfc3339_utc_unix;
 
 use super::model::SubmissionRecord;
 use super::observation::JobObservation;
-use super::phases::{PhaseTelemetryReport, phase_report_from_observations};
+use super::phases::{PhaseObservationInput, PhaseTelemetryReport, phase_report_from_observations};
 use super::sampler_protocol::RecordedTelemetry;
 use super::telemetry::{
     HostFacts, expected_nodes_for_record_with_mode, load_host_facts_bounded,
@@ -116,17 +116,17 @@ impl MeasuredRun {
             observed_until,
         );
         let phases = if by_phase {
-            phase_report_from_observations(
+            phase_report_from_observations(&PhaseObservationInput {
                 record,
-                runtime,
-                host_facts.as_ref(),
-                (None, finished),
-                rollup.summary.as_ref(),
+                runtime_state: runtime,
+                host_facts: host_facts.as_ref(),
+                scheduler_bounds: (None, finished),
+                run_summary: rollup.summary.as_ref(),
                 archive_mode,
-                &view,
+                view: &view,
                 events,
                 observed_until,
-            )
+            })
         } else {
             None
         };

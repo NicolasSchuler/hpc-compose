@@ -642,12 +642,16 @@ pub fn build_job_diff_report_with_archive_mode(
     }
     let host_changes = host_changes(left, right, archive_mode, &mut notes);
     let metric_changes = build_pairwise_metric_changes(
-        left,
-        right,
-        &left_measured,
-        &right_measured,
-        left_boundary,
-        right_boundary,
+        &PairwiseRunSide {
+            record: left,
+            run: &left_measured,
+            boundary: left_boundary,
+        },
+        &PairwiseRunSide {
+            record: right,
+            run: &right_measured,
+            boundary: right_boundary,
+        },
         &mut notes,
     );
 
@@ -748,18 +752,70 @@ fn sampling_comparison_note_for_gpu_runs<'a>(
     undersampled_comparison_reason(gpu_runs)
 }
 
+struct PairwiseRunSide<'a> {
+    record: &'a SubmissionRecord,
+    run: &'a MeasuredRun,
+    boundary: Option<&'a Path>,
+}
+
+struct MetricComparisonSpec<'a> {
+    metric: &'a str,
+    label: &'a str,
+    unit: Option<&'a str>,
+    app_reported: bool,
+    left_val: Option<f64>,
+    right_val: Option<f64>,
+    left_lower_bound: bool,
+    right_lower_bound: bool,
+    not_comparable_reason: Option<String>,
+    decimals: usize,
+}
+
+fn push_metric_change(out: &mut Vec<JobDiffMetricChange>, spec: MetricComparisonSpec<'_>) {
+    if spec.left_val.is_none() && spec.right_val.is_none() {
+        return;
+    }
+    let round = |v: f64| {
+        if spec.decimals >= 4 {
+            round4(v)
+        } else {
+            round2(v)
+        }
+    };
+    let l = spec.left_val.map(round);
+    let r = spec.right_val.map(round);
+    let is_pct = spec.unit == Some("%");
+    let (delta, delta_pct) = match (l, r, spec.not_comparable_reason.as_ref()) {
+        (Some(lv), Some(rv), None) => {
+            let d = round(rv - lv);
+            let dp = (!is_pct && lv.abs() > 1e-12).then(|| round2((rv - lv) / lv.abs() * 100.0));
+            (Some(d), dp)
+        }
+        _ => (None, None),
+    };
+    out.push(JobDiffMetricChange {
+        metric: spec.metric.to_string(),
+        label: spec.label.to_string(),
+        unit: spec.unit.map(str::to_string),
+        app_reported: spec.app_reported,
+        left: l,
+        right: r,
+        left_lower_bound: spec.left_lower_bound,
+        right_lower_bound: spec.right_lower_bound,
+        delta,
+        delta_pct,
+        not_comparable_reason: spec.not_comparable_reason,
+    });
+}
+
 fn build_pairwise_metric_changes(
-    left: &SubmissionRecord,
-    right: &SubmissionRecord,
-    left_run: &MeasuredRun,
-    right_run: &MeasuredRun,
-    left_boundary: Option<&Path>,
-    right_boundary: Option<&Path>,
+    left: &PairwiseRunSide<'_>,
+    right: &PairwiseRunSide<'_>,
     notes: &mut Vec<String>,
 ) -> Vec<JobDiffMetricChange> {
     let mut out = Vec::new();
-    let left_cov = measured_coverage(left_run);
-    let right_cov = measured_coverage(right_run);
+    let left_cov = measured_coverage(left.run);
+    let right_cov = measured_coverage(right.run);
     let left_gpu_covers = left_cov
         .collectors
         .iter()
@@ -776,8 +832,8 @@ fn build_pairwise_metric_changes(
             c.coverage
                 .supports_allocation_conclusions(right_cov.expected_nodes)
         });
-    let left_summary = left_run.summary.as_ref();
-    let right_summary = right_run.summary.as_ref();
+    let left_summary = left.run.summary.as_ref();
+    let right_summary = right.run.summary.as_ref();
     let (left_energy_ev, left_idle_ev) = allocation_totals_evidence(left_summary, left_gpu_covers);
     let (right_energy_ev, right_idle_ev) =
         allocation_totals_evidence(right_summary, right_gpu_covers);
@@ -811,87 +867,53 @@ fn build_pairwise_metric_changes(
         _ => None,
     };
 
-    let mut push_metric = |metric: &str,
-                           label: &str,
-                           unit: Option<&str>,
-                           app_reported: bool,
-                           left_val: Option<f64>,
-                           right_val: Option<f64>,
-                           left_lb: bool,
-                           right_lb: bool,
-                           not_comparable_reason: Option<String>,
-                           decimals: usize| {
-        if left_val.is_none() && right_val.is_none() {
-            return;
-        }
-        let round = |v: f64| if decimals >= 4 { round4(v) } else { round2(v) };
-        let l = left_val.map(round);
-        let r = right_val.map(round);
-        let is_pct = unit == Some("%");
-        let (delta, delta_pct) = match (l, r, not_comparable_reason.as_ref()) {
-            (Some(lv), Some(rv), None) => {
-                let d = round(rv - lv);
-                let dp =
-                    (!is_pct && lv.abs() > 1e-12).then(|| round2((rv - lv) / lv.abs() * 100.0));
-                (Some(d), dp)
-            }
-            _ => (None, None),
-        };
-        out.push(JobDiffMetricChange {
-            metric: metric.to_string(),
-            label: label.to_string(),
-            unit: unit.map(str::to_string),
-            app_reported,
-            left: l,
-            right: r,
-            left_lower_bound: left_lb,
-            right_lower_bound: right_lb,
-            delta,
-            delta_pct,
-            not_comparable_reason,
-        });
-    };
-
-    let wall_of = |record: &SubmissionRecord, run: &MeasuredRun| -> Option<f64> {
-        run.summary
+    let wall_of = |side: &PairwiseRunSide<'_>| -> Option<f64> {
+        side.run
+            .summary
             .as_ref()
             .and_then(|s| s.wall_seconds)
-            .or_else(|| match &run.observation.state {
+            .or_else(|| match &side.run.observation.state {
                 RuntimeStateRead::Readable { state, .. } => {
-                    let start = state.job_started_at.unwrap_or(record.submitted_at);
+                    let start = state.job_started_at.unwrap_or(side.record.submitted_at);
                     state.job_finished_at.map(|end| end.saturating_sub(start))
                 }
                 _ => None,
             })
             .map(|s| s as f64)
     };
-    push_metric(
-        "wall_seconds",
-        "wall time",
-        Some("s"),
-        false,
-        wall_of(left, left_run),
-        wall_of(right, right_run),
-        false,
-        false,
-        None,
-        2,
+    push_metric_change(
+        &mut out,
+        MetricComparisonSpec {
+            metric: "wall_seconds",
+            label: "wall time",
+            unit: Some("s"),
+            app_reported: false,
+            left_val: wall_of(left),
+            right_val: wall_of(right),
+            left_lower_bound: false,
+            right_lower_bound: false,
+            not_comparable_reason: None,
+            decimals: 2,
+        },
     );
-    push_metric(
-        "time_to_ready_seconds",
-        "time to ready",
-        Some("s"),
-        false,
-        left_summary
-            .and_then(|s| s.time_to_ready_seconds)
-            .map(|v| v as f64),
-        right_summary
-            .and_then(|s| s.time_to_ready_seconds)
-            .map(|v| v as f64),
-        false,
-        false,
-        None,
-        2,
+    push_metric_change(
+        &mut out,
+        MetricComparisonSpec {
+            metric: "time_to_ready_seconds",
+            label: "time to ready",
+            unit: Some("s"),
+            app_reported: false,
+            left_val: left_summary
+                .and_then(|s| s.time_to_ready_seconds)
+                .map(|v| v as f64),
+            right_val: right_summary
+                .and_then(|s| s.time_to_ready_seconds)
+                .map(|v| v as f64),
+            left_lower_bound: false,
+            right_lower_bound: false,
+            not_comparable_reason: None,
+            decimals: 2,
+        },
     );
 
     let integrated_reason = sampling_mismatch_reason
@@ -903,34 +925,42 @@ fn build_pairwise_metric_changes(
     let right_energy = right_summary
         .and_then(|s| s.gpu_energy_wh)
         .filter(|_| right_energy_ev != AllocationEvidence::PartialNodeScope);
-    push_metric(
-        "gpu_energy_wh",
-        "GPU energy",
-        Some("Wh"),
-        false,
-        left_energy,
-        right_energy,
-        left_energy.is_some() && left_energy_ev == AllocationEvidence::LowerBound,
-        right_energy.is_some() && right_energy_ev == AllocationEvidence::LowerBound,
-        integrated_reason.clone(),
-        4,
+    push_metric_change(
+        &mut out,
+        MetricComparisonSpec {
+            metric: "gpu_energy_wh",
+            label: "GPU energy",
+            unit: Some("Wh"),
+            app_reported: false,
+            left_val: left_energy,
+            right_val: right_energy,
+            left_lower_bound: left_energy.is_some()
+                && left_energy_ev == AllocationEvidence::LowerBound,
+            right_lower_bound: right_energy.is_some()
+                && right_energy_ev == AllocationEvidence::LowerBound,
+            not_comparable_reason: integrated_reason.clone(),
+            decimals: 4,
+        },
     );
 
-    push_metric(
-        "gpu_util_mean_pct",
-        "GPU utilization",
-        Some("%"),
-        false,
-        left_summary
-            .and_then(|s| s.gpu_util_pct.as_ref())
-            .and_then(|u| u.mean),
-        right_summary
-            .and_then(|s| s.gpu_util_pct.as_ref())
-            .and_then(|u| u.mean),
-        false,
-        false,
-        sampling_mismatch_reason,
-        2,
+    push_metric_change(
+        &mut out,
+        MetricComparisonSpec {
+            metric: "gpu_util_mean_pct",
+            label: "GPU utilization",
+            unit: Some("%"),
+            app_reported: false,
+            left_val: left_summary
+                .and_then(|s| s.gpu_util_pct.as_ref())
+                .and_then(|u| u.mean),
+            right_val: right_summary
+                .and_then(|s| s.gpu_util_pct.as_ref())
+                .and_then(|u| u.mean),
+            left_lower_bound: false,
+            right_lower_bound: false,
+            not_comparable_reason: sampling_mismatch_reason,
+            decimals: 2,
+        },
     );
 
     let left_idle = left_summary
@@ -939,56 +969,64 @@ fn build_pairwise_metric_changes(
     let right_idle = right_summary
         .and_then(|s| s.idle_gpu_seconds)
         .filter(|_| right_idle_ev != AllocationEvidence::PartialNodeScope);
-    push_metric(
-        "idle_gpu_seconds",
-        "idle GPU time",
-        Some("GPU-s"),
-        false,
-        left_idle,
-        right_idle,
-        left_idle.is_some() && left_idle_ev == AllocationEvidence::LowerBound,
-        right_idle.is_some() && right_idle_ev == AllocationEvidence::LowerBound,
-        integrated_reason,
-        2,
+    push_metric_change(
+        &mut out,
+        MetricComparisonSpec {
+            metric: "idle_gpu_seconds",
+            label: "idle GPU time",
+            unit: Some("GPU-s"),
+            app_reported: false,
+            left_val: left_idle,
+            right_val: right_idle,
+            left_lower_bound: left_idle.is_some() && left_idle_ev == AllocationEvidence::LowerBound,
+            right_lower_bound: right_idle.is_some()
+                && right_idle_ev == AllocationEvidence::LowerBound,
+            not_comparable_reason: integrated_reason,
+            decimals: 2,
+        },
     );
 
-    push_metric(
-        "peak_gpu_memory_mib",
-        "peak VRAM",
-        Some("MiB"),
-        false,
-        left_summary
-            .and_then(|s| s.peak_gpu_memory_mib)
-            .map(|v| v as f64),
-        right_summary
-            .and_then(|s| s.peak_gpu_memory_mib)
-            .map(|v| v as f64),
-        false,
-        false,
-        None,
-        2,
+    push_metric_change(
+        &mut out,
+        MetricComparisonSpec {
+            metric: "peak_gpu_memory_mib",
+            label: "peak VRAM",
+            unit: Some("MiB"),
+            app_reported: false,
+            left_val: left_summary
+                .and_then(|s| s.peak_gpu_memory_mib)
+                .map(|v| v as f64),
+            right_val: right_summary
+                .and_then(|s| s.peak_gpu_memory_mib)
+                .map(|v| v as f64),
+            left_lower_bound: false,
+            right_lower_bound: false,
+            not_comparable_reason: None,
+            decimals: 2,
+        },
     );
 
-    let load_app = |record: &SubmissionRecord, run: &MeasuredRun, boundary: Option<&Path>| {
-        let t0 = match &run.observation.state {
+    let load_app = |side: &PairwiseRunSide<'_>| {
+        let t0 = match &side.run.observation.state {
             RuntimeStateRead::Readable { state, .. } => {
-                state.job_started_at.unwrap_or(record.submitted_at)
+                state.job_started_at.unwrap_or(side.record.submitted_at)
             }
-            _ => record.submitted_at,
+            _ => side.record.submitted_at,
         };
-        let span = run
+        let span = side
+            .run
             .summary
             .as_ref()
             .and_then(|s| s.wall_seconds)
             .unwrap_or(0) as f64;
         let mut map: BTreeMap<String, (f64, Option<String>)> = BTreeMap::new();
-        for series in load_app_metrics_for_record(record, t0, span, None, boundary) {
+        for series in load_app_metrics_for_record(side.record, t0, span, None, side.boundary) {
             map.insert(series.name, (series.last, series.unit));
         }
         map
     };
-    let left_app = load_app(left, left_run, left_boundary);
-    let right_app = load_app(right, right_run, right_boundary);
+    let left_app = load_app(left);
+    let right_app = load_app(right);
     let app_names: BTreeSet<&str> = left_app
         .keys()
         .chain(right_app.keys())
@@ -1000,17 +1038,21 @@ fn build_pairwise_metric_changes(
         let unit = r
             .and_then(|(_, u)| u.as_deref())
             .or_else(|| l.and_then(|(_, u)| u.as_deref()));
-        push_metric(
-            &format!("app.{name}"),
-            name,
-            unit,
-            true,
-            l.map(|(v, _)| *v),
-            r.map(|(v, _)| *v),
-            false,
-            false,
-            None,
-            4,
+        let metric_key = format!("app.{name}");
+        push_metric_change(
+            &mut out,
+            MetricComparisonSpec {
+                metric: &metric_key,
+                label: name,
+                unit,
+                app_reported: true,
+                left_val: l.map(|(v, _)| *v),
+                right_val: r.map(|(v, _)| *v),
+                left_lower_bound: false,
+                right_lower_bound: false,
+                not_comparable_reason: None,
+                decimals: 4,
+            },
         );
     }
 
