@@ -31,12 +31,12 @@ use crate::snapshot::{
     JobCardSnapshot, PATTERN_FINDINGS_MAX, PatternFindingBrief, PostMortemEventRow,
     PostMortemSnapshot, ProjectPollState, ProjectStatusSnapshot, SNAPSHOT_SCHEMA_VERSION,
     SeenState, ServiceBrief, SessionTransition, TELEMETRY_STALE_AFTER_SECONDS, TelemetryBrief,
-    VisualAttention, bound_snapshot_jobs, detect_session_transitions_with_history,
+    VisualAttention, bound_snapshot_jobs, cluster_label, detect_session_transitions_with_history,
     detect_transitions_with_known_terminals, discard_snapshot_set_aside_for_demo,
     format_exit_status, job_actions, load_seen_state, map_wire_attention, map_wire_freshness,
-    read_previous_real_snapshot, reduce_fleet, reduce_monitoring_state, retain_banner_alerts,
-    retain_session_transitions, retain_transitions, save_seen_state, summarize_arrays,
-    write_snapshot_atomic,
+    plain_failure_headline, populate_presentation_fields, read_previous_real_snapshot,
+    reduce_fleet, reduce_monitoring_state, retain_banner_alerts, retain_session_transitions,
+    retain_transitions, save_seen_state, summarize_arrays, write_snapshot_atomic,
 };
 
 /// Project-match rank: the job's Compose file matches the project's configured Compose file.
@@ -49,6 +49,7 @@ pub const PROJECT_MATCH_ROOT: u8 = 1;
 pub const PROJECT_MATCH_UNVERIFIED: u8 = 0;
 
 const SSH_MUX_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+const CONTEXT_WATCH_PATHS_TIMEOUT: Duration = Duration::from_secs(3);
 const HPC_COMPOSE_POLL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Overall wall-clock budget for one multi-project poll, strictly below the
 /// macOS app's 45 s subprocess kill timeout so slow projects never starve
@@ -250,6 +251,100 @@ fn check_ssh_mux_via_remote_status(
         },
     );
     parsed
+}
+
+/// Parses `runtime_paths.{metadata_root, jobs_dir}` from `hpc-compose context
+/// --format json` output into ordered, deduplicated, sanitized local watch paths.
+fn parse_context_watch_paths(val: &JsonValue) -> Option<Vec<String>> {
+    if val.get("schema_version").and_then(JsonValue::as_u64) != Some(1) {
+        return None;
+    }
+    let runtime_paths = val.get("runtime_paths")?.as_object()?;
+    let mut paths = Vec::new();
+    for key in ["metadata_root", "jobs_dir"] {
+        let Some(raw) = runtime_paths
+            .get(key)
+            .and_then(|entry| entry.get("value"))
+            .and_then(JsonValue::as_str)
+        else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || sanitize_remote_text(trimmed) != trimmed {
+            continue;
+        }
+        let path = trimmed.to_string();
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    (!paths.is_empty()).then_some(paths)
+}
+
+/// Resolves local filesystem directories to watch for a tracked local project
+/// strictly through `hpc-compose context --format json` (`runtime_paths.{
+/// metadata_root, jobs_dir}`). Never runs for remote projects, preserving the
+/// 0-packet 2FA guard. Returns `None` when the binary does not support
+/// `context --format json` or fails, allowing callers to carry forward earlier
+/// paths or fall back cleanly.
+fn resolve_local_watch_paths(
+    hpc_compose_bin: &str,
+    project: &TrackedProject,
+    state_dir: &Path,
+    timeout: Duration,
+) -> Option<Vec<String>> {
+    if project.remote.is_some() || !project.project_root.is_dir() || timeout.is_zero() {
+        return None;
+    }
+    let mut args = vec![
+        "context".to_string(),
+        "--format".to_string(),
+        "json".to_string(),
+    ];
+    if let Some(file) = project.configured_compose_file() {
+        args.push("-f".to_string());
+        args.push(file.to_string());
+    }
+    if let Some(profile) = project.profile.as_deref() {
+        args.push("--profile".to_string());
+        args.push(profile.to_string());
+    }
+    let t0 = Instant::now();
+    let mut cmd = Command::new(hpc_compose_bin);
+    cmd.current_dir(&project.project_root).args(&args);
+    let result = run_command_with_timeout(cmd, None, true, timeout);
+    let (paths, exit_code, note) = match result {
+        Ok(out) if out.timed_out => (None, None, "context_watch_paths_timeout_killed"),
+        Ok(out) if out.status.is_some_and(|s| s.success()) => {
+            let parsed = serde_json::from_slice::<JsonValue>(&out.stdout)
+                .ok()
+                .and_then(|val| parse_context_watch_paths(&val));
+            let note = if parsed.is_some() {
+                "context_watch_paths_ok"
+            } else {
+                "context_watch_paths_unsupported"
+            };
+            (parsed, out.status.and_then(|s| s.code()), note)
+        }
+        Ok(out) => (
+            None,
+            out.status.and_then(|s| s.code()),
+            "context_watch_paths_failed",
+        ),
+        Err(_) => (None, None, "context_watch_paths_spawn_failed"),
+    };
+    append_audit_entry(
+        state_dir,
+        &AuditLogEntry {
+            ts_unix: now_unix(),
+            program: hpc_compose_bin.to_string(),
+            argv: args,
+            exit_code,
+            duration_ms: t0.elapsed().as_millis() as u64,
+            note: Some(note.to_string()),
+        },
+    );
+    paths
 }
 
 /// Evaluates whether the configured [`KeepalivePolicy`] permits an automatic
@@ -500,6 +595,9 @@ fn poll_all_projects_with_lock_and_budget(
 
     for (idx, project) in registry.projects.iter().enumerate() {
         let identity = project.identity_key();
+        let previous_project = previous
+            .as_ref()
+            .and_then(|p| p.projects.iter().find(|s| s.identity_key() == identity));
         let mut status = ProjectStatusSnapshot {
             alias: project.alias.clone(),
             project_root: project.project_root.display().to_string(),
@@ -507,13 +605,17 @@ fn poll_all_projects_with_lock_and_budget(
             profile: project.profile.clone(),
             remote: project.remote.clone(),
             state: ProjectPollState::Live,
-            last_success_unix: previous
-                .as_ref()
-                .and_then(|p| p.projects.iter().find(|s| s.identity_key() == identity))
-                .and_then(|s| s.last_success_unix),
+            last_success_unix: previous_project.and_then(|s| s.last_success_unix),
             automatic_polling: false,
             duplicate_alias: duplicate_aliases.contains(&project.alias),
             note: None,
+            watch_paths: if project.remote.is_none() {
+                previous_project
+                    .map(|s| s.watch_paths.clone())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            },
         };
         let remaining = poll_deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -565,6 +667,19 @@ fn poll_all_projects_with_lock_and_budget(
             Ok(ProjectPoll::Polled) => {
                 status.last_success_unix = Some(now);
                 polled_projects.insert(identity);
+                if project.remote.is_none() {
+                    let context_timeout = poll_deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(CONTEXT_WATCH_PATHS_TIMEOUT);
+                    if let Some(paths) = resolve_local_watch_paths(
+                        &config.hpc_compose_bin,
+                        project,
+                        state_dir,
+                        context_timeout,
+                    ) {
+                        status.watch_paths = paths;
+                    }
+                }
             }
             Ok(ProjectPoll::Skipped {
                 freshness,
@@ -620,6 +735,9 @@ fn poll_all_projects_with_lock_and_budget(
                 );
                 status.state = state;
                 status.note = Some(clean_note);
+                if state == ProjectPollState::Misconfigured {
+                    status.watch_paths.clear();
+                }
             }
         }
         project_statuses.push(status);
@@ -761,12 +879,13 @@ fn poll_all_projects_with_lock_and_budget(
         .filter_map(|p| p.last_success_unix)
         .max()
         .or_else(|| previous.as_ref().and_then(|p| p.last_success_unix));
-    let snapshot = BarSnapshot {
+    let mut snapshot = BarSnapshot {
         schema_version: SNAPSHOT_SCHEMA_VERSION,
         generated_at_unix: now,
         poll_interval_seconds: config.poll_interval_seconds,
         worst_attention,
         fleet_freshness,
+        pet_state: None,
         counts,
         jobs,
         sessions,
@@ -794,6 +913,7 @@ fn poll_all_projects_with_lock_and_budget(
         demo: false,
         telemetry_stale_after_seconds: Some(TELEMETRY_STALE_AFTER_SECONDS),
     };
+    populate_presentation_fields(&mut snapshot, now);
     write_snapshot_atomic(state_dir, &snapshot)?;
     discard_snapshot_set_aside_for_demo(state_dir);
     Ok(PollOutcome {
@@ -946,6 +1066,7 @@ fn session_row(
         note,
         project_root: Some(project.project_root.display().to_string()),
         deadline_is_estimate: false,
+        sign_in_detail: None,
     }
 }
 
@@ -1626,6 +1747,7 @@ fn parse_failure(
             event_chain,
             // Resolved against the card's target by the caller.
             fix_command: None,
+            next_command: None,
         });
     }
     if !matches!(wire_attention, "failed" | "action_required") {
@@ -1652,6 +1774,7 @@ fn parse_failure(
         event_chain: Vec::new(),
         // Resolved against the card's target by the caller.
         fix_command: None,
+        next_command: None,
     })
 }
 
@@ -1913,7 +2036,7 @@ pub fn parse_jobs_list_payload(
         let project_root = project.project_root.display().to_string();
         let post_mortem =
             parse_failure(item, &scheduler_state, terminal, wire_attn).map(|mut post_mortem| {
-                post_mortem.fix_command = post_mortem.fix.as_deref().and_then(|fix| {
+                let resolved = post_mortem.fix.as_deref().and_then(|fix| {
                     resolved_fix_command(
                         fix,
                         &project_root,
@@ -1921,8 +2044,12 @@ pub fn parse_jobs_list_payload(
                         project.remote.as_deref(),
                     )
                 });
+                post_mortem.fix_command = resolved.clone();
+                post_mortem.next_command = resolved;
                 post_mortem
             });
+        let card_cluster_label =
+            cluster_label(project.profile.as_deref(), project.remote.as_deref());
         let mut card = JobCardSnapshot {
             job_id,
             display_name,
@@ -1935,6 +2062,8 @@ pub fn parse_jobs_list_payload(
             rerun_file,
             profile: project.profile.clone(),
             remote: project.remote.clone(),
+            cluster_label: Some(card_cluster_label),
+            failure_headline: None,
             post_mortem,
             scheduler_state,
             terminal,
@@ -1968,6 +2097,7 @@ pub fn parse_jobs_list_payload(
             project_match,
             carried_forward: false,
         };
+        card.failure_headline = plain_failure_headline(&card);
         card.actions = job_actions(&card);
         jobs_out.push(card);
     }
@@ -5317,5 +5447,139 @@ echo '{"schema_version":1,"jobs":[{"job_id":"77","scheduler_state":"RUNNING","sc
         );
         assert_eq!(exhausted.snapshot.sessions[0].freshness, Freshness::Stale);
         assert_eq!(exhausted.snapshot.sessions[1].freshness, Freshness::Offline);
+    }
+
+    #[test]
+    fn consumed_context_fields_exist_in_checked_in_output_schema() {
+        let schema: JsonValue =
+            serde_json::from_str(include_str!("../../../schema/outputs/context.schema.json"))
+                .expect("parse context schema");
+        let top_props = schema["properties"].as_object().expect("top properties");
+        for key in ["schema_version", "runtime_paths"] {
+            assert!(top_props.contains_key(key), "missing context key {key}");
+        }
+        let runtime_props = schema["$defs"]["ContextRuntimePaths"]["properties"]
+            .as_object()
+            .expect("ContextRuntimePaths properties");
+        for key in ["metadata_root", "jobs_dir"] {
+            assert!(
+                runtime_props.contains_key(key),
+                "missing ContextRuntimePaths key {key}"
+            );
+        }
+        let resolved_props = schema["$defs"]["ResolvedValue"]["properties"]
+            .as_object()
+            .expect("ResolvedValue properties");
+        assert!(resolved_props.contains_key("value"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn poll_resolves_local_watch_paths_via_context_json_and_never_runs_context_for_remote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let local_root = tmp.path().join("local-proj");
+        let remote_root = tmp.path().join("remote-proj");
+        fs::create_dir_all(&local_root).unwrap();
+        fs::create_dir_all(&remote_root).unwrap();
+
+        let calls_log = tmp.path().join("calls.log");
+        let fake_compose = tmp.path().join("hpc-compose");
+        let expected_meta = local_root.join("sub/.hpc-compose");
+        let expected_jobs = expected_meta.join("jobs");
+        write_test_script(
+            &fake_compose,
+            &format!(
+                r#"#!/bin/sh
+printf '%s\n' "$*" >> '{}'
+if [ "$1" = "context" ]; then
+  printf '{{"schema_version":1,"runtime_paths":{{"metadata_root":{{"value":"{}","source":"builtin"}},"jobs_dir":{{"value":"{}","source":"builtin"}}}}}}\n'
+  exit 0
+fi
+if [ "$1" = "remote" ]; then
+  exit 1
+fi
+printf '{{"schema_version":1,"jobs":[{{"job_id":"local-1730000000-1","scheduler_state":"OUT_OF_MEMORY","scheduler_terminal":true,"attention":{{"level":"failed","headline":"oom"}},"freshness":{{"state":"live"}},"failure":{{"exit_code":137,"first_failure_service":"worker","first_failure_node":"n1","next_command":"hpc-compose stats --job-id local-1730000000-1 --accounting"}}}}]}}\n'
+"#,
+                calls_log.display(),
+                expected_meta.display(),
+                expected_jobs.display(),
+            ),
+        );
+        let fake_ssh = tmp.path().join("ssh");
+        write_test_script(&fake_ssh, "#!/bin/sh\nexit 1\n");
+
+        let cfg = BarConfig {
+            hpc_compose_bin: fake_compose.display().to_string(),
+            ssh_bin: fake_ssh.display().to_string(),
+            ..BarConfig::default()
+        };
+        let registry = ProjectsRegistry {
+            projects: vec![
+                TrackedProject {
+                    alias: "local-sub".to_string(),
+                    project_root: local_root.clone(),
+                    compose_file: Some("sub/train.yaml".to_string()),
+                    profile: None,
+                    remote: None,
+                    notify_email_configured: false,
+                },
+                TrackedProject {
+                    alias: "remote-gpu".to_string(),
+                    project_root: remote_root,
+                    compose_file: None,
+                    profile: Some("haicore".to_string()),
+                    remote: Some("u@haicore.example".to_string()),
+                    notify_email_configured: true,
+                },
+            ],
+        };
+
+        let outcome = poll_all_projects(&cfg, &registry, &state_dir, true).unwrap();
+        let snap = outcome.snapshot;
+        assert_eq!(
+            snap.projects[0].watch_paths,
+            vec![
+                expected_meta.display().to_string(),
+                expected_jobs.display().to_string(),
+            ]
+        );
+        assert!(
+            snap.projects[1].watch_paths.is_empty(),
+            "remote project must never receive watch_paths"
+        );
+        // Verify context was called only for the local project with `-f sub/train.yaml`.
+        let calls = fs::read_to_string(&calls_log).unwrap();
+        let context_calls: Vec<&str> = calls
+            .lines()
+            .filter(|line| line.starts_with("context "))
+            .collect();
+        assert_eq!(
+            context_calls,
+            vec!["context --format json -f sub/train.yaml"]
+        );
+
+        // Verify Rust-computed presentation fields on snapshot.
+        assert_eq!(snap.pet_state, Some(crate::snapshot::PetState::Alert));
+        assert_eq!(snap.jobs[0].cluster_label.as_deref(), Some("local"));
+        assert_eq!(
+            snap.jobs[0].failure_headline.as_deref(),
+            Some("Out of memory: worker was killed on n1 (exit 137)")
+        );
+        let expected_next = format!(
+            "cd {} && hpc-compose stats --job-id local-1730000000-1 --accounting",
+            crate::shell::quote_shell_arg(&local_root.display().to_string())
+        );
+        assert_eq!(
+            snap.jobs[0]
+                .post_mortem
+                .as_ref()
+                .and_then(|pm| pm.next_command.as_deref()),
+            Some(expected_next.as_str())
+        );
+        assert_eq!(
+            snap.sessions[0].sign_in_detail.as_deref(),
+            Some("no running jobs affected")
+        );
     }
 }

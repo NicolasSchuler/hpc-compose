@@ -2111,62 +2111,34 @@ mod tests {
             ProjectStatusSnapshot {
                 alias: "p-paused".into(),
                 project_root: "/work/a".into(),
-                compose_file: None,
-                profile: None,
-                remote: None,
                 state: ProjectPollState::Paused,
-                last_success_unix: None,
-                automatic_polling: false,
-                note: None,
                 duplicate_alias: true,
+                ..ProjectStatusSnapshot::default()
             },
             ProjectStatusSnapshot {
                 alias: "p-unreach".into(),
                 project_root: "/work/b".into(),
-                compose_file: None,
-                profile: None,
-                remote: None,
                 state: ProjectPollState::Unreachable,
                 last_success_unix: Some(T - 60),
-                automatic_polling: false,
-                note: None,
-                duplicate_alias: false,
+                ..ProjectStatusSnapshot::default()
             },
             ProjectStatusSnapshot {
                 alias: "p-unread".into(),
                 project_root: "/work/c".into(),
-                compose_file: None,
-                profile: None,
-                remote: None,
                 state: ProjectPollState::Unreadable,
-                last_success_unix: None,
-                automatic_polling: false,
-                note: None,
-                duplicate_alias: false,
+                ..ProjectStatusSnapshot::default()
             },
             ProjectStatusSnapshot {
                 alias: "p-bad".into(),
                 project_root: "/work/d".into(),
-                compose_file: None,
-                profile: None,
-                remote: None,
                 state: ProjectPollState::Misconfigured,
-                last_success_unix: None,
-                automatic_polling: false,
-                note: None,
-                duplicate_alias: false,
+                ..ProjectStatusSnapshot::default()
             },
             ProjectStatusSnapshot {
                 alias: "p-extra".into(),
                 project_root: "/work/e".into(),
-                compose_file: None,
-                profile: None,
-                remote: None,
                 state: ProjectPollState::AuthRequired,
-                last_success_unix: None,
-                automatic_polling: false,
-                note: None,
-                duplicate_alias: false,
+                ..ProjectStatusSnapshot::default()
             },
         ];
 

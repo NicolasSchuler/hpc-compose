@@ -23,8 +23,8 @@ use hpc_compose_bar::render_text::{
 use hpc_compose_bar::sanitize::{validate_job_id, validate_remote_host, validate_safe_ident};
 use hpc_compose_bar::snapshot::{
     BarSnapshot, Freshness, JobCardKey, StateLock, VisualAttention, demo_snapshot,
-    empty_offline_snapshot, job_cluster_key, load_seen_state, read_snapshot, reduce_fleet,
-    retain_transitions, save_seen_state, write_demo_snapshot, write_snapshot_atomic,
+    derive_pet_state, empty_offline_snapshot, job_cluster_key, load_seen_state, read_snapshot,
+    reduce_fleet, retain_transitions, save_seen_state, write_demo_snapshot, write_snapshot_atomic,
 };
 
 #[derive(Parser)]
@@ -710,6 +710,7 @@ fn main() -> Result<()> {
                     let (worst_attention, _, counts) = reduce_fleet(&snap.jobs, &snap.sessions);
                     snap.worst_attention = worst_attention;
                     snap.counts = counts;
+                    snap.pet_state = Some(derive_pet_state(&snap, now));
                     write_snapshot_atomic(&state_dir, &snap)?;
                 }
             }

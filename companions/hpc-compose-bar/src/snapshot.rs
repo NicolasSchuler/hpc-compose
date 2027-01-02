@@ -196,6 +196,11 @@ pub struct PostMortemSnapshot {
     /// `hpc-compose` command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix_command: Option<String>,
+    /// Canonical validated next command resolved against this card's verified
+    /// target (`project_root`, `--profile`, `--remote`), emitted alongside
+    /// `fix_command` for thin UI consumers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_command: Option<String>,
     /// What `hpc-compose` advises changing before the next run, as prose
     /// (`failure.recommendation`). Empty until the CLI sends one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -655,6 +660,15 @@ pub struct JobCardSnapshot {
     /// Optional SSH remote destination (`--remote`) for this job's cluster.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
+    /// Pre-formatted short cluster name (`profile on host`, `profile`, `host`,
+    /// or `local`) computed canonically by Rust for thin UI consumers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_label: Option<String>,
+    /// Pre-formatted plain-language failure headline computed canonically by
+    /// Rust when `post_mortem` is present (`None` for jobs without failure
+    /// evidence).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_headline: Option<String>,
     /// Raw scheduler state reported by `hpc-compose` (for example `RUNNING`, `OUT_OF_MEMORY`).
     pub scheduler_state: String,
     /// Whether the job has reached a terminal state.
@@ -1224,6 +1238,11 @@ pub struct ClusterSessionSnapshot {
     /// cap (or there is none).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deadline_is_estimate: bool,
+    /// Pre-formatted impact summary for an `auth_required` session (for
+    /// example `2 jobs not updating · Slurm mail configured for 1`), computed
+    /// canonically by Rust for thin UI consumers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_detail: Option<String>,
 }
 
 impl ClusterSessionSnapshot {
@@ -1336,6 +1355,11 @@ pub struct ProjectStatusSnapshot {
     /// Why the project is not live (sanitized, at most 160 characters).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Local directories to watch for state changes, resolved via
+    /// `hpc-compose context --format json` (`runtime_paths.{metadata_root,
+    /// jobs_dir}`). Always empty for remote projects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watch_paths: Vec<String>,
 }
 
 impl ProjectStatusSnapshot {
@@ -1469,6 +1493,10 @@ pub struct BarSnapshot {
     pub worst_attention: VisualAttention,
     /// Worst-wins reduced [`Freshness`] across active fleet observations.
     pub fleet_freshness: Freshness,
+    /// Canonical fleet-level reactive [`PetState`] computed at
+    /// `generated_at_unix` so thin UI consumers need not re-derive it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pet_state: Option<PetState>,
     /// Reduced job and auth-required cluster tallies.
     pub counts: FleetCounts,
     /// Tracked job cards in bounded display/retention order.
@@ -1680,6 +1708,112 @@ pub fn failure_headline(job: &JobCardSnapshot) -> String {
         });
     }
     parts.join(" · ")
+}
+
+fn plain_end_state(state: &str) -> Option<&'static str> {
+    match state {
+        "OUT_OF_MEMORY" => Some("Out of memory"),
+        "TIMEOUT" | "DEADLINE" => Some("Time limit reached"),
+        "FAILED" => Some("Failed"),
+        "NODE_FAIL" => Some("Node failed"),
+        "BOOT_FAIL" => Some("Node did not start"),
+        "PREEMPTED" => Some("Preempted"),
+        "CANCELLED" => Some("Cancelled"),
+        "COMPLETED" => Some("Completed"),
+        _ => None,
+    }
+}
+
+fn plain_service_failure(row: &PostMortemEventRow, code: i32) -> String {
+    let what = match code {
+        137 => "was killed",
+        143 => "was stopped",
+        c if c > 128 => "crashed",
+        0 => "ended",
+        _ => "exited with an error",
+    };
+    let place = row
+        .node
+        .as_deref()
+        .map(|node| format!(" on {node}"))
+        .unwrap_or_default();
+    format!("{} {what}{place} (exit {code})", row.service)
+}
+
+/// Plain-language failure summary serialized into
+/// [`JobCardSnapshot::failure_headline`] for thin UI consumers (returns `None`
+/// when `job.post_mortem` is `None`).
+///
+/// Mirrors the structured wording shown on macOS job cards:
+/// - Finished job: `Out of memory: vllm-server was killed on node-01 (exit 137)`
+/// - Running job with a failed service: `vllm-server was killed on node-01 (exit 137) · job still running`
+#[must_use]
+pub fn plain_failure_headline(job: &JobCardSnapshot) -> Option<String> {
+    let pm = job.post_mortem.as_ref()?;
+    let first_failure = pm
+        .timeline
+        .iter()
+        .find(|r| !r.collateral && r.exit_code.is_some());
+    if !job.terminal {
+        if let Some(row) = first_failure
+            && let Some(code) = row.exit_code
+        {
+            return Some(format!(
+                "{} · job still running",
+                plain_service_failure(row, code)
+            ));
+        }
+        return Some(if !job.headline.is_empty() {
+            job.headline.clone()
+        } else {
+            pm.outcome.clone()
+        });
+    }
+    let state_word = scheduler_state_word(&job.scheduler_state);
+    let cause = plain_end_state(state_word).unwrap_or(&job.scheduler_state);
+    if let Some(row) = first_failure
+        && let Some(code) = row.exit_code
+    {
+        return Some(format!("{cause}: {}", plain_service_failure(row, code)));
+    }
+    Some(match pm.exit_code {
+        Some(code) => format!("{cause} (exit {code})"),
+        None => cause.to_string(),
+    })
+}
+
+/// Populates all Rust-computed presentation fields (`cluster_label`,
+/// `failure_headline`, `next_command`, `sign_in_detail`, and `pet_state`) on
+/// `snapshot` at `now_unix` so thin UI consumers (macOS menu bar, status-line
+/// renderers) read canonical values directly from `snapshot.json`.
+pub fn populate_presentation_fields(snapshot: &mut BarSnapshot, now_unix: u64) {
+    for job in &mut snapshot.jobs {
+        job.cluster_label = Some(cluster_label(job.profile.as_deref(), job.remote.as_deref()));
+        if let Some(post_mortem) = job.post_mortem.as_mut() {
+            if post_mortem.fix_command.is_none()
+                && let Some(fix) = post_mortem.fix.as_deref()
+            {
+                post_mortem.fix_command = resolved_fix_command(
+                    fix,
+                    &job.project_root,
+                    job.profile.as_deref(),
+                    job.remote.as_deref(),
+                );
+            }
+            post_mortem.next_command = post_mortem.fix_command.clone();
+        }
+        job.failure_headline = plain_failure_headline(job);
+    }
+    for session in &mut snapshot.sessions {
+        if session.freshness == Freshness::AuthRequired {
+            let affected = active_jobs_on(session, &snapshot.jobs);
+            let mail = mail_jobs_on(session, &snapshot.jobs);
+            session.sign_in_detail = Some(sign_in_detail(affected, mail));
+        } else {
+            session.sign_in_detail = None;
+        }
+    }
+    snapshot.pet_state = Some(derive_pet_state(snapshot, now_unix));
 }
 
 /// The pattern finding a one-line surface shows for `job`: its most severe
@@ -1947,14 +2081,15 @@ fn active_jobs_on(session: &ClusterSessionSnapshot, jobs: &[JobCardSnapshot]) ->
         .count()
 }
 
-/// What a needed sign-in means for the cluster's `affected_jobs` running
-/// jobs, `mail_jobs` of which belong to a project that configured Slurm
-/// mail (`sign-in needed · 2 jobs not updating · Slurm mail configured for
-/// 1`). Mail is described as configured, never as delivered: the bar cannot
-/// see whether Slurm sends it.
-fn sign_in_summary(affected_jobs: usize, mail_jobs: usize) -> String {
+/// What a needed sign-in means for a cluster's `affected_jobs` running jobs,
+/// `mail_jobs` of which belong to a project that configured Slurm mail
+/// (`2 jobs not updating · Slurm mail configured for 1`, or
+/// `no running jobs affected`). Mail is described as configured, never as
+/// delivered: the bar cannot see whether Slurm sends it.
+#[must_use]
+pub fn sign_in_detail(affected_jobs: usize, mail_jobs: usize) -> String {
     let jobs = match affected_jobs {
-        0 => return "sign-in needed · no running jobs affected".to_string(),
+        0 => return "no running jobs affected".to_string(),
         1 => "1 job".to_string(),
         count => format!("{count} jobs"),
     };
@@ -1963,7 +2098,15 @@ fn sign_in_summary(affected_jobs: usize, mail_jobs: usize) -> String {
         all if all == affected_jobs => " · Slurm mail configured".to_string(),
         some => format!(" · Slurm mail configured for {some}"),
     };
-    format!("sign-in needed · {jobs} not updating{mail}")
+    format!("{jobs} not updating{mail}")
+}
+
+/// Full one-line summary for a `SessionTransitionKind::SignInRequired` event.
+fn sign_in_summary(affected_jobs: usize, mail_jobs: usize) -> String {
+    format!(
+        "sign-in needed · {}",
+        sign_in_detail(affected_jobs, mail_jobs)
+    )
 }
 
 /// Running jobs on `session` whose project configured Slurm mail (none
@@ -2166,12 +2309,13 @@ pub fn retain_banner_alerts(
 /// (never fabricates demo jobs unless `--demo` was requested explicitly).
 #[must_use]
 pub fn empty_offline_snapshot(now_unix: u64) -> BarSnapshot {
-    BarSnapshot {
+    let mut snapshot = BarSnapshot {
         schema_version: SNAPSHOT_SCHEMA_VERSION,
         generated_at_unix: now_unix,
         poll_interval_seconds: 30,
         worst_attention: VisualAttention::None,
         fleet_freshness: Freshness::Offline,
+        pet_state: Some(PetState::Sleeping),
         counts: FleetCounts::default(),
         jobs: Vec::new(),
         sessions: Vec::new(),
@@ -2184,7 +2328,9 @@ pub fn empty_offline_snapshot(now_unix: u64) -> BarSnapshot {
         // Shown only while no poll has written a snapshot yet.
         monitoring_state: Some(MonitoringState::FirstSync),
         ..BarSnapshot::default()
-    }
+    };
+    populate_presentation_fields(&mut snapshot, now_unix);
+    snapshot
 }
 
 /// Applies the dead-poller staleness clamp (`now - generated_at > 2 * interval`):
@@ -3654,16 +3800,18 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
                 note: signed_out.then(|| {
                     "Not signed in: no SSH session is open (nothing was sent)".to_string()
                 }),
+                watch_paths: Vec::new(),
             }
         })
         .collect();
     let monitoring_state = reduce_monitoring_state(&projects, &jobs);
-    BarSnapshot {
+    let mut snapshot = BarSnapshot {
         schema_version: SNAPSHOT_SCHEMA_VERSION,
         generated_at_unix: now_unix,
         poll_interval_seconds: 30,
         worst_attention,
         fleet_freshness,
+        pet_state: None,
         counts,
         jobs,
         sessions,
@@ -3679,7 +3827,9 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
         last_success_unix: Some(now_unix),
         demo: true,
         telemetry_stale_after_seconds: Some(TELEMETRY_STALE_AFTER_SECONDS),
-    }
+    };
+    populate_presentation_fields(&mut snapshot, now_unix);
+    snapshot
 }
 
 #[cfg(test)]
@@ -5962,5 +6112,276 @@ mod tests {
         let target_dir = tmp.path().join("snapshot.json");
         fs::create_dir_all(&target_dir).unwrap();
         assert!(write_private_atomic(tmp.path(), "snapshot.json", b"{}").is_err());
+    }
+
+    #[test]
+    fn snapshot_json_conforms_to_checked_in_schema_and_populates_presentation_fields() {
+        use serde_json::Value;
+
+        fn resolve_schema<'a>(root: &'a Value, schema: &'a Value) -> &'a Value {
+            if let Some(ref_str) = schema.get("$ref").and_then(Value::as_str) {
+                let target = ref_str
+                    .strip_prefix("#/$defs/")
+                    .unwrap_or_else(|| panic!("unsupported $ref: {ref_str}"));
+                return &root["$defs"][target];
+            }
+            schema
+        }
+
+        fn validate(root: &Value, schema: &Value, value: &Value, path: &str) {
+            let schema = resolve_schema(root, schema);
+            if let Some(variants) = schema.get("anyOf").and_then(Value::as_array) {
+                let matched = variants.iter().any(|variant| {
+                    let v = resolve_schema(root, variant);
+                    if v.get("type").and_then(Value::as_str) == Some("null") {
+                        value.is_null()
+                    } else if let Some(enums) = v.get("enum").and_then(Value::as_array) {
+                        enums.contains(value)
+                    } else if v.get("type").and_then(Value::as_str) == Some("object") {
+                        value.is_object()
+                    } else {
+                        false
+                    }
+                });
+                assert!(matched, "anyOf mismatch at {path}: {value}");
+                if !value.is_null()
+                    && let Some(obj_variant) = variants
+                        .iter()
+                        .map(|v| resolve_schema(root, v))
+                        .find(|v| v.get("type").and_then(Value::as_str) == Some("object"))
+                {
+                    validate(root, obj_variant, value, path);
+                }
+                return;
+            }
+            if let Some(const_val) = schema.get("const") {
+                assert_eq!(value, const_val, "const mismatch at {path}");
+            }
+            if let Some(enums) = schema.get("enum").and_then(Value::as_array) {
+                assert!(
+                    enums.contains(value),
+                    "enum mismatch at {path}: {value} not in {enums:?}"
+                );
+            }
+            if let Some(ty) = schema.get("type") {
+                let types: Vec<&str> = match ty {
+                    Value::String(s) => vec![s.as_str()],
+                    Value::Array(arr) => arr.iter().filter_map(Value::as_str).collect(),
+                    _ => Vec::new(),
+                };
+                let ok = types.iter().any(|t| match *t {
+                    "object" => value.is_object(),
+                    "array" => value.is_array(),
+                    "string" => value.is_string(),
+                    "boolean" => value.is_boolean(),
+                    "null" => value.is_null(),
+                    "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
+                    "number" => value.is_number(),
+                    _ => false,
+                });
+                assert!(
+                    ok,
+                    "type mismatch at {path}: expected {types:?}, got {value}"
+                );
+            }
+            if let Some(min) = schema.get("minimum").and_then(Value::as_f64)
+                && let Some(n) = value.as_f64()
+            {
+                assert!(n >= min, "minimum violation at {path}: {n} < {min}");
+            }
+            if let Some(obj) = value.as_object() {
+                if let Some(required) = schema.get("required").and_then(Value::as_array) {
+                    for req in required.iter().filter_map(Value::as_str) {
+                        assert!(
+                            obj.contains_key(req),
+                            "missing required field '{req}' at {path}"
+                        );
+                    }
+                }
+                if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+                    for (k, v) in obj {
+                        let prop_schema = props.get(k).unwrap_or_else(|| {
+                            panic!("serialized field '{k}' at {path} missing from bar-snapshot.schema.json")
+                        });
+                        validate(root, prop_schema, v, &format!("{path}.{k}"));
+                    }
+                }
+            }
+            if let Some(arr) = value.as_array()
+                && let Some(item_schema) = schema.get("items")
+            {
+                for (idx, item) in arr.iter().enumerate() {
+                    validate(root, item_schema, item, &format!("{path}[{idx}]"));
+                }
+            }
+        }
+
+        let schema: Value =
+            serde_json::from_str(include_str!("../../../schema/bar-snapshot.schema.json"))
+                .expect("parse bar-snapshot.schema.json");
+        assert_eq!(schema["x-schema-version"], serde_json::json!(1));
+
+        // Pin every Rust enum variant set 1:1 against schema $defs.
+        let enum_defs: [(&str, Vec<&str>); 7] = [
+            (
+                "VisualAttention",
+                [
+                    VisualAttention::None,
+                    VisualAttention::Completed,
+                    VisualAttention::Healthy,
+                    VisualAttention::Progressing,
+                    VisualAttention::Degraded,
+                    VisualAttention::ActionRequired,
+                ]
+                .iter()
+                .map(|v| v.as_str())
+                .collect(),
+            ),
+            (
+                "Freshness",
+                [
+                    Freshness::Live,
+                    Freshness::Stale,
+                    Freshness::Offline,
+                    Freshness::AuthRequired,
+                ]
+                .iter()
+                .map(|v| v.as_str())
+                .collect(),
+            ),
+            (
+                "PetState",
+                PetState::ALL.iter().map(|v| v.as_str()).collect(),
+            ),
+            (
+                "TransitionKind",
+                [
+                    TransitionKind::Failed,
+                    TransitionKind::Degraded,
+                    TransitionKind::Completed,
+                    TransitionKind::Ready,
+                    TransitionKind::Recovered,
+                ]
+                .iter()
+                .map(|v| v.as_str())
+                .collect(),
+            ),
+            (
+                "SessionTransitionKind",
+                [
+                    SessionTransitionKind::SignInRequired,
+                    SessionTransitionKind::Reconnected,
+                ]
+                .iter()
+                .map(|v| v.as_str())
+                .collect(),
+            ),
+            (
+                "MonitoringState",
+                [
+                    MonitoringState::FirstSync,
+                    MonitoringState::NoProjects,
+                    MonitoringState::Active,
+                    MonitoringState::ConnectedIdle,
+                    MonitoringState::Partial,
+                    MonitoringState::Paused,
+                    MonitoringState::AuthRequired,
+                    MonitoringState::Unreachable,
+                    MonitoringState::Unreadable,
+                    MonitoringState::Misconfigured,
+                ]
+                .iter()
+                .map(|v| v.as_str())
+                .collect(),
+            ),
+            (
+                "ProjectPollState",
+                [
+                    ProjectPollState::Live,
+                    ProjectPollState::Paused,
+                    ProjectPollState::AuthRequired,
+                    ProjectPollState::Unreachable,
+                    ProjectPollState::Unreadable,
+                    ProjectPollState::Misconfigured,
+                ]
+                .iter()
+                .map(|v| v.as_str())
+                .collect(),
+            ),
+        ];
+        for (def_name, expected) in enum_defs {
+            let actual: Vec<&str> = schema["$defs"][def_name]["enum"]
+                .as_array()
+                .unwrap_or_else(|| panic!("missing enum $defs.{def_name}"))
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            assert_eq!(actual, expected, "enum drift for $defs.{def_name}");
+        }
+
+        let now = 1_765_100_000;
+        let demo = demo_snapshot(now);
+        assert_eq!(demo.pet_state, Some(PetState::Alert));
+        assert_eq!(
+            demo.jobs[0].cluster_label.as_deref(),
+            Some("haicore on haicore.example")
+        );
+        assert_eq!(
+            demo.jobs[0].failure_headline.as_deref(),
+            Some("Out of memory: vllm-server was killed on node-01 (exit 137)")
+        );
+        assert_eq!(
+            demo.jobs[0]
+                .post_mortem
+                .as_ref()
+                .and_then(|pm| pm.next_command.as_deref()),
+            Some(
+                "cd /workspace/vllm-eval && hpc-compose stats --job-id 4242137 --accounting --profile haicore --remote=researcher@haicore.example"
+            )
+        );
+        assert_eq!(
+            demo.sessions[2].sign_in_detail.as_deref(),
+            Some("2 jobs not updating · Slurm mail configured")
+        );
+        assert_eq!(demo.sessions[0].sign_in_detail, None);
+
+        // Validate demo, offline, and maximally populated snapshots against schema.
+        let mut rich = demo.clone();
+        rich.demo = false;
+        rich.coalesced_wake_events = 2;
+        rich.snoozed_until_unix = Some(now + 3_600);
+        rich.next_deferred_release_unix = Some(now + 1_800);
+        rich.banner_alerts.push(BannerAlert {
+            id: "deadbeef0123456789abcdef".to_string(),
+            kind: "job.failed".to_string(),
+            title: "vllm-eval failed".to_string(),
+            body: "OUT_OF_MEMORY · job 4242137".to_string(),
+            urgent: true,
+            job_card_key: Some("haicore|researcher@haicore.example/4242137".to_string()),
+            session_key: None,
+            released_at_unix: now,
+            failed_sinks: vec!["ntfy".to_string()],
+        });
+        rich.jobs[0].submitted_at_unix = Some(now - 600);
+        rich.jobs[0].finished_at_unix = Some(now - 60);
+        rich.jobs[0].target_ambiguous = true;
+        rich.jobs[0].array_summary = Some("array 4242137 · 2 tasks: 1 failed, 1 completed".into());
+        if let Some(pm) = rich.jobs[0].post_mortem.as_mut() {
+            pm.recommendation = Some("Increase slurm.mem".into());
+            pm.event_chain = vec!["17: vllm-server exit 137".into()];
+        }
+        rich.projects[0].watch_paths = vec![
+            "/workspace/vllm-eval/.hpc-compose".to_string(),
+            "/workspace/vllm-eval/.hpc-compose/jobs".to_string(),
+        ];
+
+        for (label, snap) in [
+            ("demo", demo),
+            ("offline", empty_offline_snapshot(now)),
+            ("rich", rich),
+        ] {
+            let val = serde_json::to_value(&snap).expect("serialize snapshot");
+            validate(&schema, &schema, &val, label);
+        }
     }
 }

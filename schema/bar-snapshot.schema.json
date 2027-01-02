@@ -1,0 +1,473 @@
+{
+  "$id": "https://nicolasschuler.github.io/hpc-compose/schema/bar-snapshot.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BarSnapshot",
+  "description": "Canonical persisted snapshot.json contract written atomically by hpc-compose-bar and consumed by status-line renderers, the Linux tray, and the macOS menu-bar app.",
+  "x-schema-version": 1,
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema_version",
+    "generated_at_unix",
+    "poll_interval_seconds",
+    "worst_attention",
+    "fleet_freshness",
+    "counts",
+    "jobs",
+    "sessions",
+    "coalesced_wake_events",
+    "banner_alerts"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "generated_at_unix": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "poll_interval_seconds": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "worst_attention": {
+      "$ref": "#/$defs/VisualAttention"
+    },
+    "fleet_freshness": {
+      "$ref": "#/$defs/Freshness"
+    },
+    "pet_state": {
+      "anyOf": [
+        { "$ref": "#/$defs/PetState" },
+        { "type": "null" }
+      ]
+    },
+    "counts": {
+      "$ref": "#/$defs/FleetCounts"
+    },
+    "jobs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/JobCardSnapshot"
+      }
+    },
+    "sessions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ClusterSessionSnapshot"
+      }
+    },
+    "coalesced_wake_events": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "snoozed_until_unix": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "next_deferred_release_unix": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "transitions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AlertTransition"
+      }
+    },
+    "session_transitions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SessionTransition"
+      }
+    },
+    "banner_alerts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/BannerAlert"
+      }
+    },
+    "monitoring_state": {
+      "anyOf": [
+        { "$ref": "#/$defs/MonitoringState" },
+        { "type": "null" }
+      ]
+    },
+    "projects": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ProjectStatusSnapshot"
+      }
+    },
+    "last_success_unix": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "demo": {
+      "type": "boolean",
+      "default": false
+    },
+    "telemetry_stale_after_seconds": {
+      "type": ["integer", "null"],
+      "minimum": 1
+    }
+  },
+  "$defs": {
+    "VisualAttention": {
+      "type": "string",
+      "enum": [
+        "none",
+        "completed",
+        "healthy",
+        "progressing",
+        "degraded",
+        "action_required"
+      ]
+    },
+    "Freshness": {
+      "type": "string",
+      "enum": [
+        "live",
+        "stale",
+        "offline",
+        "auth_required"
+      ]
+    },
+    "PetState": {
+      "type": "string",
+      "enum": [
+        "sleeping",
+        "loading",
+        "working",
+        "sprinting",
+        "sweating",
+        "dozing",
+        "celebrating",
+        "alert"
+      ]
+    },
+    "TransitionKind": {
+      "type": "string",
+      "enum": [
+        "failed",
+        "degraded",
+        "completed",
+        "ready",
+        "recovered"
+      ]
+    },
+    "SessionTransitionKind": {
+      "type": "string",
+      "enum": [
+        "sign_in_required",
+        "reconnected"
+      ]
+    },
+    "MonitoringState": {
+      "type": "string",
+      "enum": [
+        "first_sync",
+        "no_projects",
+        "active",
+        "connected_idle",
+        "partial",
+        "paused",
+        "auth_required",
+        "unreachable",
+        "unreadable",
+        "misconfigured"
+      ]
+    },
+    "ProjectPollState": {
+      "type": "string",
+      "enum": [
+        "live",
+        "paused",
+        "auth_required",
+        "unreachable",
+        "unreadable",
+        "misconfigured"
+      ]
+    },
+    "FleetCounts": {
+      "type": "object",
+      "required": [
+        "action_required",
+        "degraded",
+        "progressing",
+        "healthy",
+        "completed_unseen",
+        "auth_required_clusters"
+      ],
+      "properties": {
+        "action_required": { "type": "integer", "minimum": 0 },
+        "degraded": { "type": "integer", "minimum": 0 },
+        "progressing": { "type": "integer", "minimum": 0 },
+        "healthy": { "type": "integer", "minimum": 0 },
+        "completed_unseen": { "type": "integer", "minimum": 0 },
+        "auth_required_clusters": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "PostMortemEventRow": {
+      "type": "object",
+      "required": ["seq", "ts_unix", "service", "collateral"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 0 },
+        "ts_unix": { "type": "integer", "minimum": 0 },
+        "service": { "type": "string" },
+        "exit_code": { "type": ["integer", "null"] },
+        "stop_reason": { "type": ["string", "null"] },
+        "node": { "type": ["string", "null"] },
+        "collateral": { "type": "boolean" }
+      }
+    },
+    "PostMortemSnapshot": {
+      "type": "object",
+      "required": ["outcome", "timeline"],
+      "properties": {
+        "outcome": { "type": "string" },
+        "exit_code": { "type": ["integer", "null"] },
+        "likely_cause": { "type": ["string", "null"] },
+        "fix": { "type": ["string", "null"] },
+        "fix_command": { "type": ["string", "null"] },
+        "next_command": { "type": ["string", "null"] },
+        "recommendation": { "type": ["string", "null"] },
+        "phase_at_failure": { "type": ["string", "null"] },
+        "verify_verdict": { "type": ["string", "null"] },
+        "timeline": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/PostMortemEventRow" }
+        },
+        "event_chain": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "PatternFindingBrief": {
+      "type": "object",
+      "required": ["id", "severity"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "severity": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "short_summary": { "type": "string" },
+        "summary": { "type": "string" }
+      }
+    },
+    "TelemetryBrief": {
+      "type": "object",
+      "properties": {
+        "gpu_util_pct": { "type": ["number", "null"] },
+        "vram_used_gib": { "type": ["number", "null"] },
+        "vram_total_gib": { "type": ["number", "null"] },
+        "power_w": { "type": ["number", "null"] },
+        "power_limit_w": { "type": ["number", "null"] },
+        "cpu_util_pct": { "type": ["number", "null"] },
+        "gpu_util_history": {
+          "type": "array",
+          "items": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 }
+        },
+        "telemetry_uptime_pct": { "type": ["number", "null"] },
+        "gpu_count": { "type": ["integer", "null"], "minimum": 1 },
+        "history_interval_seconds": { "type": ["integer", "null"], "minimum": 1 },
+        "history_end_unix": { "type": ["integer", "null"], "minimum": 0 },
+        "cpu_util_history": {
+          "type": "array",
+          "items": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 }
+        },
+        "pattern_findings": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/PatternFindingBrief" }
+        },
+        "pattern_window_seconds": { "type": ["integer", "null"], "minimum": 1 },
+        "gpu_sampled_at_unix": { "type": ["integer", "null"], "minimum": 0 },
+        "cpu_sampled_at_unix": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "ServiceBrief": {
+      "type": "object",
+      "required": ["name", "status", "ready", "restarts", "completes_job"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "status": { "type": "string" },
+        "ready": { "type": "boolean" },
+        "readiness_label": { "type": ["string", "null"] },
+        "node": { "type": ["string", "null"] },
+        "depends_on": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "restarts": { "type": "integer", "minimum": 0 },
+        "exit_code": { "type": ["integer", "null"] },
+        "completes_job": { "type": "boolean" },
+        "gpu_util_pct": { "type": ["number", "null"] },
+        "gpu_count": { "type": ["integer", "null"], "minimum": 1 },
+        "waiting_on": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "JobCardSnapshot": {
+      "type": "object",
+      "required": [
+        "job_id",
+        "display_name",
+        "project_alias",
+        "project_root",
+        "scheduler_state",
+        "terminal",
+        "attention",
+        "freshness",
+        "headline",
+        "observed_nodes",
+        "expected_nodes",
+        "supports_allocation_conclusions",
+        "seen"
+      ],
+      "properties": {
+        "job_id": { "type": "string", "minLength": 1 },
+        "display_name": { "type": "string" },
+        "project_alias": { "type": "string" },
+        "project_root": { "type": "string" },
+        "project_compose_file": { "type": ["string", "null"] },
+        "target_ambiguous": { "type": "boolean" },
+        "notify_email_configured": { "type": "boolean" },
+        "actions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "rerun_file": { "type": ["string", "null"] },
+        "profile": { "type": ["string", "null"] },
+        "remote": { "type": ["string", "null"] },
+        "cluster_label": { "type": ["string", "null"] },
+        "failure_headline": { "type": ["string", "null"] },
+        "scheduler_state": { "type": "string" },
+        "terminal": { "type": "boolean" },
+        "attention": { "$ref": "#/$defs/VisualAttention" },
+        "freshness": { "$ref": "#/$defs/Freshness" },
+        "headline": { "type": "string" },
+        "reasons": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "reason_kinds": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "observed_at_unix": { "type": ["integer", "null"], "minimum": 0 },
+        "submitted_at_unix": { "type": ["integer", "null"], "minimum": 0 },
+        "finished_at_unix": { "type": ["integer", "null"], "minimum": 0 },
+        "active_phase": { "type": ["string", "null"] },
+        "wall_elapsed_seconds": { "type": ["integer", "null"], "minimum": 0 },
+        "wall_limit_seconds": { "type": ["integer", "null"], "minimum": 0 },
+        "gpu_util_pct": { "type": ["number", "null"] },
+        "observed_nodes": { "type": "integer", "minimum": 0 },
+        "expected_nodes": { "type": "integer", "minimum": 0 },
+        "supports_allocation_conclusions": { "type": "boolean" },
+        "array_summary": { "type": ["string", "null"] },
+        "post_mortem": {
+          "anyOf": [
+            { "$ref": "#/$defs/PostMortemSnapshot" },
+            { "type": "null" }
+          ]
+        },
+        "seen": { "type": "boolean" },
+        "snoozed_until_unix": { "type": ["integer", "null"], "minimum": 0 },
+        "telemetry": {
+          "anyOf": [
+            { "$ref": "#/$defs/TelemetryBrief" },
+            { "type": "null" }
+          ]
+        },
+        "services": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ServiceBrief" }
+        }
+      }
+    },
+    "ClusterSessionSnapshot": {
+      "type": "object",
+      "required": ["profile", "login_host", "freshness", "notify_email_configured"],
+      "properties": {
+        "profile": { "type": "string" },
+        "settings_profile": { "type": ["string", "null"] },
+        "login_host": { "type": "string" },
+        "freshness": { "$ref": "#/$defs/Freshness" },
+        "deadline_unix": { "type": ["integer", "null"], "minimum": 0 },
+        "deadline_basis": { "type": ["string", "null"] },
+        "notify_email_configured": { "type": "boolean" },
+        "note": { "type": ["string", "null"] },
+        "project_root": { "type": ["string", "null"] },
+        "deadline_is_estimate": { "type": "boolean" },
+        "sign_in_detail": { "type": ["string", "null"] }
+      }
+    },
+    "AlertTransition": {
+      "type": "object",
+      "required": ["job_id", "display_name", "kind", "summary", "at_unix", "urgent"],
+      "properties": {
+        "job_id": { "type": "string", "minLength": 1 },
+        "display_name": { "type": "string" },
+        "profile": { "type": ["string", "null"] },
+        "remote": { "type": ["string", "null"] },
+        "kind": { "$ref": "#/$defs/TransitionKind" },
+        "summary": { "type": "string" },
+        "at_unix": { "type": "integer", "minimum": 0 },
+        "urgent": { "type": "boolean" }
+      }
+    },
+    "SessionTransition": {
+      "type": "object",
+      "required": ["profile", "login_host", "kind", "summary", "at_unix", "affected_jobs"],
+      "properties": {
+        "profile": { "type": "string" },
+        "login_host": { "type": "string" },
+        "kind": { "$ref": "#/$defs/SessionTransitionKind" },
+        "summary": { "type": "string" },
+        "at_unix": { "type": "integer", "minimum": 0 },
+        "affected_jobs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "BannerAlert": {
+      "type": "object",
+      "required": ["id", "kind", "title", "body", "urgent", "released_at_unix"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "urgent": { "type": "boolean" },
+        "job_card_key": { "type": ["string", "null"] },
+        "session_key": { "type": ["string", "null"] },
+        "released_at_unix": { "type": "integer", "minimum": 0 },
+        "failed_sinks": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "ProjectStatusSnapshot": {
+      "type": "object",
+      "required": ["alias", "project_root", "state", "automatic_polling"],
+      "properties": {
+        "alias": { "type": "string" },
+        "project_root": { "type": "string" },
+        "compose_file": { "type": ["string", "null"] },
+        "profile": { "type": ["string", "null"] },
+        "remote": { "type": ["string", "null"] },
+        "state": { "$ref": "#/$defs/ProjectPollState" },
+        "last_success_unix": { "type": ["integer", "null"], "minimum": 0 },
+        "automatic_polling": { "type": "boolean" },
+        "duplicate_alias": { "type": "boolean" },
+        "note": { "type": ["string", "null"] },
+        "watch_paths": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  }
+}
