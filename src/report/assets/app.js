@@ -3898,7 +3898,7 @@ function axisScale(kind, top) {
 
 // From this many runs on, one colour or one row per run no longer reads: the
 // charts colour by group and draw compact strips.
-// Rust twin: src/report/comparison.rs::CROWDED_RUN_COUNT
+// Rust twin: src/report/comparison/model.rs::CROWDED_RUN_COUNT
 const CROWDED_RUN_COUNT = 7;
 // Longest list of job IDs the page header writes out.
 const LISTED_JOBS = 6;

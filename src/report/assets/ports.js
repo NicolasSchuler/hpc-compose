@@ -719,7 +719,7 @@ function verifySingleRun(model) {
 // same runs and requires equal results; change the two together.
 
 // t(0.975, df) for df = 1..30 (`comparison::STUDENT_T_975_TABLE`).
-// Rust twin: src/report/comparison.rs::STUDENT_T_975_TABLE
+// Rust twin: src/report/comparison/stats.rs::STUDENT_T_975_TABLE
 const STUDENT_T_975_TABLE = [
   12.706205, 4.302653, 3.182446, 2.776445, 2.570582, 2.446912, 2.364624, 2.306004, 2.262157, 2.228139,
   2.200985, 2.178813, 2.160369, 2.144787, 2.131450, 2.119905, 2.109816, 2.100922, 2.093024, 2.085963,
@@ -728,7 +728,7 @@ const STUDENT_T_975_TABLE = [
 
 // Two-sided 95 % Student's-t critical value; beyond the table the
 // Cornish-Fisher expansion around z = 1.959963984540054.
-// Rust twin: src/report/comparison.rs::student_t_975
+// Rust twin: src/report/comparison/stats.rs::student_t_975
 function studentT975(df) {
   if (!(df > 0)) return NaN;
   if (df <= STUDENT_T_975_TABLE.length) return STUDENT_T_975_TABLE[df - 1];
@@ -742,7 +742,7 @@ function studentT975(df) {
 }
 
 // `value` with `decimals` places, halves rounded away from zero.
-// Rust twin: src/report/comparison.rs::fixed
+// Rust twin: src/report/comparison/model.rs::fixed
 function fixedText(value, decimals) {
   const scale = Math.pow(10, decimals);
   const rounded = roundAway(value * scale) / scale;
@@ -754,33 +754,33 @@ function isZeroText(text) {
 }
 
 // `fixedText` with a typographic sign, and no sign for a value that rounds to zero.
-// Rust twin: src/report/comparison.rs::signed
+// Rust twin: src/report/comparison/model.rs::signed
 function signedText(value, decimals) {
   const text = fixedText(Math.abs(value), decimals);
   if (isZeroText(text)) return text;
   return (value < 0 ? "−" : "+") + text;
 }
 
-// Rust twin: src/report/comparison.rs::factor_short_name
+// Rust twin: src/report/comparison/factors.rs::factor_short_name
 function factorShortName(path) {
   const parts = String(path).split(".");
   return parts[parts.length - 1];
 }
 
-// Rust twin: src/report/comparison.rs::join_and
+// Rust twin: src/report/comparison/model.rs::join_and
 function joinAnd(items) {
   if (!items.length) return "";
   if (items.length === 1) return items[0];
   return items.slice(0, -1).join(", ") + " and " + items[items.length - 1];
 }
 
-// Rust twin: src/report/comparison.rs::capitalize
+// Rust twin: src/report/comparison/verdict.rs::capitalize
 function capitalizeFirst(text) {
   const chars = Array.from(text);
   return chars.length ? chars[0].toUpperCase() + chars.slice(1).join("") : "";
 }
 
-// Rust twin: src/report/comparison.rs::min_max
+// Rust twin: src/report/comparison/model.rs::min_max
 function minMax(values) {
   let lo = Infinity, hi = -Infinity;
   for (const v of values) {
@@ -791,7 +791,7 @@ function minMax(values) {
 }
 
 // Mean and sample variance (n − 1; zero for a single value).
-// Rust twin: src/report/comparison.rs::mean_and_variance
+// Rust twin: src/report/comparison/stats.rs::mean_and_variance
 function meanAndVariance(values) {
   const n = values.length;
   let sum = 0;
@@ -805,7 +805,7 @@ function meanAndVariance(values) {
 
 // [differs among counted runs, differs only through runs left out]; a missing
 // value counts as its own value.
-// Rust twin: src/report/comparison.rs::row_difference
+// Rust twin: src/report/comparison/factors.rs::row_difference
 function rowDifference(values, selection) {
   const distinct = keep => {
     const seen = new Set();
@@ -819,7 +819,7 @@ function rowDifference(values, selection) {
   return [amongIncluded, !amongIncluded && amongAll];
 }
 
-// Rust twin: src/report/comparison.rs::short_value
+// Rust twin: src/report/comparison/factors.rs::short_value
 function shortValue(value) {
   if (value == null) return ND;
   const chars = Array.from(value);
@@ -828,7 +828,7 @@ function shortValue(value) {
 
 // `88003 = H100 · others = A100` when one value is shared by most counted
 // runs, else `88001 = a · 88002 = b`.
-// Rust twin: src/report/comparison.rs::summarize_included_values
+// Rust twin: src/report/comparison/factors.rs::summarize_included_values
 function summarizeIncludedValues(values, runs, selection) {
   const byValue = new Map();
   const firstSeen = [];
@@ -867,7 +867,7 @@ function compareCodePoints(a, b) {
 
 // Levels in reading order, as `sort_factor_levels` puts them: by value when
 // every level is a plain decimal number, otherwise by text.
-// Rust twin: src/report/comparison.rs::sort_factor_levels
+// Rust twin: src/report/comparison/factors.rs::sort_factor_levels
 function sortFactorLevels(levels) {
   const plain = /^-?(?:\d+\.?\d*|\.\d+)$/;
   const numeric = levels.every(l => plain.test(l));
@@ -884,7 +884,7 @@ function sortFactorLevels(levels) {
 // The reference (baseline) is the first level with a counted run and the
 // other levels with counted runs follow in that order, so neither the order
 // of the job list nor run counts decide it.
-// Rust twin: src/report/comparison.rs::FactorGroups
+// Rust twin: src/report/comparison/factors.rs::FactorGroups
 function factorGroups(runs, selection) {
   const seen = [];
   for (const r of runs) {
@@ -909,7 +909,7 @@ function factorGroups(runs, selection) {
 }
 
 // Whether the value mix of a row differs between two contributor index sets.
-// Rust twin: src/report/comparison.rs::row_mix_differs_for_indices
+// Rust twin: src/report/comparison/factors.rs::row_mix_differs_for_indices
 function rowMixDiffersForIndices(values, idxA, idxB) {
   const nA = idxA.length, nB = idxB.length;
   if (!nA || !nB) return false;
@@ -929,12 +929,12 @@ function rowMixDiffersForIndices(values, idxA, idxB) {
 }
 
 // Whether the value mix of a row differs between the counted runs of two levels.
-// Rust twin: src/report/comparison.rs::row_mix_differs
+// Rust twin: src/report/comparison/factors.rs::row_mix_differs
 function rowMixDiffers(groups, values, a, b) {
   return rowMixDiffersForIndices(values, groups.includedIdx[a], groups.includedIdx[b]);
 }
 
-// Rust twin: src/report/comparison.rs::row_mix_differs_between_any_levels
+// Rust twin: src/report/comparison/factors.rs::row_mix_differs_between_any_levels
 function rowMixDiffersBetweenAnyLevels(groups, values) {
   const populated = [];
   groups.levels.forEach((_, pos) => {
@@ -948,7 +948,7 @@ function rowMixDiffersBetweenAnyLevels(groups, values) {
   return false;
 }
 
-// Rust twin: src/report/comparison.rs::metric_contributor_indices
+// Rust twin: src/report/comparison/factors.rs::metric_contributor_indices
 function metricContributorIndices(groups, runs, levelPos, metric) {
   return groups.includedIdx[levelPos].filter(idx => {
     const r = runs[idx];
@@ -956,7 +956,7 @@ function metricContributorIndices(groups, runs, levelPos, metric) {
   });
 }
 
-// Rust twin: src/report/comparison.rs::row_confounds_pair
+// Rust twin: src/report/comparison/factors.rs::row_confounds_pair
 function rowConfoundsPair(row, baseIdx, treatIdx, runs, tol) {
   if (!rowMixDiffersForIndices(row.values, baseIdx, treatIdx)) return false;
   if (row.section === "evidence") {
@@ -966,7 +966,7 @@ function rowConfoundsPair(row, baseIdx, treatIdx, runs, tol) {
   return true;
 }
 
-// Rust twin: src/report/comparison.rs::uptime_comparable
+// Rust twin: src/report/comparison/factors.rs::uptime_comparable
 function uptimeComparableReason(contributors, tol) {
   if (contributors.length < 2) return null;
   const ratios = contributors.map(r => r.coverage_ratio).filter(c => c != null);
@@ -981,7 +981,7 @@ function uptimeComparableReason(contributors, tol) {
 }
 
 // Match Rust's allowance for floating-point subtraction at the boundary.
-// Rust twin: src/report/comparison.rs::uptime_spread_within_tolerance
+// Rust twin: src/report/comparison/factors.rs::uptime_spread_within_tolerance
 function uptimeSpreadWithinTolerance(low, high, tol) {
   return high - low <= tol.telemetry_uptime_spread + Number.EPSILON;
 }
@@ -990,7 +990,7 @@ function uptimeSpreadWithinTolerance(low, high, tol) {
 // utilization) are comparable across `runs`. Checks mixed sampling intervals
 // (when two or more runs contribute) and undersampled runs (too few samples or
 // interval/wall ratio at or above tolerance, even for single-run aggregates).
-// Rust twin: src/report/comparison.rs::sampling_interval_comparable
+// Rust twin: src/report/comparison/factors.rs::sampling_interval_comparable
 function samplingIntervalComparable(runs, tol) {
   if (runs.length >= 2) {
     const intervals = Array.from(new Set(
@@ -1031,12 +1031,12 @@ function samplingIntervalComparable(runs, tol) {
   return null;
 }
 
-// Rust twin: src/report/comparison.rs::is_sampling_interval_factor
+// Rust twin: src/report/comparison/factors.rs::is_sampling_interval_factor
 function isSamplingIntervalFactor(selectedFactor) {
   return selectedFactor != null && (selectedFactor === "metrics.interval" || selectedFactor.endsWith(".metrics.interval"));
 }
 
-// Rust twin: src/report/comparison.rs::has_sampling_sensitive_gpu_metric
+// Rust twin: src/report/comparison/factors.rs::has_sampling_sensitive_gpu_metric
 function hasSamplingSensitiveGpuMetric(r) {
   return r != null && (
     (r.gpu_energy_wh != null && isFinite(r.gpu_energy_wh))
@@ -1045,7 +1045,7 @@ function hasSamplingSensitiveGpuMetric(r) {
   );
 }
 
-// Rust twin: src/report/comparison.rs::pair_sampling_warning
+// Rust twin: src/report/comparison/factors.rs::pair_sampling_warning
 function pairSamplingWarning({ baseRuns, treatRuns, baseLevel, treatLevel, selectedFactor, tol }) {
   const baseGpu = (baseRuns || []).filter(hasSamplingSensitiveGpuMetric);
   const treatGpu = (treatRuns || []).filter(hasSamplingSensitiveGpuMetric);
@@ -1090,7 +1090,7 @@ function tileSamplingWithheldReason({
 
 // Whether the time a collector missed part of the allocation is at most the
 // tolerated share of the wall time.
-// Rust twin: src/report/comparison.rs::degraded_time_within_tolerance
+// Rust twin: src/report/comparison/factors.rs::degraded_time_within_tolerance
 function degradedTimeWithinTolerance(run, collector, tol) {
   const ticks = collector.degraded_ticks;
   if (ticks == null || ticks === 0) return !collector.degraded;
@@ -1102,7 +1102,7 @@ function degradedTimeWithinTolerance(run, collector, tol) {
 // typed evidence of the counted runs) only within the tolerances. A fact the
 // records do not hold, a field without a rule and the collector scope are
 // never within tolerance.
-// Rust twin: src/report/comparison.rs::measurement_within_tolerance
+// Rust twin: src/report/comparison/factors.rs::measurement_within_tolerance
 function measurementWithinTolerance(path, runs, tol) {
   if (path === "coverage_ratio") {
     if (runs.some(r => r.telemetry_uptime_ratio == null)) return false;
@@ -1150,7 +1150,7 @@ function measurementWithinTolerance(path, runs, tol) {
 
 // Explanatory note when `row` changes strictly as a consequence of the chosen
 // `selectedFactor` (so it must not weaken attribution).
-// Rust twin: src/report/comparison.rs::factor_consequence_note
+// Rust twin: src/report/comparison/factors.rs::factor_consequence_note
 function factorConsequenceNote(row, selectedFactor) {
   if (selectedFactor == null) return null;
   const isRuntimeBackend = selectedFactor === "runtime.backend" || selectedFactor.endsWith(".runtime.backend");
@@ -1189,7 +1189,7 @@ function factorConsequenceNote(row, selectedFactor) {
 
 // [role, note] of a matrix row whatever the selection is; null for a
 // measurement-quality row, whose role depends on the counted runs.
-// Rust twin: src/report/comparison.rs::fixed_row_role
+// Rust twin: src/report/comparison/factors.rs::fixed_row_role
 function fixedRowRole(row, selectedFactor) {
   if (selectedFactor != null && selectedFactor === row.path) return ["primary_factor", "primary factor"];
   const consequenceNote = factorConsequenceNote(row, selectedFactor);
@@ -1219,7 +1219,7 @@ function fixedRowRole(row, selectedFactor) {
 }
 
 // Whether any of `runs` states this metric as a lower bound.
-// Rust twin: src/report/comparison.rs::any_lower_bound
+// Rust twin: src/report/comparison/stats.rs::any_lower_bound
 function anyLowerBound(spec, runs) {
   return spec.evidence_field != null
     && runs.some(r => r[spec.metric] != null && r[spec.evidence_field] === "lower_bound");
@@ -1228,7 +1228,7 @@ function anyLowerBound(spec, runs) {
 // Log-ratio Welch 95 % confidence interval for `(treatment / baseline − 1) * 100`
 // when both groups have at least `min_runs_per_level_for_ci` strictly positive
 // observations.
-// Rust twin: src/report/comparison.rs::log_ratio_welch_ci95_pct
+// Rust twin: src/report/comparison/stats.rs::log_ratio_welch_ci95_pct
 function logRatioWelchCi95Pct(base, treat, tol) {
   const need = tol.min_runs_per_level_for_ci;
   if (base.length < need || treat.length < need
@@ -1259,7 +1259,7 @@ function logRatioWelchCi95Pct(base, treat, tol) {
 // Treatment-versus-baseline difference of one metric: a Welch 95 % interval
 // when both levels have enough runs, the range of pairwise differences
 // below that, nothing for a single pair.
-// Rust twin: src/report/comparison.rs::metric_contrast
+// Rust twin: src/report/comparison/stats.rs::metric_contrast
 function metricContrast({ spec, baseLevel, base, treatLevel, treat, confounded, tol }) {
   if (!base.length || !treat.length) return null;
   const nBase = base.length, nTreat = treat.length;
@@ -1346,7 +1346,7 @@ function metricContrast({ spec, baseLevel, base, treatLevel, treat, confounded, 
 }
 
 // Contrasts of every treatment level against the baseline level.
-// Rust twin: src/report/comparison.rs::build_contrasts
+// Rust twin: src/report/comparison/stats.rs::build_contrasts
 function buildContrasts({ specs, runs, groups, confounderRows, selectedFactor, tol }) {
   if (groups.baseline == null) return [];
   const baseline = groups.baseline;
@@ -1394,7 +1394,7 @@ function buildContrasts({ specs, runs, groups, confounderRows, selectedFactor, t
 }
 
 // `3 runs per level`, or `2 vs 3 runs` (treatment first).
-// Rust twin: src/report/comparison.rs::runs_phrase
+// Rust twin: src/report/comparison/verdict.rs::runs_phrase
 function runsPhrase(c) {
   if (c.n_treat === c.n_base) return c.n_base + " run" + (c.n_base === 1 ? "" : "s") + " per level";
   return c.n_treat + " vs " + c.n_base + " runs";
@@ -1403,7 +1403,7 @@ function runsPhrase(c) {
 // `95 % CI −28.1 … −23.7 %` or `range −31.2 … −24.4 %`, in percent of the
 // baseline mean (percentage points for a metric that is itself a percentage,
 // metric units when the baseline mean is zero); null for a single pair.
-// Rust twin: src/report/comparison.rs::interval_phrase
+// Rust twin: src/report/comparison/verdict.rs::interval_phrase
 function intervalPhrase(c) {
   const lead = c.interval_kind === "welch_ci95" ? "95 % CI" : (c.interval_kind === "pairwise_range" ? "range" : null);
   if (lead == null || c.interval_low == null || c.interval_high == null) return null;
@@ -1422,7 +1422,7 @@ function intervalPhrase(c) {
 
 // The runs a contrast lacks for a Welch 95 % interval, such as
 // `1 TP_SIZE=2 run`; null when both levels have enough.
-// Rust twin: src/report/comparison.rs::runs_to_add
+// Rust twin: src/report/comparison/verdict.rs::runs_to_add
 function runsToAdd(c, factor) {
   const need = (count, level) => count > 0 ? (count + " " + factor + "=" + level + " run" + (count === 1 ? "" : "s")) : null;
   const parts = [need(c.runs_to_add_base, c.baseline_level), need(c.runs_to_add_treat, c.treatment_level)].filter(p => p != null);
@@ -1431,7 +1431,7 @@ function runsToAdd(c, factor) {
 
 // [size, direction] of a contrast for a sentence; the direction (−1, 0, 1)
 // follows the digits shown.
-// Rust twin: src/report/comparison.rs::difference_size
+// Rust twin: src/report/comparison/verdict.rs::difference_size
 function differenceSize(c) {
   const diff = c.mean_treat - c.mean_base;
   let value, decimals, unit;
@@ -1447,7 +1447,7 @@ function differenceSize(c) {
   return [shown + " " + unit, direction];
 }
 
-// Rust twin: src/report/comparison.rs::observed_difference
+// Rust twin: src/report/comparison/verdict.rs::observed_difference
 function observedDifference(c, factor) {
   const size = differenceSize(c);
   const treat = factor + "=" + c.treatment_level, base = factor + "=" + c.baseline_level;
@@ -1456,7 +1456,7 @@ function observedDifference(c, factor) {
   return subject + " is " + size[0] + " " + (size[1] < 0 ? "lower" : "higher") + " with " + treat + " than with " + base;
 }
 
-// Rust twin: src/report/comparison.rs::certainty_parenthesis
+// Rust twin: src/report/comparison/verdict.rs::certainty_parenthesis
 function certaintyParenthesis(c) {
   const interval = intervalPhrase(c);
   return interval == null ? "" : " (" + interval + "; " + runsPhrase(c) + ")";
@@ -1465,7 +1465,7 @@ function certaintyParenthesis(c) {
 // Whether the Welch 95 % interval of a contrast excludes zero (requiring
 // same-sign agreement between absolute bounds and, for non-percentage ratio
 // CIs, the log-ratio percentage bounds).
-// Rust twin: src/report/comparison.rs::excludes_zero
+// Rust twin: src/report/comparison/verdict.rs::excludes_zero
 function excludesZero(c) {
   if (c.interval_kind !== "welch_ci95") return false;
   const hasAbs = c.interval_low != null && c.interval_high != null;
@@ -1479,7 +1479,7 @@ function excludesZero(c) {
 }
 
 // `Wall time: 52.00 → 48.00 s (−7.7 %), 95 % CI −6.10 … −1.90 s`.
-// Rust twin: src/report/comparison.rs::describe_contrast
+// Rust twin: src/report/comparison/verdict.rs::describe_contrast
 function describeContrast(c) {
   const percentage = c.unit === "%";
   const delta = percentage
@@ -1499,11 +1499,11 @@ function describeContrast(c) {
 }
 
 // How many confounders the verdict sentence names; its reasons list all.
-// Rust twin: src/report/comparison.rs::NAMED_CONFOUNDERS
+// Rust twin: src/report/comparison/verdict.rs::NAMED_CONFOUNDERS
 const NAMED_CONFOUNDERS = 2;
 
 // Reading order of confounder sections, as `confounder_rank` gives it.
-// Rust twin: src/report/comparison.rs::confounder_rank
+// Rust twin: src/report/comparison/verdict.rs::confounder_rank
 function confounderRank(section) {
   const order = ["host", "resources", "config", "provenance", "evidence", "outcome"];
   const at = order.indexOf(section);
@@ -1518,7 +1518,7 @@ function sortConfounders(list) {
 }
 
 // `a, b, c and 4 more`: at most three paths, then a count.
-// Rust twin: src/report/comparison.rs::listed_paths
+// Rust twin: src/report/comparison/verdict.rs::listed_paths
 function listedPaths(paths) {
   if (paths.length <= 3) return joinAnd(paths);
   return paths.slice(0, 3).join(", ") + " and " + (paths.length - 3) + " more";
@@ -1526,7 +1526,7 @@ function listedPaths(paths) {
 
 // Appends plain-language context about factor consequences and withheld
 // sampling-sensitive metrics to an unconfounded verdict detail.
-// Rust twin: src/report/comparison.rs::append_verdict_context
+// Rust twin: src/report/comparison/verdict.rs::append_verdict_context
 function appendVerdictContext(detail, consequenceLabels, samplingWarning) {
   let out = detail || "";
   if (consequenceLabels && consequenceLabels.length) {
@@ -1546,7 +1546,7 @@ function appendVerdictContext(detail, consequenceLabels, samplingWarning) {
 // the Welch 95 % interval of a verdict metric excludes zero and no other
 // setting differs between the two levels; with too few runs in a level the
 // sentence states the observed range and what to add.
-// Rust twin: src/report/comparison.rs::build_verdict
+// Rust twin: src/report/comparison/verdict.rs::build_verdict
 function buildVerdict({
   model,
   runs,
@@ -1739,7 +1739,7 @@ function buildVerdict({
 // Student's-t interval from three runs on, the range for two, the value for
 // one; an integrated total is not comparable between runs whose sampling
 // interval or telemetry uptime differs beyond the tolerance or is unknown.
-// Rust twin: src/report/comparison.rs::compute_metric_aggregate
+// Rust twin: src/report/comparison/stats.rs::compute_metric_aggregate
 function computeMetricAggregate(spec, groupLabel, included, totalCount, tol) {
   const contributors = included.filter(r => r[spec.metric] != null && isFinite(r[spec.metric]));
   const k = contributors.length;
@@ -1802,7 +1802,7 @@ function computeMetricAggregate(spec, groupLabel, included, totalCount, tol) {
 }
 
 // Dynamic statistics bar legend computed from actual counted group sizes.
-// Rust twin: src/report/comparison.rs::build_ci_legend
+// Rust twin: src/report/comparison/stats.rs::build_ci_legend
 function buildCiLegend(aggregates, hasFactor, tol) {
   const minForCi = tol.min_runs_per_level_for_ci || 3;
   const prefix = hasFactor ? "factor=" : "all included runs";
@@ -1842,7 +1842,7 @@ function buildCiLegend(aggregates, hasFactor, tol) {
 }
 
 // Aggregates of every compared metric over all counted runs and per factor level.
-// Rust twin: src/report/comparison.rs::build_aggregates
+// Rust twin: src/report/comparison/stats.rs::build_aggregates
 function buildAggregates(specs, runs, selection, tol) {
   const included = runs.filter((_, idx) => selection[idx]);
   const out = [];
@@ -1859,7 +1859,7 @@ function buildAggregates(specs, runs, selection, tol) {
 // `selection` holds one flag per entry of `model.run_inclusions`. With
 // `treatment`, the verdict is about that level against the reference instead
 // of the first level after it; every contrast is returned either way.
-// Rust twin: src/report/comparison.rs::analyze_selection
+// Rust twin: src/report/comparison/experiments.rs::analyze_selection
 function analyzeComparison(model, selection, treatment) {
   const runs = model.run_inclusions || [];
   const tol = model.tolerances || {};
@@ -1980,7 +1980,7 @@ function analysisDifferences(a, b) {
 // When the overlay's t = 0 falls for one run: the start of a main-track
 // declared phase, the moment its last service reported ready, or the start of
 // the job. Returns null when the run lacks the selected anchor.
-// Rust twin: src/report/comparison.rs::resolve_anchor_unix
+// Rust twin: src/report/comparison/overlay.rs::resolve_anchor_unix
 function resolveAnchorUnix(run, anchor) {
   if (anchor === "job_start") return run.t0_unix;
   if (anchor.indexOf("phase:") === 0) {
@@ -2033,7 +2033,7 @@ function beeswarmOffsets(positions, dot, maxOffset) {
 
 // Element-wise mean of several traces, only where every trace has a value,
 // as `mean_trace` computes it: "mean of 3 runs" is three runs wherever drawn.
-// Rust twin: src/report/comparison.rs::mean_trace
+// Rust twin: src/report/comparison/overlay.rs::mean_trace
 function meanTrace(traces, len) {
   const out = [];
   for (let i = 0; i < len; i++) {
@@ -2050,7 +2050,7 @@ function meanTrace(traces, len) {
 
 // Notes for runs whose traces of one metric are identical, whose lines would
 // otherwise hide each other.
-// Rust twin: src/report/comparison.rs::overlap_notes
+// Rust twin: src/report/comparison/overlay.rs::overlap_notes
 function overlapNotes(aligned) {
   const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
   const notes = [];
@@ -2077,7 +2077,7 @@ function overlapNotes(aligned) {
 // anchor are excluded and listed in `missing_anchor_job_ids`. The grid spans
 // the full duration (spreading beyond 4,000 intervals) while keeping nearest-
 // sample gap tolerance tied to measurement cadence.
-// Rust twin: src/report/comparison.rs::build_phase_aligned_overlay
+// Rust twin: src/report/comparison/overlay.rs::build_phase_aligned_overlay
 function alignOverlay(model, anchor, selection) {
   const runs = model.runs || [];
   const inclusions = model.run_inclusions || [];
@@ -2209,7 +2209,7 @@ function alignOverlay(model, anchor, selection) {
 // Per-phase duration and comparable GPU energy deltas across shared main-track
 // phases (excluding `queue`) for each compared pair of factor levels or pair
 // of counted runs.
-// Rust twin: src/report/comparison.rs::build_phase_deltas
+// Rust twin: src/report/comparison/stats.rs::build_phase_deltas
 function computePhaseDeltas(modelRuns, inclusions, sel, selectedFactor, tol) {
   if (!modelRuns || modelRuns.length !== inclusions.length) return null;
   const groups = factorGroups(inclusions, sel);
