@@ -3,17 +3,19 @@
 //! persistence, and `--demo` mode.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::c_int;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::os::fd::AsRawFd;
+use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::fs_lock::write_private_atomic;
+pub use crate::fs_lock::{STATE_LOCK_FILE, StateLock};
+pub use crate::keys::{
+    job_card_key, job_card_key_for, job_cluster_key, project_identity_key, session_key,
+};
 use crate::sanitize::validate_safe_ident;
+use crate::shell::resolved_fix_command;
 
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 /// Schema version of the compact `prompt.json` digest written alongside `snapshot.json`.
@@ -28,9 +30,6 @@ pub const MAX_SNAPSHOT_TERMINAL_JOBS: usize = 100;
 pub const TERMINAL_JOB_RETENTION_SECONDS: u64 = 7 * 24 * 3600;
 /// Maximum number of compact job summaries retained in `prompt.json`.
 pub const MAX_PROMPT_DIGEST_JOBS: usize = 32;
-/// Lock file serializing `poll`, alert recording, `ack`, and `snooze` updates
-/// to `snapshot.json` and `brain-state.json`.
-pub const STATE_LOCK_FILE: &str = "state.lock";
 /// Maximum number of GPU-utilization samples kept per job card.
 pub const GPU_UTIL_HISTORY_MAX: usize = 30;
 /// Maximum number of telemetry pattern findings kept per job card.
@@ -509,57 +508,6 @@ pub struct BannerAlert {
     /// the alert was released but not delivered there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed_sinks: Vec<String>,
-}
-
-/// Both fields are part of job identity. A literal separator (forbidden
-/// in either validated component) keeps new keys distinct from old keys
-/// that omitted the remote host whenever a profile was present.
-#[must_use]
-pub fn job_cluster_key(profile: Option<&str>, remote: Option<&str>) -> String {
-    format!(
-        "{}|{}",
-        profile.unwrap_or_default(),
-        remote.unwrap_or_default()
-    )
-}
-
-/// Stable job-card key shared by Rust and Swift: `profile|remote/job_id`.
-#[must_use]
-pub fn job_card_key_for(profile: Option<&str>, remote: Option<&str>, job_id: &str) -> String {
-    format!("{}/{job_id}", job_cluster_key(profile, remote))
-}
-
-/// Key of a job without a remote host.
-#[must_use]
-pub fn job_card_key(profile: Option<&str>, job_id: &str) -> String {
-    job_card_key_for(profile, None, job_id)
-}
-
-/// Key of a cluster session: `profile|login_host`, the same value as
-/// `ClusterSessionSnapshot.id` and `SessionTransition.sessionKey` in the
-/// macOS app.
-#[must_use]
-pub fn session_key(profile: &str, login_host: &str) -> String {
-    format!("{profile}|{login_host}")
-}
-
-/// Identity of a tracked project: its root, configured Compose file, settings
-/// profile, and remote host, joined by U+001F (which no validated profile or
-/// host contains). Two entries of `projects.toml` with the same alias are
-/// still two projects; the alias is a display name only.
-#[must_use]
-pub fn project_identity_key(
-    project_root: &str,
-    compose_file: Option<&str>,
-    profile: Option<&str>,
-    remote: Option<&str>,
-) -> String {
-    format!(
-        "{project_root}\u{1f}{}\u{1f}{}\u{1f}{}",
-        compose_file.unwrap_or_default(),
-        profile.unwrap_or_default(),
-        remote.unwrap_or_default()
-    )
 }
 
 /// The login host without its `user@` part.
@@ -2139,143 +2087,6 @@ pub fn effective_item_freshness(
     }
 }
 
-static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// Ensures `dir` exists and restricts its permissions to owner-only (`0o700`)
-/// on Unix so state, ledger, and audit files are never world-readable.
-pub(crate) fn ensure_private_dir(dir: &Path) -> Result<()> {
-    fs::create_dir_all(dir)
-        .with_context(|| format!("failed to create state dir {}", dir.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-            .with_context(|| format!("failed to set 0700 permissions on {}", dir.display()))?;
-    }
-    Ok(())
-}
-
-/// Opens (creating if absent) a file for appending with mode `0o600` on Unix.
-pub(crate) fn open_private_append(path: &Path) -> io::Result<fs::File> {
-    let mut opts = OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    opts.open(path)
-}
-
-/// Atomically replaces `dir/<file_name>` using a unique PID+counter temp file
-/// created with mode `0o600`, fsynced via `sync_all()` before rename.
-pub(crate) fn write_private_atomic(dir: &Path, file_name: &str, bytes: &[u8]) -> Result<()> {
-    ensure_private_dir(dir)?;
-    let target = dir.join(file_name);
-    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let write_res = (|| -> Result<()> {
-        let mut file = opts
-            .open(&tmp)
-            .with_context(|| format!("failed to create {}", tmp.display()))?;
-        file.write_all(bytes)
-            .with_context(|| format!("failed to write {}", tmp.display()))?;
-        file.sync_all()
-            .with_context(|| format!("failed to sync {}", tmp.display()))?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = fs::rename(&tmp, &target) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err).with_context(|| {
-            format!(
-                "failed to atomically replace {} from {}",
-                target.display(),
-                tmp.display()
-            )
-        });
-    }
-    Ok(())
-}
-
-unsafe extern "C" {
-    fn flock(fd: c_int, operation: c_int) -> c_int;
-}
-
-const LOCK_EX: c_int = 2;
-
-/// Returns `true` when an `flock(2)` failure indicates that the underlying
-/// filesystem does not support advisory locking (`EOPNOTSUPP`, `ENOTSUP`, or
-/// `ENOSYS`).
-pub(crate) fn is_flock_unsupported(err: &io::Error) -> bool {
-    if err.kind() == io::ErrorKind::Unsupported {
-        return true;
-    }
-    #[cfg(target_os = "macos")]
-    const UNSUPPORTED_ERRNOS: &[i32] = &[
-        45,  /* ENOTSUP */
-        78,  /* ENOSYS */
-        102, /* EOPNOTSUPP */
-    ];
-    #[cfg(target_os = "linux")]
-    const UNSUPPORTED_ERRNOS: &[i32] = &[38 /* ENOSYS */, 95 /* EOPNOTSUPP */];
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    const UNSUPPORTED_ERRNOS: &[i32] = &[];
-    err.raw_os_error()
-        .is_some_and(|code| UNSUPPORTED_ERRNOS.contains(&code))
-}
-
-/// Exclusive advisory `flock` lock on `<state_dir>/state.lock` serializing
-/// overlapping `poll` + alert recording, `ack`, and `snooze` updates so
-/// concurrent processes can never rewind `snapshot.json`, drop `banner_alerts`,
-/// or erase acks/snoozes.
-pub struct StateLock {
-    _file: fs::File,
-}
-
-impl StateLock {
-    /// Acquires the exclusive state-directory lock, blocking until held.
-    ///
-    /// On filesystems that do not support `flock(2)` (`EOPNOTSUPP` / `ENOSYS`),
-    /// logs a warning to stderr and continues unlocked rather than disabling
-    /// polling altogether; all other `flock` errors are returned as `Err`.
-    pub fn acquire(state_dir: &Path) -> Result<Self> {
-        ensure_private_dir(state_dir)?;
-        let path = state_dir.join(STATE_LOCK_FILE);
-        let file = open_private_append(&path)
-            .with_context(|| format!("failed to open {}", path.display()))?;
-        loop {
-            // SAFETY: `flock` reads only the open descriptor of `file`.
-            if unsafe { flock(file.as_raw_fd(), LOCK_EX) } == 0 {
-                break;
-            }
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            if is_flock_unsupported(&err) {
-                eprintln!(
-                    "hpc-compose-bar: warning: advisory flock unsupported on {} ({err}); continuing without state lock",
-                    path.display()
-                );
-                break;
-            }
-            return Err(err).with_context(|| format!("failed to lock {}", path.display()));
-        }
-        Ok(Self { _file: file })
-    }
-}
-
 /// Compact per-job summary stored inside `prompt.json` for `hpc-compose prompt --source bar`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PromptJobDigest {
@@ -3594,7 +3405,7 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
         job.notify_email_configured = job.profile.as_deref() != Some("devcluster");
         if let Some(post_mortem) = job.post_mortem.as_mut() {
             post_mortem.fix_command = post_mortem.fix.as_deref().and_then(|fix| {
-                crate::launcher::resolved_fix_command(
+                resolved_fix_command(
                     fix,
                     &job.project_root,
                     job.profile.as_deref(),
@@ -3701,7 +3512,10 @@ pub fn demo_snapshot(now_unix: u64) -> BarSnapshot {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use super::*;
+    use crate::fs_lock::{ensure_private_dir, is_flock_unsupported};
 
     #[test]
     fn urgency_ordering_ranks_running_above_completed_and_respects_seen() {

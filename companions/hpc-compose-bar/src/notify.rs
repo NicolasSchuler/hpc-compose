@@ -34,10 +34,8 @@
 //! the state still holds (see [`dispatch_alerts`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::c_int;
 use std::fs;
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
 use std::path::{Component, Path};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -47,17 +45,20 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::config::{BarConfig, NotificationSinksConfig, QuietHoursConfig, validate_ntfy_url};
-use crate::fetch_guard::{PollOutcome, TimedOutput, run_command_with_timeout};
+use crate::fetch_guard::PollOutcome;
+use crate::fs_lock::{
+    StateLock, ensure_private_dir, lock_file_exclusive, open_private_append, write_private_atomic,
+};
+use crate::keys::{job_cluster_key, session_key};
+use crate::process::{TimedOutput, run_command_with_timeout};
 use crate::sanitize::{
     escape_pango_markup, escape_tmux_text, sanitize_remote_text, validate_job_id,
 };
 use crate::snapshot::{
     AlertTransition, BannerAlert, BarSnapshot, JobCardSnapshot, MAX_TRANSITIONS, SessionTransition,
-    SessionTransitionKind, StateLock, TRANSITION_RETENTION_SECONDS, TransitionKind,
-    VisualAttention, cluster_label, ensure_private_dir, job_cluster_key, load_seen_state,
-    open_private_append, retain_banner_alerts, save_seen_state, session_key,
-    session_transition_still_applies, transition_still_applies, write_private_atomic,
-    write_snapshot_atomic,
+    SessionTransitionKind, TRANSITION_RETENTION_SECONDS, TransitionKind, VisualAttention,
+    cluster_label, load_seen_state, retain_banner_alerts, save_seen_state,
+    session_transition_still_applies, transition_still_applies, write_snapshot_atomic,
 };
 
 /// A non-urgent `job.degraded` or `job.recovered` alert is held back while an
@@ -633,39 +634,6 @@ fn episode_openers(kind: &str) -> &'static [&'static str] {
         "job.recovered" => &["job.degraded", "job.needs_action"],
         "session.reconnected" => &["session.sign_in_required"],
         _ => &[],
-    }
-}
-
-unsafe extern "C" {
-    /// `flock(2)`: applies an advisory lock to an open file.
-    fn flock(fd: c_int, operation: c_int) -> c_int;
-}
-
-/// `LOCK_EX` of `flock(2)`; the same value on Linux, macOS, and the BSDs.
-const LOCK_EX: c_int = 2;
-
-/// Acquires an exclusive advisory `flock` on an already-open file descriptor,
-/// retrying `EINTR` and falling back with a warning on filesystems that do not
-/// support `flock(2)`.
-fn lock_file_exclusive(file: &fs::File, path: &Path, label: &str) -> Result<()> {
-    loop {
-        // SAFETY: `flock` only reads the descriptor of `file`, which is
-        // open for the whole call.
-        if unsafe { flock(file.as_raw_fd(), LOCK_EX) } == 0 {
-            return Ok(());
-        }
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::Interrupted {
-            continue;
-        }
-        if crate::snapshot::is_flock_unsupported(&err) {
-            eprintln!(
-                "hpc-compose-bar: warning: advisory flock unsupported on {} ({err}); continuing without {label}",
-                path.display()
-            );
-            return Ok(());
-        }
-        return Err(err).with_context(|| format!("failed to lock {}", path.display()));
     }
 }
 

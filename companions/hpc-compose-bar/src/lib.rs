@@ -4,11 +4,15 @@
 
 pub mod config;
 pub mod fetch_guard;
+pub(crate) mod fs_lock;
 pub mod icons;
+pub(crate) mod keys;
 pub mod launcher;
 pub mod notify;
+pub(crate) mod process;
 pub mod render_text;
 pub mod sanitize;
+pub(crate) mod shell;
 pub mod snapshot;
 pub mod tokens;
 #[cfg(target_os = "linux")]

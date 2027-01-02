@@ -160,7 +160,7 @@ impl TrackedProject {
     /// name only and may repeat.
     #[must_use]
     pub fn identity_key(&self) -> String {
-        crate::snapshot::project_identity_key(
+        crate::keys::project_identity_key(
             &self.project_root.display().to_string(),
             self.configured_compose_file(),
             self.profile.as_deref(),
@@ -805,7 +805,7 @@ pub fn add_project(cfg_dir: &Path, options: &AddProjectOptions) -> Result<AddPro
     let _: ProjectsRegistry = toml::from_str(&updated)
         .context("internal error: generated projects.toml failed TOML parse")?;
 
-    crate::snapshot::write_private_atomic(cfg_dir, "projects.toml", updated.as_bytes())?;
+    crate::fs_lock::write_private_atomic(cfg_dir, "projects.toml", updated.as_bytes())?;
     // Verify the persisted file parses cleanly via the production loader.
     let _ = load_projects(cfg_dir)?;
 

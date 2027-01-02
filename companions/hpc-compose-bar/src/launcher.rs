@@ -14,10 +14,13 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, ValueEnum};
 use serde::Deserialize;
 
-use crate::fetch_guard::{
-    build_fail_closed_ssh_opts, mapped_compose_file, run_hpc_compose_json_with_timeout,
-};
+use crate::process::run_hpc_compose_json_with_timeout;
 use crate::sanitize::{validate_job_id, validate_remote_host, validate_safe_ident};
+use crate::shell::{append_target, build_fail_closed_ssh_opts, mapped_compose_file};
+pub use crate::shell::{
+    format_shell_command_in_dir, format_shell_display_command, quote_shell_arg,
+    resolved_fix_command,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum HandOffAction {
@@ -300,19 +303,6 @@ impl HandOffTarget {
     }
 }
 
-fn append_target(argv: &mut Vec<String>, profile: Option<&str>, remote: Option<&str>) {
-    if let Some(p) = profile {
-        argv.extend(["--profile".to_string(), p.to_string()]);
-    }
-    if let Some(r) = remote {
-        argv.push(if r.is_empty() {
-            "--remote".to_string()
-        } else {
-            format!("--remote={r}")
-        });
-    }
-}
-
 /// Constructs an argv array for `hpc-compose` without ever passing `--yes`.
 ///
 /// `profile` and `remote` are carried separately:
@@ -420,75 +410,6 @@ pub fn build_handoff_argv(
         "refusing to emit confirmation flag in hand-off command"
     );
     Ok(argv)
-}
-
-/// Quotes one argument for POSIX shell display/execution. Empty strings become
-/// `''` so they are never silently dropped when pasted or evaluated.
-#[must_use]
-pub fn quote_shell_arg(arg: &str) -> String {
-    if !arg.is_empty()
-        && arg.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b'=' | b':' | b'@')
-        })
-    {
-        arg.to_string()
-    } else {
-        format!("'{}'", arg.replace('\'', "'\\''"))
-    }
-}
-
-#[must_use]
-pub fn format_shell_display_command(argv: &[String]) -> String {
-    argv.iter()
-        .map(|arg| quote_shell_arg(arg))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Formats `argv` as a shell display command, prepending `cd <dir> && ` when
-/// `project_root` is provided and non-empty.
-pub fn format_shell_command_in_dir(project_root: Option<&Path>, argv: &[String]) -> Result<String> {
-    let display = format_shell_display_command(argv);
-    if let Some(dir) = project_root
-        && !dir.as_os_str().is_empty()
-    {
-        let dir_str = dir.to_string_lossy();
-        if dir_str.chars().any(char::is_control) {
-            bail!("project_root contains control characters");
-        }
-        return Ok(format!("cd {} && {display}", quote_shell_arg(&dir_str)));
-    }
-    Ok(display)
-}
-
-/// A `next_command` suggested by `hpc-compose` (already checked to be a
-/// read-only `hpc-compose` command), resolved against a job card's verified
-/// target: run from `project_root` with the card's `--profile` and `--remote`.
-/// Any remote-supplied `--profile` or `--remote` flag is rejected so the
-/// suggestion can never redirect the user to another cluster or profile.
-/// `None` when `fix` is not an `hpc-compose` command, carries `--profile` or
-/// `--remote`, or the root cannot be quoted safely.
-#[must_use]
-pub fn resolved_fix_command(
-    fix: &str,
-    project_root: &str,
-    profile: Option<&str>,
-    remote: Option<&str>,
-) -> Option<String> {
-    let mut argv: Vec<String> = fix.split_whitespace().map(str::to_string).collect();
-    if argv.first().map(String::as_str) != Some("hpc-compose") {
-        return None;
-    }
-    let names = |flag: &str| {
-        argv.iter()
-            .any(|a| a == flag || a.starts_with(&format!("{flag}=")))
-    };
-    if names("--profile") || names("--remote") {
-        return None;
-    }
-    append_target(&mut argv, profile, remote);
-    let root = (!project_root.is_empty()).then(|| Path::new(project_root));
-    format_shell_command_in_dir(root, &argv).ok()
 }
 
 /// Copies the formatted CLI command to the system clipboard. Returns the

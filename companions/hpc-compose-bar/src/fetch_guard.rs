@@ -7,33 +7,37 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 use crate::config::{BarConfig, KeepalivePolicy, ProjectsRegistry, TrackedProject};
-use crate::launcher::resolved_fix_command;
+use crate::fs_lock::StateLock;
+use crate::keys::session_key;
+pub use crate::process::{AuditLogEntry, redact_ssh_argv};
+use crate::process::{
+    append_audit_entry, now_unix, run_command_with_timeout, run_hpc_compose_json_with_timeout,
+};
 use crate::sanitize::{
     middle_ellipsis, sanitize_remote_text, validate_job_id, validate_remote_host,
     validate_safe_ident,
 };
+pub use crate::shell::{FAIL_CLOSED_MUX_SSH_OPTS, build_fail_closed_ssh_opts, split_shell_words};
+use crate::shell::{mapped_compose_file, resolved_fix_command};
 use crate::snapshot::{
     AlertTransition, BarSnapshot, ClusterSessionSnapshot, Freshness, GPU_UTIL_HISTORY_MAX,
     JobCardSnapshot, PATTERN_FINDINGS_MAX, PatternFindingBrief, PostMortemEventRow,
     PostMortemSnapshot, ProjectPollState, ProjectStatusSnapshot, SNAPSHOT_SCHEMA_VERSION,
-    SeenState, ServiceBrief, SessionTransition, StateLock, TELEMETRY_STALE_AFTER_SECONDS,
-    TelemetryBrief, VisualAttention, bound_snapshot_jobs, detect_session_transitions_with_history,
+    SeenState, ServiceBrief, SessionTransition, TELEMETRY_STALE_AFTER_SECONDS, TelemetryBrief,
+    VisualAttention, bound_snapshot_jobs, detect_session_transitions_with_history,
     detect_transitions_with_known_terminals, discard_snapshot_set_aside_for_demo,
-    ensure_private_dir, format_exit_status, job_actions, load_seen_state, map_wire_attention,
-    map_wire_freshness, open_private_append, read_previous_real_snapshot, reduce_fleet,
-    reduce_monitoring_state, retain_banner_alerts, retain_session_transitions, retain_transitions,
-    save_seen_state, summarize_arrays, write_private_atomic, write_snapshot_atomic,
+    format_exit_status, job_actions, load_seen_state, map_wire_attention, map_wire_freshness,
+    read_previous_real_snapshot, reduce_fleet, reduce_monitoring_state, retain_banner_alerts,
+    retain_session_transitions, retain_transitions, save_seen_state, summarize_arrays,
+    write_snapshot_atomic,
 };
 
 /// [`project_match`] ranks: the job's Compose file is the project's.
@@ -45,252 +49,12 @@ pub const PROJECT_MATCH_ROOT: u8 = 1;
 /// The entry carries no paths to compare.
 pub const PROJECT_MATCH_UNVERIFIED: u8 = 0;
 
-pub const FAIL_CLOSED_MUX_SSH_OPTS: &str = "-o BatchMode=yes -o ControlMaster=no -o ProxyCommand=false -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2";
-
 const SSH_MUX_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const HPC_COMPOSE_POLL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Overall wall-clock budget for one multi-project poll, strictly below the
 /// macOS app's 45 s subprocess kill timeout so slow projects never starve
 /// healthy ones or get `poll` killed mid-run.
 const OVERALL_POLL_BUDGET: Duration = Duration::from_secs(35);
-const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(200);
-const AUDIT_MAX_ENTRIES: usize = 2_000;
-const AUDIT_KEEP_ENTRIES: usize = 1_500;
-const AUDIT_ROTATE_CHECK_BYTES: u64 = 128 * 1024;
-
-#[cfg(unix)]
-unsafe extern "C" {
-    fn kill(pid: std::ffi::c_int, sig: std::ffi::c_int) -> std::ffi::c_int;
-}
-
-#[cfg(unix)]
-const SIGKILL: std::ffi::c_int = 9;
-
-#[cfg(unix)]
-fn kill_process_group(pgid: Option<std::ffi::c_int>) {
-    if let Some(pgid) = pgid {
-        // SAFETY: `child` was placed in its own process group (`process_group(0)`)
-        // with `pgid > 0`. Either `child` has not been reaped yet or a descendant
-        // in its process group still holds a pipe open, keeping `pgid` pinned.
-        unsafe {
-            kill(-pgid, SIGKILL);
-        }
-    }
-}
-
-fn spawn_pipe_reader<R: Read + Send + 'static>(mut pipe: R) -> mpsc::Receiver<Vec<u8>> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = pipe.read_to_end(&mut buf);
-        let _ = tx.send(buf);
-    });
-    rx
-}
-
-pub(crate) struct TimedOutput {
-    pub status: Option<ExitStatus>,
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
-    pub timed_out: bool,
-}
-
-/// Spawns `cmd` in its own Unix process group, optionally writes `stdin_payload`,
-/// drains stdout/stderr on background threads so full pipe buffers never
-/// deadlock, bounds all pipe reader joins to `timeout`, and kills + reaps the
-/// child (and its process group, including any pipe-holding grandchild) if
-/// `timeout` elapses.
-pub(crate) fn run_command_with_timeout(
-    mut cmd: Command,
-    stdin_payload: Option<&[u8]>,
-    capture_output: bool,
-    timeout: Duration,
-) -> std::io::Result<TimedOutput> {
-    if stdin_payload.is_some() {
-        cmd.stdin(Stdio::piped());
-    } else {
-        cmd.stdin(Stdio::null());
-    }
-    if capture_output {
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    } else {
-        cmd.stdout(Stdio::null()).stderr(Stdio::null());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-
-    let mut child = cmd.spawn()?;
-    #[cfg(unix)]
-    let pgid = std::ffi::c_int::try_from(child.id())
-        .ok()
-        .filter(|&p| p > 0);
-
-    let stdin_rx = if let (Some(bytes), Some(mut stdin)) = (stdin_payload, child.stdin.take()) {
-        let data = bytes.to_vec();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&data);
-            drop(stdin);
-            let _ = tx.send(());
-        });
-        Some(rx)
-    } else {
-        None
-    };
-
-    let stdout_rx = child.stdout.take().map(spawn_pipe_reader);
-    let stderr_rx = child.stderr.take().map(spawn_pipe_reader);
-
-    let deadline = Instant::now() + timeout;
-    let mut status = None;
-    let mut timed_out = false;
-    let mut poll_ms = 2u64;
-    loop {
-        match child.try_wait()? {
-            Some(s) => {
-                status = Some(s);
-                break;
-            }
-            None => {
-                let now = Instant::now();
-                if now >= deadline {
-                    timed_out = true;
-                    #[cfg(unix)]
-                    kill_process_group(pgid);
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                }
-                let remaining = deadline.saturating_duration_since(now);
-                std::thread::sleep(remaining.min(Duration::from_millis(poll_ms)));
-                poll_ms = (poll_ms * 2).min(20);
-            }
-        }
-    }
-
-    if let Some(rx) = stdin_rx {
-        let wait = if timed_out {
-            PIPE_DRAIN_GRACE
-        } else {
-            deadline
-                .saturating_duration_since(Instant::now())
-                .max(PIPE_DRAIN_GRACE)
-        };
-        let _ = rx.recv_timeout(wait);
-    }
-
-    let mut drain = |rx: Option<mpsc::Receiver<Vec<u8>>>| -> Vec<u8> {
-        let Some(rx) = rx else {
-            return Vec::new();
-        };
-        let wait = if timed_out {
-            PIPE_DRAIN_GRACE
-        } else {
-            deadline.saturating_duration_since(Instant::now())
-        };
-        match rx.recv_timeout(wait) {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                if !timed_out {
-                    timed_out = true;
-                    #[cfg(unix)]
-                    kill_process_group(pgid);
-                }
-                rx.recv_timeout(PIPE_DRAIN_GRACE).unwrap_or_default()
-            }
-        }
-    };
-    let stdout = drain(stdout_rx);
-    let stderr = drain(stderr_rx);
-
-    Ok(TimedOutput {
-        status,
-        stdout,
-        stderr,
-        timed_out,
-    })
-}
-
-/// Splits a shell-style option string into argument tokens using POSIX
-/// single-quote, double-quote, and backslash-escape rules.
-pub fn split_shell_words(input: &str) -> Result<Vec<String>, String> {
-    let mut words = Vec::new();
-    let mut current = String::new();
-    let mut in_word = false;
-    let mut chars = input.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        match ch {
-            c if c.is_whitespace() => {
-                if in_word {
-                    words.push(std::mem::take(&mut current));
-                    in_word = false;
-                }
-            }
-            '\'' => {
-                in_word = true;
-                let mut closed = false;
-                for next in chars.by_ref() {
-                    if next == '\'' {
-                        closed = true;
-                        break;
-                    }
-                    current.push(next);
-                }
-                if !closed {
-                    return Err("unclosed single quote".to_string());
-                }
-            }
-            '"' => {
-                in_word = true;
-                let mut closed = false;
-                while let Some(next) = chars.next() {
-                    match next {
-                        '"' => {
-                            closed = true;
-                            break;
-                        }
-                        '\\' => match chars.next() {
-                            Some(escaped @ ('"' | '\\' | '$' | '`' | '\n')) => {
-                                if escaped != '\n' {
-                                    current.push(escaped);
-                                }
-                            }
-                            Some(other) => {
-                                current.push('\\');
-                                current.push(other);
-                            }
-                            None => return Err("unclosed double quote".to_string()),
-                        },
-                        other => current.push(other),
-                    }
-                }
-                if !closed {
-                    return Err("unclosed double quote".to_string());
-                }
-            }
-            '\\' => {
-                in_word = true;
-                match chars.next() {
-                    Some('\n') => {}
-                    Some(escaped) => current.push(escaped),
-                    None => return Err("trailing backslash escape".to_string()),
-                }
-            }
-            other => {
-                in_word = true;
-                current.push(other);
-            }
-        }
-    }
-    if in_word {
-        words.push(current);
-    }
-    Ok(words)
-}
 
 fn specifies_control_path(opts: &[String]) -> bool {
     let mut iter = opts.iter();
@@ -311,115 +75,6 @@ fn specifies_control_path(opts: &[String]) -> bool {
         }
     }
     false
-}
-
-fn is_sensitive_ssh_option(key: &str) -> bool {
-    [
-        "IdentityFile",
-        "CertificateFile",
-        "ProxyCommand",
-        "LocalCommand",
-        "RemoteCommand",
-        "SetEnv",
-        "IdentityAgent",
-        "PKCS11Provider",
-        "UserKnownHostsFile",
-    ]
-    .iter()
-    .any(|sensitive| key.trim().eq_ignore_ascii_case(sensitive))
-}
-
-fn redact_ssh_option_pair(pair: &str) -> String {
-    if let Some((k, _)) = pair.split_once('=')
-        && is_sensitive_ssh_option(k)
-    {
-        return format!("{k}=<redacted>");
-    }
-    if let Some((k, _)) = pair.split_once(' ')
-        && is_sensitive_ssh_option(k)
-    {
-        return format!("{k} <redacted>");
-    }
-    pair.to_string()
-}
-
-/// Redacts sensitive SSH option values (identity files, proxy/local/remote
-/// commands, `SetEnv`, agents) before persisting argv to `audit.jsonl`.
-#[must_use]
-pub fn redact_ssh_argv(argv: &[String]) -> Vec<String> {
-    let mut out = Vec::with_capacity(argv.len());
-    let mut iter = argv.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "-i" {
-            out.push(arg.clone());
-            if iter.next().is_some() {
-                out.push("<redacted>".to_string());
-            }
-        } else if arg.starts_with("-i") && arg.len() > 2 {
-            out.push("-i<redacted>".to_string());
-        } else if arg == "-o" {
-            out.push(arg.clone());
-            if let Some(pair) = iter.next() {
-                out.push(redact_ssh_option_pair(pair));
-            }
-        } else if let Some(pair) = arg.strip_prefix("-o") {
-            out.push(format!("-o{}", redact_ssh_option_pair(pair)));
-        } else {
-            out.push(arg.clone());
-        }
-    }
-    out
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AuditLogEntry {
-    pub ts_unix: u64,
-    pub program: String,
-    pub argv: Vec<String>,
-    pub exit_code: Option<i32>,
-    pub duration_ms: u64,
-    pub note: Option<String>,
-}
-
-fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-fn rotate_audit_log_if_needed(state_dir: &Path, path: &Path) {
-    let Ok(meta) = fs::metadata(path) else {
-        return;
-    };
-    if meta.len() < AUDIT_ROTATE_CHECK_BYTES {
-        return;
-    }
-    let Ok(raw) = fs::read_to_string(path) else {
-        return;
-    };
-    let lines: Vec<&str> = raw.lines().collect();
-    if lines.len() <= AUDIT_MAX_ENTRIES {
-        return;
-    }
-    let start = lines.len().saturating_sub(AUDIT_KEEP_ENTRIES);
-    let mut trimmed = lines[start..].join("\n");
-    trimmed.push('\n');
-    let _ = write_private_atomic(state_dir, "audit.jsonl", trimmed.as_bytes());
-}
-
-fn append_audit_entry(state_dir: &Path, entry: &AuditLogEntry) {
-    if ensure_private_dir(state_dir).is_err() {
-        return;
-    }
-    let path = state_dir.join("audit.jsonl");
-    if let Ok(mut f) = open_private_append(&path)
-        && let Ok(line) = serde_json::to_string(entry)
-    {
-        let _ = writeln!(f, "{line}");
-        drop(f);
-        rotate_audit_log_if_needed(state_dir, &path);
-    }
 }
 
 /// Checks locally whether an OpenSSH ControlMaster socket is live (`ssh -O check`)
@@ -670,18 +325,6 @@ fn check_ssh_mux_via_remote_status(
         },
     );
     parsed
-}
-
-/// Builds the fail-closed `HPC_COMPOSE_REMOTE_SSH_OPTS` string, prepending
-/// `BatchMode=yes ControlMaster=no ProxyCommand=false ConnectTimeout=5
-/// ServerAliveInterval=5 ServerAliveCountMax=2` BEFORE any user-configured SSH
-/// options so OpenSSH's first-match-wins rule always enforces fail-closed mode.
-#[must_use]
-pub fn build_fail_closed_ssh_opts(existing: Option<&str>) -> String {
-    match existing.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(base) => format!("{FAIL_CLOSED_MUX_SSH_OPTS} {base}"),
-        None => FAIL_CLOSED_MUX_SSH_OPTS.to_string(),
-    }
 }
 
 /// Evaluates whether the configured [`KeepalivePolicy`] permits an automatic
@@ -1128,7 +771,7 @@ fn poll_all_projects_with_lock_and_budget(
             .profile
             .clone()
             .unwrap_or_else(|| remote_host.to_string());
-        let session_key_id = crate::snapshot::session_key(&session_label, remote_host);
+        let session_key_id = session_key(&session_label, remote_host);
         let first_seen = seen.session_opened_seen_unix.get(&session_key_id).copied();
         let has_active_job_now = !baselined.contains(&project.identity_key())
             || jobs
@@ -1389,7 +1032,7 @@ fn poll_one_project(
             .profile
             .clone()
             .unwrap_or_else(|| remote_host.to_string());
-        let session_key_id = crate::snapshot::session_key(&session_label, remote_host);
+        let session_key_id = session_key(&session_label, remote_host);
         let settings_path = discover_project_settings_path(&project.project_root);
         let mux_key = (
             config.ssh_bin.clone(),
@@ -1553,73 +1196,6 @@ fn poll_one_project(
         parse_jobs_list_payload(&val, project, seen, now, jobs_out)?;
     }
     Ok(ProjectPoll::Polled)
-}
-
-pub(crate) fn run_hpc_compose_json_with_timeout(
-    bin: &str,
-    cwd: &Path,
-    args: &[String],
-    fail_closed_ssh_opts: Option<&str>,
-    state_dir: &Path,
-    timeout: Duration,
-) -> Result<JsonValue> {
-    if !cwd.is_dir() {
-        bail!("project folder not found: {}", cwd.display());
-    }
-    let t0 = Instant::now();
-    let mut cmd = Command::new(bin);
-    cmd.current_dir(cwd).args(args);
-    if let Some(ssh_opts) = fail_closed_ssh_opts {
-        cmd.env("HPC_COMPOSE_REMOTE_MUX_ONLY", "1")
-            .env("HPC_COMPOSE_REMOTE_SSH_OPTS", ssh_opts);
-    }
-    let out = match run_command_with_timeout(cmd, None, true, timeout) {
-        Ok(out) => out,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            if !cwd.is_dir() {
-                bail!("project folder not found: {}", cwd.display());
-            }
-            let searched = std::env::var("PATH").unwrap_or_default();
-            bail!(
-                "{bin} not found in PATH (searched: {searched}). Set hpc_compose_bin in ~/.config/hpc-compose-bar/config.toml"
-            );
-        }
-        Err(err) => {
-            return Err(err).with_context(|| format!("failed to spawn {bin} in {}", cwd.display()));
-        }
-    };
-    append_audit_entry(
-        state_dir,
-        &AuditLogEntry {
-            ts_unix: now_unix(),
-            program: bin.to_string(),
-            argv: args.to_vec(),
-            exit_code: out.status.and_then(|s| s.code()),
-            duration_ms: t0.elapsed().as_millis() as u64,
-            note: out.timed_out.then(|| "timeout_killed".to_string()),
-        },
-    );
-    if out.timed_out {
-        bail!("{bin} timed out after {}s", timeout.as_secs());
-    }
-    if !out.status.is_some_and(|s| s.success()) {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        bail!(
-            "{bin} exited with {:?}: {}",
-            out.status.and_then(|s| s.code()),
-            stderr.trim()
-        );
-    }
-    let val: JsonValue =
-        serde_json::from_slice(&out.stdout).context("failed to parse hpc-compose JSON output")?;
-    let schema_v = val
-        .get("schema_version")
-        .and_then(JsonValue::as_u64)
-        .unwrap_or(0);
-    if schema_v != 1 {
-        bail!("unsupported hpc-compose schema_version {schema_v} (expected 1)");
-    }
-    Ok(val)
 }
 
 fn json_u64(v: &JsonValue, key: &str) -> Option<u64> {
@@ -2145,36 +1721,6 @@ fn reason_kind(reason: &JsonValue) -> String {
         .map_or_else(String::new, str::to_string)
 }
 
-/// Remote submissions name paths in the staged checkout. Map only paths
-/// below its submission directory into this project's local checkout.
-pub(crate) fn mapped_compose_file(
-    file: &Path,
-    submit_dir: &Path,
-    project_root: &Path,
-    remote: bool,
-) -> Option<String> {
-    if !file.is_absolute() || !submit_dir.is_absolute() || !project_root.is_absolute() {
-        return None;
-    }
-    let relative = file.strip_prefix(submit_dir).ok()?;
-    if relative.as_os_str().is_empty()
-        || !relative
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)))
-    {
-        return None;
-    }
-    if !remote
-        && submit_dir != project_root
-        && submit_dir.canonicalize().ok()? != project_root.canonicalize().ok()?
-    {
-        return None;
-    }
-    let local = project_root.join(relative);
-    let text = local.to_str()?;
-    (sanitize_remote_text(text) == text).then(|| text.to_string())
-}
-
 /// Lexical form of `path`: `.` components dropped and `..` applied without
 /// dropping leading parent traversal on relative paths.
 fn lexically_normal(path: &Path) -> PathBuf {
@@ -2492,6 +2038,8 @@ pub fn parse_jobs_list_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fs_lock::ensure_private_dir;
+    use crate::process::{AUDIT_KEEP_ENTRIES, AUDIT_MAX_ENTRIES, rotate_audit_log_if_needed};
     use crate::snapshot::read_snapshot;
 
     /// The tracked project that produced the `alias` card of `snapshot`.
