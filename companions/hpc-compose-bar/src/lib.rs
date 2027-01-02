@@ -2,6 +2,8 @@
 //! consuming `hpc-compose` strictly via its public CLI (`--format json`) and
 //! checked-in JSON schemas (`schema/design-tokens.json`, `schema/outputs/*.json`).
 
+#![warn(missing_docs, unreachable_pub)]
+
 pub mod config;
 pub mod fetch_guard;
 pub(crate) mod fs_lock;

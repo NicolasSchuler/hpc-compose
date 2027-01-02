@@ -46,6 +46,7 @@ pub enum BlinkFrame {
 /// bar pose; the others drive short, motion-gated animations in the macOS app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PetPose {
+    /// Static neutral menu-bar pose.
     Rest,
     /// Left ear twitch + glance left (alternates with `WorkingB` while busy).
     WorkingA,
@@ -74,6 +75,7 @@ pub enum PetPose {
 }
 
 impl PetPose {
+    /// Every expressive [`PetPose`] variant in canonical gallery order.
     pub const ALL: [Self; 13] = [
         Self::Rest,
         Self::WorkingA,
@@ -90,6 +92,7 @@ impl PetPose {
         Self::Dozing,
     ];
 
+    /// Stable kebab-case identifier for CLI flags and SVG accessibility labels.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

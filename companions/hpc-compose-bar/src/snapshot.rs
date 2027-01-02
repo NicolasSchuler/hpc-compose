@@ -17,6 +17,7 @@ pub use crate::keys::{
 use crate::sanitize::validate_safe_ident;
 use crate::shell::resolved_fix_command;
 
+/// Schema version of the persisted `snapshot.json` contract.
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 /// Schema version of the compact `prompt.json` digest written alongside `snapshot.json`.
 pub const PROMPT_DIGEST_SCHEMA_VERSION: u32 = 1;
@@ -50,16 +51,23 @@ pub const LOCAL_PROFILE: &str = "local";
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum VisualAttention {
+    /// No active or unacknowledged jobs requiring attention.
     #[default]
     None,
+    /// At least one unseen completed job without active issues.
     Completed,
+    /// Active jobs running normally with all configured services healthy.
     Healthy,
+    /// Active jobs queued, starting, or bootstrapping.
     Progressing,
+    /// Active or terminal jobs with non-fatal degradation warnings.
     Degraded,
+    /// Unseen terminal failure or live job requiring operator intervention.
     ActionRequired,
 }
 
 impl VisualAttention {
+    /// Numeric priority rank (`0` = `None` .. `5` = `ActionRequired`) for worst-wins reduction.
     #[must_use]
     pub const fn urgency_rank(self) -> u8 {
         match self {
@@ -72,6 +80,7 @@ impl VisualAttention {
         }
     }
 
+    /// Returns the more urgent of `self` and `other`.
     #[must_use]
     pub fn worst(self, other: Self) -> Self {
         if other.urgency_rank() > self.urgency_rank() {
@@ -81,6 +90,7 @@ impl VisualAttention {
         }
     }
 
+    /// Stable snake-case string representation matching `snapshot.json`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -98,15 +108,19 @@ impl VisualAttention {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Freshness {
+    /// Observation is current within the configured freshness window.
     Live,
+    /// Last observation is older than the freshness window or polling is paused.
     Stale,
     /// Default: nothing was observed.
     #[default]
     Offline,
+    /// Remote SSH ControlMaster session is absent; interactive 2FA login needed.
     AuthRequired,
 }
 
 impl Freshness {
+    /// Numeric severity rank (`0` = `Live` .. `3` = `AuthRequired`) for worst-wins reduction.
     #[must_use]
     pub const fn worst_rank(self) -> u8 {
         match self {
@@ -117,6 +131,7 @@ impl Freshness {
         }
     }
 
+    /// Returns the more degraded freshness state of `self` and `other`.
     #[must_use]
     pub fn worst(self, other: Self) -> Self {
         if other.worst_rank() > self.worst_rank() {
@@ -126,11 +141,13 @@ impl Freshness {
         }
     }
 
+    /// Returns `true` when icons should render hollow (any state other than [`Self::Live`]).
     #[must_use]
     pub const fn is_hollow(self) -> bool {
         !matches!(self, Self::Live)
     }
 
+    /// Stable snake-case string representation matching `snapshot.json`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -142,21 +159,33 @@ impl Freshness {
     }
 }
 
+/// One chronological supervisor event row in a job's post-mortem timeline.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PostMortemEventRow {
+    /// Monotonic supervisor event sequence number.
     pub seq: u64,
+    /// Unix timestamp (seconds) when the event occurred.
     pub ts_unix: u64,
+    /// Service name associated with this event.
     pub service: String,
+    /// Exit status code if the event represents a process exit.
     pub exit_code: Option<i32>,
+    /// Supervisor stop reason (for example `cleanup` or `oom`), if recorded.
     pub stop_reason: Option<String>,
+    /// Compute node hostname where the event occurred, if recorded.
     pub node: Option<String>,
+    /// Whether this exit was collateral teardown after an earlier root failure.
     pub collateral: bool,
 }
 
+/// Factual post-mortem summary attached to failed jobs or jobs with crashed services.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct PostMortemSnapshot {
+    /// Short factual outcome summary (for example `OUT_OF_MEMORY · exit 137 (SIGKILL)`).
     pub outcome: String,
+    /// Root failing exit code, if known.
     pub exit_code: Option<i32>,
+    /// Likely root cause summarized from supervisor/accounting evidence.
     pub likely_cause: Option<String>,
     /// The next command as `hpc-compose` suggested it, without a target.
     pub fix: Option<String>,
@@ -171,8 +200,11 @@ pub struct PostMortemSnapshot {
     /// (`failure.recommendation`). Empty until the CLI sends one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommendation: Option<String>,
+    /// Active lifecycle phase at the time of failure, if recorded.
     pub phase_at_failure: Option<String>,
+    /// Post-run verification verdict, if assertions ran.
     pub verify_verdict: Option<String>,
+    /// Structured chronological failure timeline rows.
     pub timeline: Vec<PostMortemEventRow>,
     /// Supervisor events as pre-formatted by hpc-compose (`failure.event_chain`
     /// in `jobs list --with-status`), oldest first. Shown verbatim: the strings
@@ -185,16 +217,22 @@ pub struct PostMortemSnapshot {
 /// payloads from older `hpc-compose` binaries without telemetry decode cleanly.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct TelemetryBrief {
+    /// Latest aggregate GPU utilization percentage (`0..=100`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_util_pct: Option<f64>,
+    /// Latest GPU memory used in GiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vram_used_gib: Option<f64>,
+    /// Total allocated GPU memory capacity in GiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vram_total_gib: Option<f64>,
+    /// Latest aggregate GPU power draw in Watts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub power_w: Option<f64>,
+    /// Aggregate GPU power limit in Watts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub power_limit_w: Option<f64>,
+    /// Latest aggregate CPU utilization percentage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_util_pct: Option<f64>,
     /// Most recent GPU-utilization samples, oldest first, at most
@@ -202,6 +240,7 @@ pub struct TelemetryBrief {
     /// drawn as 0 %.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gpu_util_history: Vec<Option<u8>>,
+    /// Fraction of expected telemetry intervals with valid samples (`0..=100`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry_uptime_pct: Option<f64>,
     /// Distinct physical GPUs in the latest sample; never 0.
@@ -247,7 +286,9 @@ pub const TELEMETRY_STALE_AFTER_SECONDS: u64 = 300;
 /// own (see [`TelemetryBrief::gpu_sampled_at_unix`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Collector {
+    /// GPU telemetry sampler (utilization, VRAM, power).
     Gpu,
+    /// CPU telemetry sampler.
     Cpu,
 }
 
@@ -338,20 +379,26 @@ impl PatternFindingBrief {
 /// One service inside a job, as last observed.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ServiceBrief {
+    /// Service name declared in the Compose spec.
     pub name: String,
     /// `running`, `ready`, `starting`, `exited`, `failed`, or `stopped`.
     pub status: String,
+    /// Whether the service currently passes its readiness probe (or needs none).
     #[serde(default)]
     pub ready: bool,
     /// Readiness probe target such as `http:8000` or `tcp:6379`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readiness_label: Option<String>,
+    /// Compute node running or hosting this service, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
+    /// Upstream service names this service depends on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
+    /// Number of supervisor-driven restarts recorded for this service.
     #[serde(default)]
     pub restarts: u32,
+    /// Most recent process exit code, if the service has exited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
     /// Whether this service exiting ends the whole job.
@@ -399,6 +446,7 @@ pub enum TransitionKind {
 }
 
 impl TransitionKind {
+    /// Stable snake-case string representation matching `snapshot.json`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -411,17 +459,26 @@ impl TransitionKind {
     }
 }
 
+/// One alert-worthy job state transition retained in `snapshot.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AlertTransition {
+    /// Slurm or local job ID.
     pub job_id: String,
+    /// Sanitized display name of the job.
     pub display_name: String,
+    /// Optional settings profile for cluster qualification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Optional SSH remote destination for cluster qualification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
+    /// Transition category (`failed`, `degraded`, `completed`, `ready`, `recovered`).
     pub kind: TransitionKind,
+    /// Human-readable one-line summary of the change.
     pub summary: String,
+    /// Unix timestamp (seconds) when the transition was first observed.
     pub at_unix: u64,
+    /// Whether this transition requires urgent notification delivery.
     pub urgent: bool,
 }
 
@@ -454,6 +511,7 @@ pub enum SessionTransitionKind {
 }
 
 impl SessionTransitionKind {
+    /// Stable snake-case string representation matching `snapshot.json`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -466,10 +524,15 @@ impl SessionTransitionKind {
 /// Alert-worthy change of one cluster session between two polls.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SessionTransition {
+    /// Display profile or fallback login-host label of the cluster session.
     pub profile: String,
+    /// SSH login destination (`host` or `user@host`).
     pub login_host: String,
+    /// Direction of the sign-in transition.
     pub kind: SessionTransitionKind,
+    /// Human-readable one-line summary of the session change.
     pub summary: String,
+    /// Unix timestamp (seconds) when the session transition was observed.
     pub at_unix: u64,
     /// Non-terminal jobs polled through this session.
     pub affected_jobs: usize,
@@ -530,11 +593,16 @@ pub fn cluster_label(profile: Option<&str>, remote: Option<&str>) -> String {
     }
 }
 
+/// Persisted summary card for one tracked job in `snapshot.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct JobCardSnapshot {
+    /// Slurm job ID or local tracked job ID (`local-<ts>-<pid>`).
     pub job_id: String,
+    /// Sanitized display name derived from Compose project/job metadata.
     pub display_name: String,
+    /// Display alias of the tracked project that produced this card.
     pub project_alias: String,
+    /// Local filesystem directory of the tracked project.
     pub project_root: String,
     /// The Compose file the tracked project is configured with
     /// (`compose_file` in `projects.toml`), as written there. With
@@ -575,14 +643,21 @@ pub struct JobCardSnapshot {
     /// The full stack is checked against status at handoff time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rerun_file: Option<String>,
+    /// Optional settings profile (`--profile`) for this job's cluster.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Optional SSH remote destination (`--remote`) for this job's cluster.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
+    /// Raw scheduler state reported by `hpc-compose` (for example `RUNNING`, `OUT_OF_MEMORY`).
     pub scheduler_state: String,
+    /// Whether the job has reached a terminal state.
     pub terminal: bool,
+    /// Reduced visual urgency state for this job card.
     pub attention: VisualAttention,
+    /// Transport freshness of this job's latest observation.
     pub freshness: Freshness,
+    /// Sanitized one-line summary headline.
     pub headline: String,
     /// Attention reason summaries, most important first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -603,27 +678,40 @@ pub struct JobCardSnapshot {
     /// or stamped when first observed transitioning to a terminal state).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at_unix: Option<u64>,
+    /// Active declared lifecycle phase name, if reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_phase: Option<String>,
+    /// Elapsed allocation walltime in seconds, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_elapsed_seconds: Option<u64>,
+    /// Requested allocation walltime limit in seconds, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_limit_seconds: Option<u64>,
+    /// Latest aggregate GPU utilization percentage (`0..=100`), if reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_util_pct: Option<f64>,
+    /// Number of nodes currently reporting telemetry/status for this allocation.
     pub observed_nodes: usize,
+    /// Total expected node count for this allocation.
     pub expected_nodes: usize,
+    /// Whether node coverage is sufficient for allocation-wide conclusions.
     pub supports_allocation_conclusions: bool,
+    /// Rollup summary for sibling tasks of the same Slurm job array, if applicable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub array_summary: Option<String>,
+    /// Factual post-mortem summary when the job failed or a service crashed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_mortem: Option<PostMortemSnapshot>,
+    /// Whether the operator has acknowledged this terminal job via `ack`.
     #[serde(default)]
     pub seen: bool,
+    /// Unix timestamp until which non-urgent alerts for this job are snoozed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snoozed_until_unix: Option<u64>,
+    /// Compact live utilization and pattern-finding brief, if available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry: Option<TelemetryBrief>,
+    /// Last-observed per-service statuses within this job.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<ServiceBrief>,
 }
@@ -738,18 +826,27 @@ pub fn is_queued_scheduler_state(state: &str) -> bool {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PetState {
+    /// Fleet idle with no active or unacknowledged jobs.
     #[default]
     Sleeping,
+    /// Queued, starting, or loading model weights/dependencies.
     Loading,
+    /// Active jobs running at moderate load.
     Working,
+    /// Active GPU workload running at high utilization (`>= 75%`).
     Sprinting,
+    /// Active job approaching power or VRAM limits (`>= 90%`).
     Sweating,
+    /// Active job triggering an idle-resource watchdog warning.
     Dozing,
+    /// Fleet idle except for unseen clean completions.
     Celebrating,
+    /// Fleet has an active alert, failure, or degraded telemetry coverage.
     Alert,
 }
 
 impl PetState {
+    /// All eight reactive [`PetState`] variants in canonical order.
     pub const ALL: [Self; 8] = [
         Self::Sleeping,
         Self::Loading,
@@ -761,6 +858,7 @@ impl PetState {
         Self::Alert,
     ];
 
+    /// Stable snake-case identifier matching Swift `PetState`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -1074,6 +1172,7 @@ pub fn job_actions(job: &JobCardSnapshot) -> Vec<String> {
     actions.into_iter().map(str::to_string).collect()
 }
 
+/// SSH ControlMaster session status for one remote cluster target.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct ClusterSessionSnapshot {
     /// Display label for this cluster session (`settings_profile` when
@@ -1084,16 +1183,21 @@ pub struct ClusterSessionSnapshot {
     /// a project alias or hostname as `--profile`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_profile: Option<String>,
+    /// SSH login destination (`host` or `user@host`).
     pub login_host: String,
+    /// Current transport freshness of this cluster session.
     pub freshness: Freshness,
+    /// Optional Unix timestamp when polling cap or estimated ControlPersist expires.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_unix: Option<u64>,
+    /// Policy basis explaining `deadline_unix` (`keepalive_cap`, `while_jobs_active`, etc.).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_basis: Option<String>,
     /// Some tracked project on this cluster configured Slurm mail. Mail is
     /// configured for that project's jobs, not for every job on the cluster,
     /// and configuring it guarantees no delivery.
     pub notify_email_configured: bool,
+    /// Optional sanitized explanatory note (for example sign-in prompt or pause reason).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// Root of the first tracked project polled through this session: the
@@ -1125,13 +1229,20 @@ impl ClusterSessionSnapshot {
     }
 }
 
+/// Reduced job and cluster-auth tallies across the fleet snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct FleetCounts {
+    /// Count of jobs requiring immediate operator action.
     pub action_required: usize,
+    /// Count of degraded jobs.
     pub degraded: usize,
+    /// Count of queued or starting jobs.
     pub progressing: usize,
+    /// Count of healthy running jobs.
     pub healthy: usize,
+    /// Count of unseen cleanly completed jobs.
     pub completed_unseen: usize,
+    /// Count of cluster sessions requiring interactive SSH sign-in.
     pub auth_required_clusters: usize,
 }
 
@@ -1156,6 +1267,7 @@ pub enum ProjectPollState {
 }
 
 impl ProjectPollState {
+    /// Stable snake-case string representation matching `snapshot.json`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -1181,14 +1293,20 @@ impl ProjectPollState {
 /// One tracked project of `projects.toml` as the last poll saw it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct ProjectStatusSnapshot {
+    /// Short display alias from `projects.toml`.
     pub alias: String,
+    /// Local filesystem directory of the tracked project.
     pub project_root: String,
+    /// Optional explicit Compose filename or relative path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose_file: Option<String>,
+    /// Optional cluster settings profile (`--profile`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Optional SSH remote destination (`--remote`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
+    /// Poll outcome for this project in the latest snapshot.
     pub state: ProjectPollState,
     /// When `jobs list` last succeeded for this project; `None` if it never
     /// has (since this state directory exists).
@@ -1252,6 +1370,7 @@ pub enum MonitoringState {
 }
 
 impl MonitoringState {
+    /// Stable snake-case string representation matching `snapshot.json`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -1324,18 +1443,30 @@ pub fn reduce_monitoring_state(
     }
 }
 
+/// Canonical persisted `snapshot.json` document consumed by status-line
+/// renderers, the Linux tray, and the macOS menu-bar app.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct BarSnapshot {
+    /// Snapshot wire schema version (currently [`SNAPSHOT_SCHEMA_VERSION`]).
     pub schema_version: u32,
+    /// Unix timestamp (seconds) when this snapshot was generated.
     pub generated_at_unix: u64,
+    /// Configured polling interval in seconds.
     pub poll_interval_seconds: u64,
+    /// Worst-wins reduced [`VisualAttention`] across the fleet.
     pub worst_attention: VisualAttention,
+    /// Worst-wins reduced [`Freshness`] across active fleet observations.
     pub fleet_freshness: Freshness,
+    /// Reduced job and auth-required cluster tallies.
     pub counts: FleetCounts,
+    /// Tracked job cards in bounded display/retention order.
     pub jobs: Vec<JobCardSnapshot>,
+    /// Remote cluster SSH session rows.
     pub sessions: Vec<ClusterSessionSnapshot>,
+    /// Count of wake-up events coalesced by this poll.
     #[serde(default)]
     pub coalesced_wake_events: usize,
+    /// Latest active per-job snooze deadline across the fleet, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snoozed_until_unix: Option<u64>,
     /// Earliest Unix timestamp when any deferred quiet-hours, flap-guard, or
@@ -1399,6 +1530,8 @@ pub fn map_wire_attention(wire: &str, terminal: bool, seen: bool) -> VisualAtten
     }
 }
 
+/// Maps wire freshness string (`live`, `auth_required`, `offline`, or fallback
+/// `stale`) into [`Freshness`].
 #[must_use]
 pub fn map_wire_freshness(wire: &str) -> Freshness {
     match wire {
@@ -1413,9 +1546,8 @@ pub fn map_wire_freshness(wire: &str) -> Freshness {
 /// `fleet_freshness`, and `FleetCounts`.
 ///
 /// A session that needs a sign-in always counts towards the freshness. Any
-/// other session counts only while a running job is polled through it (see
-/// [`active_jobs_on`]): a paused cluster without running jobs does not hold
-/// the fleet's freshness back.
+/// other session counts only while a running job is polled through it: a
+/// paused cluster without running jobs does not hold the fleet's freshness back.
 pub fn reduce_fleet(
     jobs: &[JobCardSnapshot],
     sessions: &[ClusterSessionSnapshot],
@@ -2090,33 +2222,50 @@ pub fn effective_item_freshness(
 /// Compact per-job summary stored inside `prompt.json` for `hpc-compose prompt --source bar`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PromptJobDigest {
+    /// Slurm or local job ID.
     pub job_id: String,
+    /// Sanitized display name of the job.
     pub display_name: String,
+    /// Local filesystem root of the tracked project.
     pub project_root: String,
+    /// Optional settings profile for cluster qualification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Optional SSH remote destination for cluster qualification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
+    /// Raw scheduler state string.
     pub scheduler_state: String,
+    /// Whether the job has reached a terminal state.
     pub terminal: bool,
+    /// Whether a terminal job ended in failure rather than clean completion/cancel.
     pub ended_in_failure: bool,
+    /// Reduced visual urgency state.
     pub attention: VisualAttention,
+    /// Transport freshness of the job's latest observation.
     pub freshness: Freshness,
+    /// Unix timestamp when this job was last observed, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_at_unix: Option<u64>,
+    /// Active lifecycle phase name, if reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_phase: Option<String>,
+    /// Elapsed allocation walltime in seconds, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_elapsed_seconds: Option<u64>,
+    /// Latest finite GPU utilization percentage, if available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_util_pct: Option<f64>,
+    /// Latest finite CPU utilization percentage, if available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_util_pct: Option<f64>,
+    /// Whether the operator has acknowledged this terminal job.
     #[serde(default)]
     pub seen: bool,
 }
 
 impl PromptJobDigest {
+    /// Projects one full [`JobCardSnapshot`] into a compact [`PromptJobDigest`].
     #[must_use]
     pub fn from_card(card: &JobCardSnapshot) -> Self {
         let gpu_util_pct = card
@@ -2152,8 +2301,11 @@ impl PromptJobDigest {
 /// Compact per-cluster session summary stored inside `prompt.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PromptSessionDigest {
+    /// Display profile or fallback login-host label.
     pub profile: String,
+    /// SSH login destination (`host` or `user@host`).
     pub login_host: String,
+    /// Transport freshness of this session.
     pub freshness: Freshness,
 }
 
@@ -2162,21 +2314,34 @@ pub struct PromptSessionDigest {
 /// regardless of job history size.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BarPromptDigest {
+    /// Prompt digest schema version (currently [`PROMPT_DIGEST_SCHEMA_VERSION`]).
     pub schema_version: u32,
+    /// Unix timestamp (seconds) when the source snapshot was generated.
     pub generated_at_unix: u64,
+    /// Configured polling interval in seconds.
     pub poll_interval_seconds: u64,
+    /// Worst-wins reduced [`VisualAttention`] across the fleet.
     pub worst_attention: VisualAttention,
+    /// Worst-wins reduced [`Freshness`] across active fleet observations.
     pub fleet_freshness: Freshness,
+    /// Newest successful poll timestamp across tracked projects, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_success_unix: Option<u64>,
+    /// Reduced fleet tallies.
     pub counts: FleetCounts,
+    /// Total count of non-terminal jobs in the source snapshot.
     pub active_jobs: usize,
+    /// Total count of unacknowledged failed terminal jobs.
     pub failed_unseen_jobs: usize,
+    /// Total count of jobs retained in the source snapshot.
     pub total_jobs: usize,
+    /// Highest-priority job summaries, capped at [`MAX_PROMPT_DIGEST_JOBS`].
     #[serde(default)]
     pub jobs: Vec<PromptJobDigest>,
+    /// Compact cluster session summaries.
     #[serde(default)]
     pub sessions: Vec<PromptSessionDigest>,
+    /// Whether the underlying snapshot was produced by `poll --demo`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub demo: bool,
 }
@@ -2340,6 +2505,7 @@ pub fn read_prompt_digest(state_dir: &Path) -> Result<BarPromptDigest> {
     serde_json::from_str(&raw).with_context(|| format!("failed to parse {}", target.display()))
 }
 
+/// Reads and parses `snapshot.json` from `state_dir`.
 pub fn read_snapshot(state_dir: &Path) -> Result<BarSnapshot> {
     read_snapshot_file(state_dir, SNAPSHOT_FILE)
 }
@@ -2392,6 +2558,9 @@ pub fn discard_snapshot_set_aside_for_demo(state_dir: &Path) {
     let _ = fs::remove_file(state_dir.join(SNAPSHOT_BEFORE_DEMO_FILE));
 }
 
+/// Persistent local companion state (`brain-state.json`) tracking acknowledged
+/// jobs, known terminal history, session keepalive clocks, active snoozes, and
+/// pending alert transitions.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SeenState {
     /// Cluster-qualified keys (`<cluster_key>/<job_id>`) of acknowledged
@@ -2409,10 +2578,14 @@ pub struct SeenState {
     /// triggers [`SessionTransitionKind::SignInRequired`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub last_definite_session_freshness: BTreeMap<String, Freshness>,
+    /// Unix timestamp when each SSH ControlMaster session was first observed live,
+    /// keyed by [`session_key`], for `CapHours` keepalive deadlines.
     #[serde(default)]
     pub session_opened_seen_unix: BTreeMap<String, u64>,
+    /// Unix timestamp of the last remote poll activity per [`session_key`].
     #[serde(default)]
     pub last_mux_activity_unix: BTreeMap<String, u64>,
+    /// Unix timestamp of the last completed poll across all projects.
     #[serde(default)]
     pub last_poll_unix: Option<u64>,
     /// Identity keys (see [`project_identity_key`]) of projects polled
@@ -2435,12 +2608,14 @@ pub struct SeenState {
 }
 
 impl SeenState {
+    /// Returns `true` when the identified terminal job has been acknowledged.
     #[must_use]
     pub fn is_job_seen(&self, profile: Option<&str>, remote: Option<&str>, job_id: &str) -> bool {
         let key = job_card_key_for(profile, remote, job_id);
         self.seen_terminal_jobs.contains(&key)
     }
 
+    /// Marks the identified terminal job as acknowledged (`ack`).
     pub fn mark_job_seen(&mut self, profile: Option<&str>, remote: Option<&str>, job_id: &str) {
         self.seen_terminal_jobs
             .insert(job_card_key_for(profile, remote, job_id));
@@ -2453,6 +2628,8 @@ impl SeenState {
             .remove(&job_card_key_for(profile, remote, job_id));
     }
 
+    /// Records a terminal job as already observed so historical retention
+    /// eviction never triggers duplicate alerts.
     pub fn mark_known_terminal_job(
         &mut self,
         profile: Option<&str>,
@@ -2463,6 +2640,7 @@ impl SeenState {
             .insert(job_card_key_for(profile, remote, job_id));
     }
 
+    /// Removes a job from `known_terminal_jobs` when a requeued job runs again.
     pub fn forget_known_terminal_job(
         &mut self,
         profile: Option<&str>,
@@ -2473,6 +2651,8 @@ impl SeenState {
             .remove(&job_card_key_for(profile, remote, job_id));
     }
 
+    /// Records a definite (`Live` or `AuthRequired`) freshness observation for
+    /// a cluster session to detect sign-in transitions across intermediate stale polls.
     pub fn record_definite_session_freshness(
         &mut self,
         profile: &str,
@@ -2485,6 +2665,7 @@ impl SeenState {
         }
     }
 
+    /// Returns the active snooze deadline for a job if it expires after `now_unix`.
     #[must_use]
     pub fn snooze_until(
         &self,
@@ -2500,6 +2681,7 @@ impl SeenState {
             .filter(|&until| until > now_unix)
     }
 
+    /// Sets or updates the non-urgent alert snooze expiry for a job.
     pub fn set_job_snooze(
         &mut self,
         profile: Option<&str>,
@@ -2511,11 +2693,13 @@ impl SeenState {
             .insert(job_card_key_for(profile, remote, job_id), until_unix);
     }
 
+    /// Removes snooze entries whose expiry timestamp is at or before `now_unix`.
     pub fn prune_expired_snoozes(&mut self, now_unix: u64) {
         self.snoozed_jobs_until_unix
             .retain(|_, until| *until > now_unix);
     }
 
+    /// Returns the latest active snooze deadline across all snoozed jobs, if any.
     #[must_use]
     pub fn active_snooze_until(&self, now_unix: u64) -> Option<u64> {
         self.snoozed_jobs_until_unix
@@ -2526,6 +2710,8 @@ impl SeenState {
     }
 }
 
+/// Loads `brain-state.json` from `state_dir`, returning defaults if missing or
+/// unreadable and pruning legacy unqualified keys.
 pub fn load_seen_state(state_dir: &Path) -> SeenState {
     let path = state_dir.join("brain-state.json");
     let mut state: SeenState = fs::read_to_string(&path)
@@ -2545,6 +2731,7 @@ pub fn load_seen_state(state_dir: &Path) -> SeenState {
     state
 }
 
+/// Atomically persists `brain-state.json` into `state_dir` with owner-only permissions.
 pub fn save_seen_state(state_dir: &Path, state: &SeenState) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(state).context("failed to serialize brain state")?;
     write_private_atomic(state_dir, "brain-state.json", &bytes)

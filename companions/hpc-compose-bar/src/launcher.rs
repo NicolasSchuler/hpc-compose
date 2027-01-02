@@ -22,6 +22,7 @@ pub use crate::shell::{
     resolved_fix_command,
 };
 
+/// Read-only or mutating `hpc-compose` subcommand launched via `open` or `copy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum HandOffAction {
     /// Open the interactive `hpc-compose watch` TUI for a job.
@@ -50,6 +51,7 @@ pub enum HandOffAction {
 }
 
 impl HandOffAction {
+    /// Returns `true` for actions that mutate job state and require interactive confirmation.
     #[must_use]
     pub const fn is_mutating(self) -> bool {
         matches!(
@@ -110,21 +112,25 @@ struct SubmissionInputs {
 }
 
 impl HandOffTarget {
+    /// Returns the requested [`HandOffAction`].
     #[must_use]
     pub fn action(&self) -> HandOffAction {
         self.action
     }
 
+    /// Returns the target Slurm or local job ID, if supplied.
     #[must_use]
     pub fn job(&self) -> Option<&str> {
         self.job.as_deref()
     }
 
+    /// Returns the cluster settings profile, if supplied.
     #[must_use]
     pub fn profile(&self) -> Option<&str> {
         self.profile.as_deref()
     }
 
+    /// Returns the SSH remote destination, if supplied.
     #[must_use]
     pub fn remote(&self) -> Option<&str> {
         self.remote.as_deref()
@@ -179,6 +185,8 @@ impl HandOffTarget {
         })
     }
 
+    /// Resolves the validated argument vector for this target, verifying
+    /// original submission metadata for `rerun` before emitting `hpc-compose up`.
     pub fn argv(&self, bin: &str, state_dir: &Path) -> Result<Vec<String>> {
         let job = self.job.as_deref();
         let profile = self.profile.as_deref();

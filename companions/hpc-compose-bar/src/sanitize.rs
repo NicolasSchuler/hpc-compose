@@ -21,6 +21,8 @@ static REMOTE_USER_RE: OnceLock<Regex> = OnceLock::new();
 static REMOTE_HOST_RE: OnceLock<Regex> = OnceLock::new();
 static REMOTE_IPV6_RE: OnceLock<Regex> = OnceLock::new();
 
+/// Validates a Slurm job ID (`12345`, `12345_6`) or local tracked job ID
+/// (`local-<timestamp>-<pid>`), rejecting path traversal and shell syntax.
 pub fn validate_job_id(job_id: &str) -> Result<&str> {
     let re = JOB_ID_RE.get_or_init(|| {
         Regex::new(r"^([0-9]+(_[0-9]+)?|local-[0-9]+-[0-9]+)$").expect("valid static job ID regex")
@@ -32,6 +34,8 @@ pub fn validate_job_id(job_id: &str) -> Result<&str> {
     }
 }
 
+/// Validates a safe identifier (`profile`, `service`, `alias`) matching
+/// `^[A-Za-z0-9][A-Za-z0-9._-]*$` with no `..` traversal sequences.
 pub fn validate_safe_ident<'a>(kind: &str, value: &'a str) -> Result<&'a str> {
     let re = IDENT_RE.get_or_init(|| {
         Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*$").expect("valid static identifier regex")

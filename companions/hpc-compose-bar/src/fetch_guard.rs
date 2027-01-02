@@ -39,7 +39,7 @@ use crate::snapshot::{
     write_snapshot_atomic,
 };
 
-/// [`project_match`] ranks: the job's Compose file is the project's.
+/// Project-match rank: the job's Compose file matches the project's configured Compose file.
 pub const PROJECT_MATCH_FILE: u8 = 3;
 /// The job's Compose file is in the directory of the project's.
 pub const PROJECT_MATCH_DIRECTORY: u8 = 2;
@@ -281,8 +281,11 @@ pub fn keepalive_allows_poll(
 /// excluded).
 #[derive(Debug, Clone)]
 pub struct PollOutcome {
+    /// Newly reduced and persisted fleet snapshot.
     pub snapshot: BarSnapshot,
+    /// Job alert transitions first observed during this poll.
     pub new_transitions: Vec<AlertTransition>,
+    /// Cluster session sign-in transitions first observed during this poll.
     pub new_session_transitions: Vec<SessionTransition>,
 }
 
@@ -394,8 +397,7 @@ pub fn poll_all_projects(
 /// Projects are told apart by identity (root, Compose file, profile, remote
 /// host), never by alias: a project that cannot be polled carries forward
 /// only the cards it produced itself, and the cards of all projects are
-/// merged into one per job (see [`deduplicate_job_cards`]) before anything
-/// is counted, compared, or written.
+/// merged into one per job before anything is counted, compared, or written.
 pub fn poll_all_projects_with_lock(
     config: &BarConfig,
     registry: &ProjectsRegistry,
@@ -1775,8 +1777,8 @@ fn project_match(item: &JsonValue, project: &TrackedProject) -> Option<u8> {
 
 /// Parses a `jobs list --with-status --format json` payload into
 /// [`JobCardSnapshot`]s observed at `observed_at_unix` (the poll time).
-/// Entries submitted from outside the project are left out (see
-/// [`project_match`]).
+/// Entries submitted from outside the project are left out by project-match
+/// filtering.
 /// Additive fields (`display_name`, walltime, `active_phase`, `services`,
 /// `telemetry`, `failure`, node coverage) are read when present; older
 /// binaries that omit them yield empty services, no telemetry, and `0/0`

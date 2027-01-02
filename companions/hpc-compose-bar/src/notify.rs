@@ -107,8 +107,11 @@ const DEFERRABLE_JOB_ALERTS: [&str; 4] = [
 /// `session.reconnected` is not kept: the user signed in themselves.
 const SIGN_IN_ALERT: &str = "session.sign_in_required";
 
+/// One normalized job or cluster-session notification event passed into ledger
+/// deduplication and outbound sinks.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AlertEvent {
+    /// Human-facing cluster profile or fallback scope name.
     pub profile: String,
     /// Qualified job scope, separate from the human-facing profile. Absent
     /// on session alerts and on pre-qualification ledger entries.
@@ -116,11 +119,17 @@ pub struct AlertEvent {
     pub job_cluster: Option<String>,
     /// Empty for session alerts.
     pub job_id: String,
+    /// Attempt counter distinguishing repeated executions of the same job ID.
     pub attempt: u32,
+    /// Machine-readable event kind (for example `job.failed` or `session.sign_in_required`).
     pub kind: String,
+    /// Sanitized notification title.
     pub title: String,
+    /// Sanitized notification body text.
     pub body: String,
+    /// Whether this alert bypasses quiet hours, flap cooldown, and snoozes.
     pub urgent: bool,
+    /// Slurm array master ID when `job_id` belongs to a job array.
     pub array_master_id: Option<String>,
     /// When the transition behind this alert was detected, i.e. when its
     /// episode started; part of the dedup key of episode kinds (see
@@ -266,16 +275,23 @@ struct LedgerEntry {
     other: BTreeMap<String, serde_json::Value>,
 }
 
+/// Executable paths or program names used by each outbound notification sink.
 #[derive(Debug, Clone, Default)]
 pub struct SinkBinaries {
+    /// Path or name of `terminal-notifier` on macOS.
     pub terminal_notifier: String,
+    /// Path or name of `osascript` fallback on macOS.
     pub osascript: String,
+    /// Path or name of `tmux` for terminal-multiplexer alerts.
     pub tmux: String,
+    /// Path or name of `notify-send` on Linux desktops.
     pub notify_send: String,
+    /// Path or name of `curl` for outbound `ntfy` delivery.
     pub curl: String,
 }
 
 impl SinkBinaries {
+    /// Returns the default unqualified binary names resolved via `PATH`.
     #[must_use]
     pub fn system_defaults() -> Self {
         Self {
@@ -367,7 +383,7 @@ fn alert_body(detail: &str, subject: &str) -> String {
 /// recovery (`job.recovered`) is never urgent. The body is the transition's
 /// summary and the job; a leading clause of the summary that only repeats
 /// the title's label (hpc-compose's fallback headline `degraded`) is left
-/// out (see [`without_repeated_label`]).
+/// out to avoid redundant phrasing.
 #[must_use]
 pub fn alert_event_from_transition(t: &AlertTransition) -> AlertEvent {
     let (slug, label) = match (t.kind, t.urgent) {
@@ -416,7 +432,7 @@ pub fn alert_event_from_transition(t: &AlertTransition) -> AlertEvent {
 /// is urgent; `session.reconnected` stays in the ledger unless the sign-in
 /// alert was delivered (see [`dispatch_alerts`]). The title carries the
 /// label (`haicore: sign-in needed`), so the body leaves out the summary's
-/// leading clause that only repeats it (see [`without_repeated_label`]) and
+/// leading clause that only repeats it and
 /// reads `3 jobs not updating · Slurm mail still active · <login host>`.
 #[must_use]
 pub fn alert_event_from_session_transition(t: &SessionTransition) -> AlertEvent {
@@ -532,12 +548,16 @@ pub fn format_osc9_alert(title: &str, body: &str) -> String {
     format!("\x1b]777;notify;{};{}\x07", clean(title), clean(body))
 }
 
+/// Summary counts and released banner alerts produced by one [`dispatch_alerts`] run.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct DispatchReport {
     /// Alerts sent to the sinks (a coalesced burst counts once).
     pub dispatched_events: usize,
+    /// Events skipped because their dedup key was already recorded in the ledger.
     pub deduplicated_events: usize,
+    /// Events suppressed by the per-array-master rate limit.
     pub rate_limited_events: usize,
+    /// Non-urgent alerts held back by the configured quiet-hours window.
     pub quiet_suppressed_events: usize,
     /// Non-urgent alerts suppressed by an active per-job snooze.
     pub snoozed_suppressed_events: usize,
@@ -549,6 +569,7 @@ pub struct DispatchReport {
     pub quiet_recovery_events: usize,
     /// Alerts an earlier dispatch held back that were delivered by this one.
     pub deferred_delivered_events: usize,
+    /// Total sink subprocess invocations executed during this dispatch.
     pub sink_invocations: usize,
     /// The alerts this dispatch released to the sinks, in the order they
     /// were sent: one per `dispatched_events` (a coalesced burst is one
@@ -1044,7 +1065,7 @@ fn coalesce(mut burst: Vec<(String, AlertEvent)>) -> Vec<(String, AlertEvent)> {
 /// Records every new event in `notifications-ledger.jsonl` **before**
 /// dispatching to the configured sinks, and delivers alerts that earlier
 /// dispatches held back. The ledger is read, changed, and replaced under an
-/// exclusive lock (see [`LedgerLock`]), rewritten atomically, fsynced, and
+/// exclusive advisory lock, rewritten atomically, fsynced, and
 /// pruned of entries older than [`LEDGER_RETENTION_SECONDS`].
 ///
 /// An event whose dedup key is already in the ledger is skipped without a
@@ -1080,7 +1101,7 @@ fn coalesce(mut burst: Vec<(String, AlertEvent)>) -> Vec<(String, AlertEvent)> {
 /// again or ended first. A held-back `session.reconnected` is not kept.
 ///
 /// A burst coalesces into one alert (`+N more`) that leads with its most
-/// important alert (see [`coalesce`]): every alert of a poll after a wake-up
+/// important alert: every alert of a poll after a wake-up
 /// (`wake_coalesce`), every poll that delivers more than one held-back alert,
 /// and any simultaneous burst exceeding [`MAX_TRANSITIONS`].
 ///

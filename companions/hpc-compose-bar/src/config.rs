@@ -8,15 +8,20 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+/// Density preset for status-line and menu-bar glance summaries.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum GlanceMode {
+    /// Show only the status glyph or icon.
     Icon,
+    /// Show the glyph alongside the single worst-state summary.
     Worst,
+    /// Show compact attention counts alongside the glyph.
     #[default]
     Counts,
 }
 
+/// Policy governing automatic remote SSH polling over an open ControlMaster.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum KeepalivePolicy {
@@ -26,7 +31,10 @@ pub enum KeepalivePolicy {
     #[default]
     WhileJobsActive,
     /// Cap automatic polling to `cap_hours` after the session was first observed.
-    CapHours { cap_hours: u64 },
+    CapHours {
+        /// Maximum hours to keep polling automatically after session observation.
+        cap_hours: u64,
+    },
 }
 
 fn default_quiet_hours_enabled() -> bool {
@@ -41,9 +49,11 @@ fn default_quiet_hours_end() -> String {
     "07:00".to_string()
 }
 
+/// Quiet-hours window holding back non-urgent alerts overnight.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct QuietHoursConfig {
+    /// Whether quiet-hours suppression is active for non-urgent alerts.
     #[serde(default = "default_quiet_hours_enabled")]
     pub enabled: bool,
     /// Local wall-clock `HH:MM` start (e.g. `"22:00"`).
@@ -64,41 +74,56 @@ impl Default for QuietHoursConfig {
     }
 }
 
+/// Enabled outbound notification sinks configured in `config.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct NotificationSinksConfig {
+    /// Deliver desktop banners via `terminal-notifier` or `osascript` on macOS.
     #[serde(default)]
     pub macos: bool,
+    /// Deliver status alerts via `tmux display-message`.
     #[serde(default)]
     pub terminal: bool,
+    /// Deliver desktop alerts via `notify-send` on Linux.
     #[serde(default)]
     pub linux_notify: bool,
+    /// Optional `https://` ntfy topic endpoint for outbound push alerts.
     #[serde(default)]
     pub ntfy_url: Option<String>,
+    /// Optional argv-only local command receiving alert JSON on stdin.
     #[serde(default)]
     pub shell_hook: Option<Vec<String>>,
 }
 
+/// Top-level `config.toml` configuration for `hpc-compose-bar`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BarConfig {
+    /// Target interval between automatic polls, in seconds.
     #[serde(default = "default_poll_interval")]
     pub poll_interval_seconds: u64,
+    /// Default glance density mode for status-line renderers.
     #[serde(default)]
     pub glance_mode: GlanceMode,
     /// Show Batch the lynx in the Linux tray and status lines (off by default).
     #[serde(default)]
     pub pet_enabled: bool,
+    /// Policy limiting automatic remote SSH polling.
     #[serde(default)]
     pub keepalive_policy: KeepalivePolicy,
+    /// Overnight suppression window for non-urgent alerts.
     #[serde(default)]
     pub quiet_hours: QuietHoursConfig,
+    /// Path or program name for the `hpc-compose` CLI binary.
     #[serde(default = "default_hpc_compose_bin")]
     pub hpc_compose_bin: String,
+    /// Path or program name for the OpenSSH client binary.
     #[serde(default = "default_ssh_bin")]
     pub ssh_bin: String,
+    /// Optional preferred terminal emulator for `open` hand-offs.
     #[serde(default)]
     pub terminal: Option<String>,
+    /// Outbound notification sink settings.
     #[serde(default)]
     pub notifications: NotificationSinksConfig,
 }
@@ -131,17 +156,24 @@ impl Default for BarConfig {
     }
 }
 
+/// One tracked project entry persisted in `projects.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct TrackedProject {
+    /// Short display alias shown in menus and job cards.
     pub alias: String,
+    /// Local directory containing the project's Compose files.
     pub project_root: PathBuf,
+    /// Optional explicit Compose filename or relative path.
     #[serde(default)]
     pub compose_file: Option<String>,
+    /// Optional cluster settings profile passed via `--profile`.
     #[serde(default)]
     pub profile: Option<String>,
+    /// Optional SSH destination passed via `--remote`.
     #[serde(default)]
     pub remote: Option<String>,
+    /// Whether Slurm email alerts are configured on this cluster target.
     #[serde(default)]
     pub notify_email_configured: bool,
 }
@@ -169,9 +201,11 @@ impl TrackedProject {
     }
 }
 
+/// Registry of tracked projects loaded from `projects.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectsRegistry {
+    /// Tracked project entries polled by `hpc-compose-bar poll`.
     #[serde(default)]
     pub projects: Vec<TrackedProject>,
 }
@@ -191,6 +225,8 @@ impl ProjectsRegistry {
     }
 }
 
+/// Resolves the default state directory (`HPC_COMPOSE_BAR_STATE_DIR`,
+/// `XDG_STATE_HOME/hpc-compose-bar`, or `~/.local/state/hpc-compose-bar`).
 pub fn default_state_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("HPC_COMPOSE_BAR_STATE_DIR")
         && !dir.trim().is_empty()
@@ -206,6 +242,8 @@ pub fn default_state_dir() -> PathBuf {
     PathBuf::from(home).join(".local/state/hpc-compose-bar")
 }
 
+/// Resolves the default config directory (`HPC_COMPOSE_BAR_CONFIG_DIR`,
+/// `XDG_CONFIG_HOME/hpc-compose-bar`, or `~/.config/hpc-compose-bar`).
 pub fn default_config_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("HPC_COMPOSE_BAR_CONFIG_DIR")
         && !dir.trim().is_empty()
@@ -340,18 +378,25 @@ pub struct AddProjectOptions {
 pub enum AddProjectOutcome {
     /// A new `[[projects]]` block was appended to `projects.toml`.
     Added {
+        /// Newly registered project record.
         project: TrackedProject,
+        /// Path to the updated `projects.toml`.
         projects_path: PathBuf,
     },
     /// A project with the same identity is already present in `projects.toml`.
     AlreadyTracked {
+        /// Alias of the already-registered project entry.
         existing_alias: String,
+        /// Path to the existing `projects.toml`.
         projects_path: PathBuf,
     },
     /// `--dry-run` preview of the TOML block that would be appended.
     DryRun {
+        /// Candidate project record that would be registered.
         project: TrackedProject,
+        /// Rendered `[[projects]]` TOML snippet.
         entry_toml: String,
+        /// Target `projects.toml` path that would be written.
         projects_path: PathBuf,
     },
 }
@@ -519,6 +564,7 @@ linux_notify = false
 "#
 }
 
+/// Loads and validates `config.toml` from `dir`, returning defaults when absent.
 pub fn load_config(dir: &Path) -> Result<BarConfig> {
     let path = dir.join("config.toml");
     if !path.is_file() {

@@ -51,16 +51,24 @@ fn snapshot_file_key(path: &Path) -> Option<SnapshotFileKey> {
     })
 }
 
+/// Linux StatusNotifierItem tray instance serving icon, tooltip, and menu
+/// updates from `snapshot.json`.
 pub struct HpcComposeTray {
+    /// State directory holding `snapshot.json`.
     pub state_dir: PathBuf,
+    /// Loaded companion configuration (`hpc_compose_bin`, `terminal`, etc.).
     pub config: BarConfig,
+    /// Whether to render Batch the lynx instead of the chip icon.
     pub pet: bool,
+    /// Whether to render synthetic demo data rather than `snapshot.json`.
     pub demo: bool,
+    /// Foreground RGB ink color used for monochrome icon rasterization.
     pub ink_rgb: [u8; 3],
     cache: Mutex<Option<CachedSnapshot>>,
 }
 
 impl HpcComposeTray {
+    /// Creates a new tray adapter reading from `state_dir`.
     #[must_use]
     pub fn new(
         state_dir: PathBuf,
@@ -232,6 +240,8 @@ fn launch_handoff(tray: &HpcComposeTray, handoff: &TrayHandOff) {
     }
 }
 
+/// Spawns the StatusNotifierItem tray and refreshes it until the D-Bus host
+/// closes the tray handle.
 pub fn run_linux_tray(tray: HpcComposeTray) -> Result<()> {
     let state_dir = tray.state_dir.clone();
     let demo = tray.demo;

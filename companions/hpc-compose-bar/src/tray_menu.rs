@@ -28,9 +28,13 @@ pub const TRAY_LISTED_JOBS: usize = 6;
 /// A hand-off an entry launches in a terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayHandOff {
+    /// Read-only `hpc-compose` hand-off verb launched when activated.
     pub action: HandOffAction,
+    /// Target job ID, or `None` for cluster-level actions such as sign-in.
     pub job_id: Option<String>,
+    /// Optional settings profile forwarded via `--profile`.
     pub profile: Option<String>,
+    /// Optional SSH remote destination forwarded via `--remote`.
     pub remote: Option<String>,
     /// Directory the command runs in.
     pub project_root: Option<PathBuf>,
@@ -40,7 +44,9 @@ pub struct TrayHandOff {
 /// `_` would mark a mnemonic).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayMenuEntry {
+    /// Escaped plain-text label shown in the tray menu.
     pub label: String,
+    /// Terminal action triggered when selected, or `None` for informational rows.
     pub handoff: Option<TrayHandOff>,
 }
 
