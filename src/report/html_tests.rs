@@ -124,7 +124,7 @@ fn single_run_page_pins_inline_blocks_names_the_run_and_is_deterministic() {
         single_run_page(archive.path()),
         "output must be byte-for-byte stable"
     );
-    // PERF-07: paper SVG is embedded strictly once in `#hpc-svg-host`,
+    // paper SVG is embedded strictly once in `#hpc-svg-host`,
     // never duplicated inside the JSON payload.
     let json_payload = html
         .split(r#"<script id="hpc-report-data" type="application/json">"#)

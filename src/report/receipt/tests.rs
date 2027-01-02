@@ -1,6 +1,25 @@
-use super::super::series::load_single_run_model_from_archive_with_options;
+use unicode_width::UnicodeWidthStr;
+
+use crate::design_tokens::design_tokens;
+use crate::insight::patterns::PatternSeverity;
+use crate::job::{AllocationEvidence, PhaseSourceKind};
+
+use super::super::series::{
+    ReportServiceLane, ServiceLaneStatus, SingleRunReportModel, WINDOW_LABEL_SEPARATOR,
+    load_single_run_model_from_archive_with_options,
+};
 use super::super::test_fixtures::{FixtureRun, write_tracked_job};
-use super::*;
+use super::super::xml::escape_xml_inline;
+use super::markdown::{escape_md_cell, render_receipt_markdown};
+use super::model::{
+    MAX_SERVICE_LINES, ReceiptBackdrop, ReceiptCharset, ReceiptLayout, ReceiptMetricLabel,
+    ReceiptOptions, ReceiptVerdict, TEXT_INNER_WIDTH, wrap_note_lines,
+};
+use super::svg::{
+    MIN_ROW_SHRINK, MONO_ADVANCE_EM, SVG_INNER_W, SVG_SCALE_SUMMARY, render_receipt_svg,
+};
+use super::text::{TextBox, render_receipt_text, render_receipt_text_in};
+use super::view::build_receipt_view;
 use crate::insight::patterns::PatternFinding;
 
 const SUMMARY: ReceiptOptions = ReceiptOptions {
@@ -291,7 +310,7 @@ fn summary_receipt_omits_details_and_shows_findings_only_when_they_warn() {
     );
     assert_box_lines_keep_width(&text);
 
-    // CLI-31: CPU-only runs display booked CPU core-hours (never whole-node cores).
+    // CPU-only runs display booked CPU core-hours (never whole-node cores).
     let mut cpu_model = fixture_model("98109", 0);
     cpu_model.cpu_only_job = true;
     cpu_model.requested_cpus = Some(4);
@@ -360,7 +379,7 @@ fn receipt_of_a_run_without_telemetry_says_nothing_was_measured() {
 
     for options in [ReceiptOptions::default(), SUMMARY] {
         let text = render_receipt_text(&model, &options);
-        // Unified RunHealth (VIS-1): 0% telemetry NEVER gets green ✓ on receipt.
+        // Unified RunHealth: 0% telemetry NEVER gets green ✓ on receipt.
         assert!(
             text.contains("▲ COMPLETED"),
             "an unmeasured run must warn rather than show green ✓:\n{text}"
@@ -387,7 +406,7 @@ fn receipt_of_a_run_without_telemetry_says_nothing_was_measured() {
         );
     }
 
-    // When metrics were off (`metrics_enabled: false`), say so plainly (`ANA-28`).
+    // When metrics were off (`metrics_enabled: false`), say so plainly.
     model.metrics_enabled = false;
     let off_text = render_receipt_text(&model, &ReceiptOptions::default());
     assert!(
@@ -661,7 +680,7 @@ fn ascii_receipt_draws_no_box_characters_and_keeps_every_line_the_same_width() {
 #[test]
 fn receipt_enforces_waste_verdict_two_findings_single_round_vram_power_cap_and_zero_idle_unknown() {
     let mut model = fixture_model("98118", 1);
-    // Two findings: show both titles instead of `(+1 more)` (`ANA-16`).
+    // Two findings: show both titles instead of `(+1 more)`.
     model.diagnostics = vec![
         PatternFinding {
             id: "gpu_never_used".to_string(),
@@ -674,7 +693,7 @@ fn receipt_enforces_waste_verdict_two_findings_single_round_vram_power_cap_and_z
         },
         warn_finding("Telemetry gaps"),
     ];
-    // Time-weighted p95 from summary beats unweighted percentiles (`ANA-12`).
+    // Time-weighted p95 from summary beats unweighted percentiles.
     if let Some(summary) = model.stats_output.inner.summary.as_mut() {
         if let Some(util) = summary.gpu_util_pct.as_mut() {
             util.p95 = Some(99.0);
@@ -683,14 +702,14 @@ fn receipt_enforces_waste_verdict_two_findings_single_round_vram_power_cap_and_z
         summary.uncovered_seconds = 36.0;
     }
     model.percentiles.gpu_p95 = Some(98.2);
-    // Single-step MiB -> GiB: 21042 MiB = 20.5488 GiB -> 20.5 GiB (not 20.6, `ANA-12`).
+    // Single-step MiB -> GiB: 21042 MiB = 20.5488 GiB -> 20.5 GiB (not 20.6).
     model.percentiles.vram_used_peak_mib = Some(21_042.0);
     model.percentiles.vram_used_peak_gib = Some(20.55);
     model.percentiles.vram_total_mib = Some(24_564.0);
-    // Transient power overshoot at cap (`ANA-28`).
+    // Transient power overshoot at cap.
     model.percentiles.power_peak = Some(451.0);
     model.percentiles.power_limit_w = Some(450.0);
-    // Partial coverage + 0s idle -> "unknown (only 40% measured)" (`ANA-28`).
+    // Partial coverage + 0s idle -> "unknown (only 40% measured)".
     model.sampling.telemetry_uptime_pct = Some(40.0);
     model.totals_evidence.idle_gpu = AllocationEvidence::LowerBound;
 

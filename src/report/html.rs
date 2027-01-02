@@ -68,10 +68,10 @@ struct ComparisonHtmlPayload<'a> {
     mode: &'static str,
     cli_command: &'a str,
     tokens: ReportTokens,
-    /// True only when embedded inside a sealed `jobs export --report` bundle (`VIS-26`).
+    /// True only when embedded inside a sealed `jobs export --report` bundle.
     embedded_in_bundle: bool,
     /// True when `--by-phase` was requested so per-phase breakdown is featured
-    /// and expanded by default (`VIS-25`).
+    /// and expanded by default.
     by_phase_focus: bool,
     model: &'a ComparisonReportModel,
 }

@@ -1,5 +1,38 @@
-use super::super::series::PartialTelemetrySpan;
-use super::*;
+use crate::design_tokens::design_tokens;
+use crate::domain::middle_ellipsis;
+use crate::insight::run_telemetry::{AlignedTick, CoverageWindow};
+use crate::job::AllocationEvidence;
+
+use super::super::comparison::{AggregateSummaryKind, MetricAggregate, OverlayMetricKind};
+use super::super::series::{
+    PartialTelemetrySpan, ReportPhaseBand, ReportServiceLane, ServiceLaneStatus,
+    SingleRunReportModel, TotalsEvidence,
+};
+use super::super::xml::escape_xml_text as xml_escape;
+use super::comparison::{overlay_path, render_comparison_svg};
+use super::comparison_column::{
+    COLUMN_FIGURE_WIDTH_MM, COLUMN_SVG_WIDTH, COLUMN_TICK_MIN_GUTTER, SUB_CHAR_W,
+    render_comparison_column_svg,
+};
+use super::level_panels::{
+    LEVEL_PANEL_H, beeswarm_offsets, level_axis_for_values, level_groups, level_interval,
+    level_panel_caption, level_value_label, shorten_level_labels,
+};
+use super::primitives::{
+    FULL_FIGURE_WIDTH_MM, MONO_CHAR_W, PAD_LEFT, PAD_RIGHT, PLOT_W, PlotBox, SVG_WIDTH, TimeScale,
+    anchor_phrase, build_gapped_area_path, build_gapped_path, draw_end_labels,
+    draw_gap_endpoint_dots, draw_outage_hatches, format_energy_opt, format_rel_clock,
+    format_tick_num, format_tick_num_with_step, format_utc_clock, nice_ticks, nice_time_step,
+    outage_span_tuples, plot_left, printed_points, series_dash_attr, service_label_max_chars,
+    truncate_label, wrap_words,
+};
+use super::single_run::render_single_run_svg;
+use super::single_run_panels::{
+    EnergyScope, UtilizationShown, build_band_path, collect_undeclared_idle_spans,
+    draw_single_run_legend, evidence_caption, fitted_figure_title, layout_single_run_legend,
+    legend_row_count, observed_nodes_text, phase_display_name, phase_label, sampling_caption,
+    scoped_phase_label, single_run_legend,
+};
 
 #[test]
 fn level_panel_axis_follows_the_data_so_a_narrow_interval_stays_visible() {
@@ -292,7 +325,7 @@ fn single_run_figure_shows_spread_lanes_dual_axis_and_sampling_caption() {
     );
     assert!(!sampling_caption(&model)[1].contains("partial node coverage"));
     // PartialNodeScope uses "partial node coverage"; Complete with a short
-    // tail uses "last Xs after sampler stopped" (`ANA-02`).
+    // tail uses "last Xs after sampler stopped".
     model.totals_evidence.gpu_energy = AllocationEvidence::PartialNodeScope;
     assert!(
         sampling_caption(&model)[1].contains(" · partial node coverage ("),

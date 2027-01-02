@@ -60,7 +60,7 @@ function fmtGpuTime(gpuSeconds) {
 }
 
 // Elapsed time as +MM:SS (or +H:MM:SS for spans of an hour or more).
-// Rust twin: src/report/svg.rs::format_rel_clock
+// Rust twin: src/report/svg/primitives.rs::format_rel_clock
 function fmtRel(s, span) {
   const sign = s < 0 ? "−" : "+";
   const t = Math.round(Math.abs(s));
@@ -69,7 +69,7 @@ function fmtRel(s, span) {
 }
 
 // UTC wall-clock time HH:MM:SS of a Unix timestamp.
-// Rust twin: src/report/svg.rs::format_utc_clock
+// Rust twin: src/report/svg/primitives.rs::format_utc_clock
 function fmtClock(unix) {
   const d = ((Math.round(unix) % 86400) + 86400) % 86400;
   return pad2(Math.floor(d / 3600)) + ":" + pad2(Math.floor((d % 3600) / 60)) + ":" + pad2(d % 60);
@@ -86,7 +86,7 @@ function middleEllipsis(s, n) {
   return chars.slice(0, head).join("") + "…" + chars.slice(chars.length - tail).join("");
 }
 
-// Rust twin: src/report/svg.rs::nice_time_step
+// Rust twin: src/report/svg/primitives.rs::nice_time_step
 function niceTimeStep(span, target) {
   const rough = Math.max(1, span) / Math.max(1, target);
   for (const step of TIME_STEPS) {
@@ -98,7 +98,7 @@ function niceTimeStep(span, target) {
 // Display name of a phase. The built-in phases are derived from service
 // readiness and telemetry, so they read as plain stages; the exact field
 // name stays in the details. A startup that never completed says so.
-// Rust twin: src/report/svg.rs::phase_display_name
+// Rust twin: src/report/svg/single_run_panels.rs::phase_display_name
 function phaseDisplayName(name, startupIncomplete) {
   switch (name) {
     case "queue": return "Queue";
@@ -110,7 +110,7 @@ function phaseDisplayName(name, startupIncomplete) {
   }
 }
 
-// Rust twin: src/report/svg.rs::anchor_phrase
+// Rust twin: src/report/svg/primitives.rs::anchor_phrase
 function anchorPhrase(label) {
   const l = String(label || "");
   if (l.indexOf("phase:") === 0) return l.slice(6) + " start";
@@ -2004,7 +2004,7 @@ function resolveAnchorUnix(run, anchor) {
 // Sideways offsets that keep dots of diameter `dot` at the given positions
 // from covering each other: each dot takes the free place nearest the middle,
 // and where `maxOffset` leaves none, the place with the most room.
-// Rust twin: src/report/svg.rs::beeswarm_offsets
+// Rust twin: src/report/svg/level_panels.rs::beeswarm_offsets
 function beeswarmOffsets(positions, dot, maxOffset) {
   const order = positions.map((_, i) => i).sort((a, b) => (positions[a] - positions[b]) || (a - b));
   const step = dot / 2;
