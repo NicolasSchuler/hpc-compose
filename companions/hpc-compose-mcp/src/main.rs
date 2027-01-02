@@ -1,10 +1,11 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use hpc_compose_mcp::benchmark::run_benchmark_with_cli;
-use hpc_compose_mcp::mcp_stdio::{McpServerConfig, run_stdio_server};
+use hpc_compose_mcp::mcp_stdio::{DEFAULT_CLI_TIMEOUT_SECS, McpServerConfig, run_stdio_server};
 use hpc_compose_mcp::policy::verify_embedded_policy_tiers;
 
 #[derive(Parser)]
@@ -33,6 +34,13 @@ enum Commands {
         compose_files: Vec<PathBuf>,
         #[arg(long, env = "HPC_COMPOSE_MCP_ALLOW_LOGS")]
         allow_log_windows: bool,
+        /// Timeout in seconds for each read-only `hpc-compose` CLI invocation.
+        #[arg(
+            long,
+            default_value_t = DEFAULT_CLI_TIMEOUT_SECS,
+            value_parser = clap::value_parser!(u64).range(1..)
+        )]
+        cli_timeout_secs: u64,
     },
     /// Run the deterministic offline benchmark harness (zero live API key required)
     Benchmark {
@@ -55,6 +63,7 @@ fn main() -> Result<()> {
             archive_root,
             compose_files,
             allow_log_windows,
+            cli_timeout_secs,
         } => {
             verify_embedded_policy_tiers()?;
             run_stdio_server(McpServerConfig {
@@ -63,6 +72,7 @@ fn main() -> Result<()> {
                 archive_root,
                 compose_files,
                 allow_log_windows,
+                cli_timeout: Duration::from_secs(cli_timeout_secs),
             })?;
         }
         Commands::Benchmark {

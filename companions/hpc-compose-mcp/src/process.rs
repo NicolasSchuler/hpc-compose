@@ -6,9 +6,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// Default timeout in seconds for read-only `hpc-compose` CLI invocations.
-pub(crate) const DEFAULT_CLI_TIMEOUT_SECS: u64 = 30;
+pub const DEFAULT_CLI_TIMEOUT_SECS: u64 = 30;
 /// Default [`Duration`] timeout for read-only `hpc-compose` CLI invocations.
-pub(crate) const DEFAULT_CLI_TIMEOUT: Duration = Duration::from_secs(DEFAULT_CLI_TIMEOUT_SECS);
+pub const DEFAULT_CLI_TIMEOUT: Duration = Duration::from_secs(DEFAULT_CLI_TIMEOUT_SECS);
 
 const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(200);
 const POLL_INITIAL_MS: u64 = 2;

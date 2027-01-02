@@ -81,6 +81,43 @@ fn serve_subcommand_answers_ping_over_stdio_and_exits_on_eof() {
     assert!(resp["result"].is_object());
 }
 
+#[test]
+fn serve_subcommand_accepts_cli_timeout_secs_and_rejects_zero() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bad = mcp_bin()
+        .args(["serve", "--project-root"])
+        .arg(tmp.path())
+        .args(["--cli-timeout-secs", "0"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+
+    let mut child = mcp_bin()
+        .args(["serve", "--project-root"])
+        .arg(tmp.path())
+        .args(["--cli-timeout-secs", "5"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
+            .unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "serve --cli-timeout-secs 5 failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let resp: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(resp["id"], 1);
+    assert!(resp["result"].is_object());
+}
+
 #[cfg(unix)]
 #[test]
 fn serve_archive_root_fleet_routes_through_hpc_compose_cli_json() {
