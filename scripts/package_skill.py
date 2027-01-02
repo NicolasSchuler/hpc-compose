@@ -13,7 +13,6 @@ import tarfile
 import tomllib
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills/hpc-compose"
 LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
@@ -97,9 +96,9 @@ def validate_skill(version: str) -> list[Path]:
     manifest = (SKILL / "agents/openai.yaml").read_text(encoding="utf-8")
     if not manifest.startswith("interface:\n"):
         raise SkillError("agents/openai.yaml must define a top-level interface mapping")
-    display_match = re.search(r'^\s*display_name:\s*"([^"]+)"\s*$', manifest, re.M)
-    short_match = re.search(r'^\s*short_description:\s*"([^"]+)"\s*$', manifest, re.M)
-    prompt_match = re.search(r'^\s*default_prompt:\s*"([^"]+)"\s*$', manifest, re.M)
+    display_match = re.search(r'^\s*display_name:\s*"([^"]+)"\s*$', manifest, re.MULTILINE)
+    short_match = re.search(r'^\s*short_description:\s*"([^"]+)"\s*$', manifest, re.MULTILINE)
+    prompt_match = re.search(r'^\s*default_prompt:\s*"([^"]+)"\s*$', manifest, re.MULTILINE)
     if display_match is None or not 1 <= len(display_match.group(1)) <= 64:
         raise SkillError("agents/openai.yaml display_name must contain 1-64 characters")
     if short_match is None or not 25 <= len(short_match.group(1)) <= 64:

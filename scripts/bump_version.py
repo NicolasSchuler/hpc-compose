@@ -18,15 +18,15 @@ untouched; those advance only after release assets are published.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
-from datetime import date
 import json
 import os
-from pathlib import Path
 import re
 import sys
 import tempfile
 import tomllib
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
 
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -36,14 +36,14 @@ RAW_EXAMPLE_URL_RE = re.compile(
     r"\d+\.\d+\.\d+"
     r"(/examples/)"
 )
-README_BIBTEX_VERSION_RE = re.compile(r"^(\s*version\s*=\s*\{)\d+\.\d+\.\d+(\},\s*)$", re.M)
-CITATION_VERSION_RE = re.compile(r'^(version:\s*")\d+\.\d+\.\d+("\s*)$', re.M)
-CITATION_DATE_RE = re.compile(r'^date-released:\s*"?\d{4}-\d{2}-\d{2}"?\s*$', re.M)
-JSON_VERSION_RE = re.compile(r'^(\s*"version"\s*:\s*")\d+\.\d+\.\d+(",?\s*)$', re.M)
+README_BIBTEX_VERSION_RE = re.compile(r"^(\s*version\s*=\s*\{)\d+\.\d+\.\d+(\},\s*)$", re.MULTILINE)
+CITATION_VERSION_RE = re.compile(r'^(version:\s*")\d+\.\d+\.\d+("\s*)$', re.MULTILINE)
+CITATION_DATE_RE = re.compile(r'^date-released:\s*"?\d{4}-\d{2}-\d{2}"?\s*$', re.MULTILINE)
+JSON_VERSION_RE = re.compile(r'^(\s*"version"\s*:\s*")\d+\.\d+\.\d+(",?\s*)$', re.MULTILINE)
 HBS_DEV_RE = re.compile(r"(Built from main \()\d+\.\d+\.\d+( dev\))")
 HBS_LATEST_RE = re.compile(r"(<span>latest · </span>)\d+\.\d+\.\d+")
 INSTALL_PROSE_PIN_RE = re.compile(r"(substitute your chosen tag for `v)\d+\.\d+\.\d+(`)")
-INSTALL_RELEASE_TAG_RE = re.compile(r"^(RELEASE_TAG=v)\d+\.\d+\.\d+$", re.M)
+INSTALL_RELEASE_TAG_RE = re.compile(r"^(RELEASE_TAG=v)\d+\.\d+\.\d+$", re.MULTILINE)
 
 CARGO_MANIFESTS = (
     "Cargo.toml",

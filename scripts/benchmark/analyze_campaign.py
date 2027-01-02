@@ -20,22 +20,24 @@ Emits:
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
 import datetime as dt
+import itertools
 import json
 import math
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
-from typing import Any, Sequence
+from collections import defaultdict
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-import eval_baselines  # noqa: E402
+import eval_baselines  # noqa: E402  # standalone scripts directory added to sys.path above
 
 # Two-sided 95% Student's-t critical values (alpha = 0.05) across df = 1..1000.
 _T_CRIT_95: dict[int, float] = {
@@ -57,7 +59,7 @@ def t_crit_95(df: float) -> float:
     if df >= 1000.0:
         return 1.9600
     keys = sorted(_T_CRIT_95)
-    for lo, hi in zip(keys, keys[1:]):
+    for lo, hi in itertools.pairwise(keys):
         if lo <= df <= hi:
             frac = (df - lo) / (hi - lo)
             return _T_CRIT_95[lo] + frac * (_T_CRIT_95[hi] - _T_CRIT_95[lo])
@@ -273,10 +275,10 @@ def _count_gpu_util_reversals(gpu_jsonl_path: Path) -> tuple[int, int, float]:
             continue
         if math.isfinite(val):
             utils.append(val)
-    deltas = [b - a for a, b in zip(utils, utils[1:])]
+    deltas = [b - a for a, b in itertools.pairwise(utils)]
     reversals = 0
     pairs = 0
-    for d0, d1 in zip(deltas, deltas[1:]):
+    for d0, d1 in itertools.pairwise(deltas):
         pairs += 1
         if abs(d0) >= 20.0 and abs(d1) >= 20.0 and d0 * d1 < 0.0:
             reversals += 1
@@ -702,7 +704,7 @@ def analyze_perturbation_and_fidelity(
             manual_csv = sub / "manual.csv"
             nvml_file = sub / "nvml_ref.jsonl"
             if manual_csv.is_file() and nvml_file.is_file() and manual_csv.stat().st_size > 0:
-                samples = eval_baselines.load_nvidia_smi_csv(manual_csv, naive_tz=dt.timezone.utc)
+                samples = eval_baselines.load_nvidia_smi_csv(manual_csv, naive_tz=dt.UTC)
                 win_start, win_end = _manual_fidelity_window_bounds(t, sub)
                 if win_start is not None and win_end is not None:
                     clipped = [s for s in samples if win_start <= s.ts <= win_end]
@@ -857,7 +859,7 @@ def validate_lifecycle_payload(payload: Any) -> dict[str, Any] | None:
         rep_counts: set[int] = set()
         for idx, item in enumerate(payload):
             if not isinstance(item, dict):
-                raise ValueError(f"legacy lifecycle row {idx} must be a JSON object")
+                raise ValueError(f"legacy lifecycle row {idx} must be a JSON object")  # noqa: TRY004  # documented ValueError contract for invalid payloads
             res_str = str(item.get("result") or "")
             passed_flag = item.get("passed")
             if isinstance(passed_flag, bool):
@@ -896,7 +898,7 @@ def validate_lifecycle_payload(payload: Any) -> dict[str, Any] | None:
         }
 
     if not isinstance(payload, dict):
-        raise ValueError("lifecycle JSON must be a structured object or legacy list")
+        raise ValueError("lifecycle JSON must be a structured object or legacy list")  # noqa: TRY004  # documented ValueError contract for invalid payloads
 
     drills = payload.get("drills")
     if not isinstance(drills, list) or not drills:
@@ -906,9 +908,10 @@ def validate_lifecycle_payload(payload: Any) -> dict[str, Any] | None:
         raise ValueError(f"structured lifecycle report has all_passed={payload['all_passed']!r}")
 
     declared_reps = payload.get("reps")
-    if declared_reps is not None:
-        if not isinstance(declared_reps, int) or isinstance(declared_reps, bool) or declared_reps < 1:
-            raise ValueError(f"structured lifecycle 'reps' must be a positive int, got {declared_reps!r}")
+    if declared_reps is not None and (
+        not isinstance(declared_reps, int) or isinstance(declared_reps, bool) or declared_reps < 1
+    ):
+        raise ValueError(f"structured lifecycle 'reps' must be a positive int, got {declared_reps!r}")
 
     drills_summary: list[dict[str, Any]] = []
     total_reps = 0
@@ -934,7 +937,7 @@ def validate_lifecycle_payload(payload: Any) -> dict[str, Any] | None:
 
     for d_idx, drill in enumerate(drills):
         if not isinstance(drill, dict):
-            raise ValueError(f"drill[{d_idx}] must be an object")
+            raise ValueError(f"drill[{d_idx}] must be an object")  # noqa: TRY004  # documented ValueError contract for invalid payloads
         drill_id = str(drill.get("id") or drill.get("scenario") or "").strip()
         if not drill_id:
             raise ValueError(f"drill[{d_idx}] missing non-empty 'id' or 'scenario'")
@@ -959,7 +962,7 @@ def validate_lifecycle_payload(payload: Any) -> dict[str, Any] | None:
         drill_passed_reps = 0
         for r_idx, rep in enumerate(reps_list):
             if not isinstance(rep, dict):
-                raise ValueError(f"drill '{drill_id}' repetition[{r_idx}] must be an object")
+                raise ValueError(f"drill '{drill_id}' repetition[{r_idx}] must be an object")  # noqa: TRY004  # documented ValueError contract for invalid payloads
             if "rep" in rep:
                 rnum = rep["rep"]
                 if not isinstance(rnum, int) or isinstance(rnum, bool) or rnum < 1:
@@ -987,11 +990,14 @@ def validate_lifecycle_payload(payload: Any) -> dict[str, Any] | None:
 
             # Domain-specific numeric invariants whenever the corresponding fields are provided.
             for k in non_neg_keys:
-                if k in merged_metrics and merged_metrics[k] is not None:
-                    if not _is_real_number(merged_metrics[k]) or float(merged_metrics[k]) < 0.0:
-                        raise ValueError(
-                            f"drill '{drill_id}' rep[{r_idx}] invariant violated: {k}={merged_metrics[k]!r} < 0"
-                        )
+                if (
+                    k in merged_metrics
+                    and merged_metrics[k] is not None
+                    and (not _is_real_number(merged_metrics[k]) or float(merged_metrics[k]) < 0.0)
+                ):
+                    raise ValueError(
+                        f"drill '{drill_id}' rep[{r_idx}] invariant violated: {k}={merged_metrics[k]!r} < 0"
+                    )
             for cov_key in ("coverage_ratio", "hpc_coverage_ratio"):
                 if cov_key in merged_metrics and merged_metrics[cov_key] is not None:
                     cr = float(merged_metrics[cov_key])
@@ -999,21 +1005,30 @@ def validate_lifecycle_payload(payload: Any) -> dict[str, Any] | None:
                         raise ValueError(
                             f"drill '{drill_id}' rep[{r_idx}] {cov_key}={cr} outside [0, 1]"
                         )
-            if "stale_active_services" in merged_metrics and merged_metrics["stale_active_services"] is not None:
-                if int(merged_metrics["stale_active_services"]) != 0:
-                    raise ValueError(
-                        f"drill '{drill_id}' rep[{r_idx}] stale_active_services={merged_metrics['stale_active_services']} != 0"
-                    )
-            if "verification_errors" in merged_metrics and merged_metrics["verification_errors"] is not None:
-                if int(merged_metrics["verification_errors"]) != 0:
-                    raise ValueError(
-                        f"drill '{drill_id}' rep[{r_idx}] verification_errors={merged_metrics['verification_errors']} != 0"
-                    )
-            if "gpu_idle_warnings" in merged_metrics and merged_metrics["gpu_idle_warnings"] is not None:
-                if int(merged_metrics["gpu_idle_warnings"]) != 0:
-                    raise ValueError(
-                        f"drill '{drill_id}' rep[{r_idx}] gpu_idle_warnings={merged_metrics['gpu_idle_warnings']} != 0"
-                    )
+            if (
+                "stale_active_services" in merged_metrics
+                and merged_metrics["stale_active_services"] is not None
+                and int(merged_metrics["stale_active_services"]) != 0
+            ):
+                raise ValueError(
+                    f"drill '{drill_id}' rep[{r_idx}] stale_active_services={merged_metrics['stale_active_services']} != 0"
+                )
+            if (
+                "verification_errors" in merged_metrics
+                and merged_metrics["verification_errors"] is not None
+                and int(merged_metrics["verification_errors"]) != 0
+            ):
+                raise ValueError(
+                    f"drill '{drill_id}' rep[{r_idx}] verification_errors={merged_metrics['verification_errors']} != 0"
+                )
+            if (
+                "gpu_idle_warnings" in merged_metrics
+                and merged_metrics["gpu_idle_warnings"] is not None
+                and int(merged_metrics["gpu_idle_warnings"]) != 0
+            ):
+                raise ValueError(
+                    f"drill '{drill_id}' rep[{r_idx}] gpu_idle_warnings={merged_metrics['gpu_idle_warnings']} != 0"
+                )
             if "outage_excluded" in merged_metrics and merged_metrics["outage_excluded"] is not True:
                 raise ValueError(
                     f"drill '{drill_id}' rep[{r_idx}] expected outage_excluded=True, got {merged_metrics['outage_excluded']!r}"
@@ -1022,21 +1037,30 @@ def validate_lifecycle_payload(payload: Any) -> dict[str, Any] | None:
                 raise ValueError(
                     f"drill '{drill_id}' rep[{r_idx}] expected conserved_within_tolerance=True"
                 )
-            if "salvaged_bytes" in merged_metrics and merged_metrics["salvaged_bytes"] is not None:
-                if int(merged_metrics["salvaged_bytes"]) <= 0:
-                    raise ValueError(
-                        f"drill '{drill_id}' rep[{r_idx}] expected salvaged_bytes > 0, got {merged_metrics['salvaged_bytes']!r}"
-                    )
-            if "driver_restart_count" in merged_metrics and merged_metrics["driver_restart_count"] is not None:
-                if int(merged_metrics["driver_restart_count"]) < 1:
-                    raise ValueError(
-                        f"drill '{drill_id}' rep[{r_idx}] expected driver_restart_count >= 1"
-                    )
-            if "server_restart_count" in merged_metrics and merged_metrics["server_restart_count"] is not None:
-                if int(merged_metrics["server_restart_count"]) != 0:
-                    raise ValueError(
-                        f"drill '{drill_id}' rep[{r_idx}] expected server_restart_count == 0"
-                    )
+            if (
+                "salvaged_bytes" in merged_metrics
+                and merged_metrics["salvaged_bytes"] is not None
+                and int(merged_metrics["salvaged_bytes"]) <= 0
+            ):
+                raise ValueError(
+                    f"drill '{drill_id}' rep[{r_idx}] expected salvaged_bytes > 0, got {merged_metrics['salvaged_bytes']!r}"
+                )
+            if (
+                "driver_restart_count" in merged_metrics
+                and merged_metrics["driver_restart_count"] is not None
+                and int(merged_metrics["driver_restart_count"]) < 1
+            ):
+                raise ValueError(
+                    f"drill '{drill_id}' rep[{r_idx}] expected driver_restart_count >= 1"
+                )
+            if (
+                "server_restart_count" in merged_metrics
+                and merged_metrics["server_restart_count"] is not None
+                and int(merged_metrics["server_restart_count"]) != 0
+            ):
+                raise ValueError(
+                    f"drill '{drill_id}' rep[{r_idx}] expected server_restart_count == 0"
+                )
             if (
                 "observed_nodes" in merged_metrics
                 and "expected_nodes" in merged_metrics
@@ -1054,16 +1078,22 @@ def validate_lifecycle_payload(payload: Any) -> dict[str, Any] | None:
                         f"drill '{drill_id}' rep[{r_idx}] expected partial node coverage (obs < exp >= 2)"
                     )
             for div_key in ("naive_divergence_j", "naive_abs_error_j"):
-                if div_key in merged_metrics and merged_metrics[div_key] is not None:
-                    if float(merged_metrics[div_key]) <= 0.0:
-                        raise ValueError(
-                            f"drill '{drill_id}' rep[{r_idx}] expected positive {div_key}, got {merged_metrics[div_key]!r}"
-                        )
-            if "manual_naive_error_j" in merged_metrics and merged_metrics["manual_naive_error_j"] is not None:
-                if abs(float(merged_metrics["manual_naive_error_j"])) <= 100.0:
+                if (
+                    div_key in merged_metrics
+                    and merged_metrics[div_key] is not None
+                    and float(merged_metrics[div_key]) <= 0.0
+                ):
                     raise ValueError(
-                        f"drill '{drill_id}' rep[{r_idx}] expected |manual_naive_error_j| > 100 J, got {merged_metrics['manual_naive_error_j']!r}"
+                        f"drill '{drill_id}' rep[{r_idx}] expected positive {div_key}, got {merged_metrics[div_key]!r}"
                     )
+            if (
+                "manual_naive_error_j" in merged_metrics
+                and merged_metrics["manual_naive_error_j"] is not None
+                and abs(float(merged_metrics["manual_naive_error_j"])) <= 100.0
+            ):
+                raise ValueError(
+                    f"drill '{drill_id}' rep[{r_idx}] expected |manual_naive_error_j| > 100 J, got {merged_metrics['manual_naive_error_j']!r}"
+                )
             truth_key = "analytic_truth_j" if "analytic_truth_j" in merged_metrics else "truth_energy_j"
             if (
                 "hpc_energy_j" in merged_metrics
@@ -1084,22 +1114,23 @@ def validate_lifecycle_payload(payload: Any) -> dict[str, Any] | None:
                 cons_diff is not None
                 and "conservation_tolerance_j" in merged_metrics
                 and merged_metrics["conservation_tolerance_j"] is not None
+                and abs(float(cons_diff)) > float(merged_metrics["conservation_tolerance_j"])
             ):
-                if abs(float(cons_diff)) > float(merged_metrics["conservation_tolerance_j"]):
-                    raise ValueError(
-                        f"drill '{drill_id}' rep[{r_idx}] conservation diff exceeds tolerance: "
-                        f"{cons_diff} vs {merged_metrics['conservation_tolerance_j']}"
-                    )
+                raise ValueError(
+                    f"drill '{drill_id}' rep[{r_idx}] conservation diff exceeds tolerance: "
+                    f"{cons_diff} vs {merged_metrics['conservation_tolerance_j']}"
+                )
             if (
                 "conservation_err_pct" in merged_metrics
                 and "conservation_tolerance_pct" in merged_metrics
                 and merged_metrics["conservation_err_pct"] is not None
                 and merged_metrics["conservation_tolerance_pct"] is not None
+                and abs(float(merged_metrics["conservation_err_pct"]))
+                > float(merged_metrics["conservation_tolerance_pct"])
             ):
-                if abs(float(merged_metrics["conservation_err_pct"])) > float(merged_metrics["conservation_tolerance_pct"]):
-                    raise ValueError(
-                        f"drill '{drill_id}' rep[{r_idx}] conservation_err_pct exceeds tolerance"
-                    )
+                raise ValueError(
+                    f"drill '{drill_id}' rep[{r_idx}] conservation_err_pct exceeds tolerance"
+                )
 
             drill_passed_reps += 1
             total_reps += 1
@@ -1199,7 +1230,7 @@ def analyze_portability(
     sorted_blocks = sorted(block_order)
     first_per_block = [block_order[b][0] for b in sorted_blocks if block_order[b]]
     order_alternated = len(first_per_block) >= 2 and all(
-        a != b for a, b in zip(first_per_block, first_per_block[1:])
+        a != b for a, b in itertools.pairwise(first_per_block)
     )
 
     ml_s_diff = welch_diff_ci95(pyxis["model_load_s"], apptainer["model_load_s"])
@@ -1617,7 +1648,7 @@ def _collect_phase_eval_cell(
         phases_report = stats.get("phases") or {}
         phase_rows = phases_report.get("phases") or []
         limit = float((t.get("env") or {}).get("LM_EVAL_LIMIT") or t.get("eval_samples") or 64)
-        limits.append(int(round(limit)))
+        limits.append(round(limit))
 
         model_load_s = 0.0
         warmup_s = 0.0
@@ -1818,8 +1849,8 @@ def analyze_phase_eval(
 
     breakeven: dict[str, Any] = {
         "tiers": tier_breakeven,
-        "predicted_low_samples": int(round(min(point_estimates))) if point_estimates else None,
-        "predicted_high_samples": int(round(max(point_estimates))) if point_estimates else None,
+        "predicted_low_samples": round(min(point_estimates)) if point_estimates else None,
+        "predicted_high_samples": round(max(point_estimates)) if point_estimates else None,
         "linear_two_point_samples": linear_two_point,
         "measured": None,
     }
@@ -1862,7 +1893,7 @@ def analyze_phase_eval(
 
         first_modes = [be_block_order[b][0] for b in sorted(be_block_order) if be_block_order[b]]
         be_alternated = len(first_modes) >= 2 and all(
-            a != b for a, b in zip(first_modes, first_modes[1:])
+            a != b for a, b in itertools.pairwise(first_modes)
         )
         be_whole_c = _contrast_lists(be_raw_whole.get("cuda_graph", []), be_raw_whole.get("enforce_eager", []))
         be_eval_c = _contrast_lists(be_raw_eval.get("cuda_graph", []), be_raw_eval.get("enforce_eager", []))

@@ -16,12 +16,13 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
-from typing import Any, Sequence
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
 
 
 def _sha256_file(path: Path) -> str:
@@ -149,7 +150,7 @@ def validate_ro_crate_bundle(bundle_dir: Path) -> dict[str, Any]:
     for ent_id, ent in by_id.items():
         if "File" not in _types(ent):
             continue
-        if ent_id.startswith("#") or ent_id.startswith("http://") or ent_id.startswith("https://"):
+        if ent_id.startswith(("#", "http://", "https://")):
             continue
         rel = ent_id.removeprefix("./")
         bundle_root = bundle_dir.resolve()

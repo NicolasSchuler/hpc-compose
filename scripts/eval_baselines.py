@@ -19,10 +19,11 @@ Provides:
 from __future__ import annotations
 
 import argparse
-import ctypes
 import csv
+import ctypes
 import dataclasses
 import datetime as dt
+import itertools
 import json
 import math
 import os
@@ -30,9 +31,9 @@ import signal
 import sys
 import time
 from collections import defaultdict
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Any, Iterable, Sequence
-
+from typing import Any
 
 DEFAULT_IDLE_THRESHOLD_PCT = 5.0
 DEFAULT_ACTIVE_POWER_W = 250.0
@@ -61,7 +62,7 @@ def parse_timestamp_seconds(raw: str, *, naive_tz: dt.tzinfo | None = None) -> f
         text_iso = text[:-1] + "+00:00"
     else:
         text_iso = text
-    fallback_tz = naive_tz if naive_tz is not None else dt.timezone.utc
+    fallback_tz = naive_tz if naive_tz is not None else dt.UTC
     try:
         parsed = dt.datetime.fromisoformat(text_iso)
         if parsed.tzinfo is None:
@@ -232,7 +233,7 @@ def analyze_manual_naive(
     for rows in by_device.values():
         dev_span = 0.0
         cur_idle_streak = 0.0
-        for left, right in zip(rows, rows[1:]):
+        for left, right in itertools.pairwise(rows):
             dt_s = right.ts - left.ts
             if dt_s <= 0.0:
                 continue
@@ -245,12 +246,10 @@ def analyze_manual_naive(
                 if left.util_gpu_pct <= idle_threshold_pct:
                     idle_gpu_s += dt_s
                     cur_idle_streak += dt_s
-                    if cur_idle_streak > max_continuous_idle_s:
-                        max_continuous_idle_s = cur_idle_streak
+                    max_continuous_idle_s = max(max_continuous_idle_s, cur_idle_streak)
                 else:
                     cur_idle_streak = 0.0
-        if dev_span > observed_s:
-            observed_s = dev_span
+        observed_s = max(observed_s, dev_span)
 
     naive_idle_alert = (
         watchdog_window_s is not None and max_continuous_idle_s >= watchdog_window_s
@@ -308,7 +307,7 @@ def analyze_manual_gap_aware(
         dev_obs = 0.0
         dev_unc = 0.0
         cur_idle_streak = 0.0
-        for left, right in zip(rows, rows[1:]):
+        for left, right in itertools.pairwise(rows):
             dt_s = right.ts - left.ts
             if dt_s <= 0.0:
                 continue
@@ -326,8 +325,7 @@ def analyze_manual_gap_aware(
                 if left.util_gpu_pct <= idle_threshold_pct:
                     idle_gpu_s += dt_s
                     cur_idle_streak += dt_s
-                    if cur_idle_streak > max_continuous_idle_s:
-                        max_continuous_idle_s = cur_idle_streak
+                    max_continuous_idle_s = max(max_continuous_idle_s, cur_idle_streak)
                 else:
                     cur_idle_streak = 0.0
         device_coverages.append((dev_obs, dev_unc))
@@ -511,9 +509,9 @@ def run_nvml_ref_logger(
                             "gpu_index": idx,
                             "uuid": uuid,
                             "source": "simgpu_claims",
-                            "total_energy_mj": int(round(sim_cum_mj[idx])),
+                            "total_energy_mj": round(sim_cum_mj[idx]),
                             "delta_energy_j": round(sim_cum_mj[idx] / 1000.0, 4),
-                            "power_mw": int(round(power_w * 1000.0)),
+                            "power_mw": round(power_w * 1000.0),
                             "util_gpu_pct": util_pct,
                         }
                         fh.write(json.dumps(row) + "\n")
@@ -523,8 +521,7 @@ def run_nvml_ref_logger(
                 next_tick = start_mono + tick * interval_s
                 if duration_s is not None:
                     deadline = start_mono + duration_s
-                    if deadline < next_tick:
-                        next_tick = deadline
+                    next_tick = min(next_tick, deadline)
                 while not stop_requested:
                     sleep_for = next_tick - time.monotonic()
                     if sleep_for <= 0:
@@ -551,7 +548,7 @@ def _interp_cumulative_mj(
     last_e = float(energy_rows[-1]["total_energy_mj"])
     if target_ts >= last_ts:
         return last_ts, last_e
-    for left, right in zip(energy_rows, energy_rows[1:]):
+    for left, right in itertools.pairwise(energy_rows):
         t0 = float(left["ts_unix"])
         t1 = float(right["ts_unix"])
         if t0 <= target_ts <= t1:
@@ -651,7 +648,7 @@ def nvml_ref_summary(
         if len(win_energy_rows) >= 2:
             flat_start: float | None = None
             prev_e = float(win_energy_rows[0]["total_energy_mj"])
-            for prev_r, cur_r in zip(win_energy_rows, win_energy_rows[1:]):
+            for prev_r, cur_r in itertools.pairwise(win_energy_rows):
                 dt_s = float(cur_r["ts_unix"]) - float(prev_r["ts_unix"])
                 if dt_s > 0.0:
                     dt_values.append(dt_s)
@@ -939,7 +936,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.cmd == "compare":
         if args.manual_csv is not None:
-            naive_tz = dt.timezone.utc if args.naive_tz == "utc" else None
+            naive_tz = dt.UTC if args.naive_tz == "utc" else None
             samples = load_nvidia_smi_csv(args.manual_csv, naive_tz=naive_tz)
         else:
             assert args.gpu_jsonl is not None

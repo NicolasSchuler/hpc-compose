@@ -7,7 +7,6 @@ import tarfile
 import unittest
 from pathlib import Path
 
-
 SCRIPT = Path(__file__).parents[3] / "scripts/package_skill.py"
 SPEC = importlib.util.spec_from_file_location("package_skill", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None

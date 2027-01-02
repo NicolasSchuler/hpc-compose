@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 import datetime as dt
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+from collections import defaultdict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -21,15 +21,15 @@ SPECS_DIR = BENCHMARK_DIR / "specs"
 if str(BENCHMARK_DIR) not in sys.path:
     sys.path.insert(0, str(BENCHMARK_DIR))
 
-import analyze_campaign  # noqa: E402
-import load_generators  # noqa: E402
-import plot_phase_breakdown  # noqa: E402
-import run_campaign  # noqa: E402
-import verify_integrity  # noqa: E402
+import analyze_campaign  # noqa: E402  # standalone benchmark directory added to sys.path above
+import load_generators  # noqa: E402  # standalone benchmark directory added to sys.path above
+import plot_phase_breakdown  # noqa: E402  # standalone benchmark directory added to sys.path above
+import run_campaign  # noqa: E402  # standalone benchmark directory added to sys.path above
+import verify_integrity  # noqa: E402  # standalone benchmark directory added to sys.path above
 
 
 class _MockOpenAiHandler(BaseHTTPRequestHandler):
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length", "0"))
         _ = self.rfile.read(length)
         payload = json.dumps(
@@ -45,7 +45,7 @@ class _MockOpenAiHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+    def log_message(self, format: str, *args: object) -> None:
         return
 
 
@@ -108,7 +108,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 self.assertIsNotNone(summary["schedule_lag_p99_ms"])
                 self.assertTrue((out_dir / "requests.jsonl").is_file())
                 self.assertTrue((out_dir / "latency_summary.json").is_file())
-                rows = [json.loads(l) for l in app_metrics.read_text(encoding="utf-8").splitlines() if l.strip()]
+                rows = [json.loads(line) for line in app_metrics.read_text(encoding="utf-8").splitlines() if line.strip()]
                 names = {r["name"] for r in rows}
                 self.assertIn("open_loop_p99_ms", names)
                 self.assertIn("open_loop_tok_s", names)
@@ -347,7 +347,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
             (b_meta / "metrics" / "gpu.jsonl").write_text(
                 "\n".join(
                     json.dumps(
-                        {"sampled_at": dt.datetime.fromtimestamp(base_epoch + s, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+                        {"sampled_at": dt.datetime.fromtimestamp(base_epoch + s, tz=dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
                     )
                     for s in gpu_ts
                 )
@@ -367,8 +367,8 @@ class BenchmarkHarnessTests(unittest.TestCase):
 
             # manual.csv at 1 Hz with the identical 30s outage [30..60]
             manual_lines = []
-            for s in list(range(0, 31)) + list(range(60, 91)):
-                ts_str = dt.datetime.fromtimestamp(base_epoch + s, tz=dt.timezone.utc).strftime("%Y/%m/%d %H:%M:%S.000")
+            for s in list(range(31)) + list(range(60, 91)):
+                ts_str = dt.datetime.fromtimestamp(base_epoch + s, tz=dt.UTC).strftime("%Y/%m/%d %H:%M:%S.000")
                 power_w = 300.0 if s < 35 else 50.0
                 util = 95.0 if s < 35 else 0.0
                 manual_lines.append(f"{ts_str}, 0, GPU-0, {util}, {power_w}")
@@ -557,7 +557,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                         nvml_rows = []
                         cum_mj = 500_000.0
                         true_p = 200.0 if mode == "steady" else 150.0
-                        for sec in range(0, 80):
+                        for sec in range(80):
                             nvml_rows.append(
                                 {
                                     "ts_unix": float(base_epoch + sec),
@@ -577,7 +577,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                         man_p = 202.0 if mode == "steady" else 150.75
                         man_lines = []
                         for ts_off, pw in [(9.5, 1000.0), *[(float(s), man_p) for s in range(10, 71)], (70.5, 1000.0)]:
-                            ts_dt = dt.datetime.fromtimestamp(base_epoch + ts_off, tz=dt.timezone.utc)
+                            ts_dt = dt.datetime.fromtimestamp(base_epoch + ts_off, tz=dt.UTC)
                             ts_str = ts_dt.strftime("%Y/%m/%d %H:%M:%S.%f")[:-3]
                             man_lines.append(f"{ts_str}, 0, GPU-0, 90, {pw}")
                         (sub / "manual.csv").write_text("\n".join(man_lines) + "\n", encoding="utf-8")

@@ -4,19 +4,19 @@ from __future__ import annotations
 
 import io
 import json
-from pathlib import Path
 import re
 import shutil
 import sys
 import tempfile
 import tomllib
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-import bump_version  # noqa: E402
+import bump_version  # noqa: E402  # standalone scripts directory added to sys.path above
 
 FIXTURE_FILES = (
     "Cargo.toml",
@@ -135,7 +135,7 @@ class TestBumpVersion(unittest.TestCase):
                     r"^date-released:\s*\d{4}-\d{2}-\d{2}$",
                     'date-released: "2026-12-19"',
                     cff.read_text(encoding="utf-8"),
-                    flags=re.M,
+                    flags=re.MULTILINE,
                 ),
                 encoding="utf-8",
             )
@@ -196,9 +196,11 @@ class TestBumpVersion(unittest.TestCase):
                     raise OSError("simulated disk full")
                 real_write(path, payload, mode)
 
-            with patch.object(bump_version, "_atomic_write", side_effect=flaky_write):
-                with self.assertRaises(OSError):
-                    bump_version.apply_updates(plans)
+            with (
+                patch.object(bump_version, "_atomic_write", side_effect=flaky_write),
+                self.assertRaises(OSError),
+            ):
+                bump_version.apply_updates(plans)
 
             self.assertEqual((root / "Cargo.toml").read_bytes(), cargo_before)
             self.assertEqual((root / "CITATION.cff").read_bytes(), citation_before)
@@ -206,16 +208,14 @@ class TestBumpVersion(unittest.TestCase):
     def test_rejects_invalid_versions_and_dates(self) -> None:
         for bad_ver in ("v0.5.5", "0.5", "0.5.5-rc1", "0.5.5.1", ""):
             with self.subTest(version=bad_ver):
-                with patch("sys.stderr", io.StringIO()):
-                    with self.assertRaises(SystemExit) as ctx:
-                        bump_version.parse_args([bad_ver])
+                with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as ctx:
+                    bump_version.parse_args([bad_ver])
                 self.assertEqual(ctx.exception.code, 2)
 
         for bad_date in ("2027-02-30", "2027/01/01", "01-01-2027", "not-a-date"):
             with self.subTest(date=bad_date):
-                with patch("sys.stderr", io.StringIO()):
-                    with self.assertRaises(SystemExit) as ctx:
-                        bump_version.parse_args(["0.5.5", "--date", bad_date])
+                with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as ctx:
+                    bump_version.parse_args(["0.5.5", "--date", bad_date])
                 self.assertEqual(ctx.exception.code, 2)
 
 

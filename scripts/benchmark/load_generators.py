@@ -15,20 +15,21 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+import itertools
 import json
 import math
 import os
-from pathlib import Path
 import random
 import re
 import signal
 import sys
 import time
-from typing import Any, Sequence
 import urllib.error
 import urllib.request
-
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
 
 _DEFAULT_PROMPTS: tuple[str, ...] = (
     "Explain why fixed-interval telemetry under-samples bursty workloads in three sentences.",
@@ -46,8 +47,8 @@ def percentile(values: Sequence[float], pct: float) -> float | None:
     if len(ordered) == 1:
         return ordered[0]
     rank = max(0.0, min(100.0, float(pct))) / 100.0 * (len(ordered) - 1)
-    lo = int(math.floor(rank))
-    hi = int(math.ceil(rank))
+    lo = math.floor(rank)
+    hi = math.ceil(rank)
     if lo == hi:
         return ordered[lo]
     return ordered[lo] + (rank - lo) * (ordered[hi] - ordered[lo])
@@ -157,7 +158,7 @@ def run_open_loop_benchmark(
         except urllib.error.HTTPError as exc:
             status = int(exc.code)
             error = f"http_{exc.code}"
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001  # record any transport/HTTP failure per request without aborting worker
             error = f"{type(exc).__name__}: {exc}"
         latency_ms = (time.monotonic() - t_start) * 1000.0
         return {
@@ -390,7 +391,7 @@ def run_gpu_load(
             )
             hang_active = False
             blackout_open_wall: float | None = None
-            for seg_lo, seg_hi in zip(boundaries, boundaries[1:]):
+            for seg_lo, seg_hi in itertools.pairwise(boundaries):
                 if seg_hi <= seg_lo:
                     continue
                 mid = 0.5 * (seg_lo + seg_hi)
@@ -675,7 +676,7 @@ def rapl_trace_energy_joules(
         return None
     samples.sort(key=lambda r: float(r["ts_unix"]))
     total_j = 0.0
-    for left, right in zip(samples, samples[1:]):
+    for left, right in itertools.pairwise(samples):
         try:
             total_j += rapl_delta_joules(
                 int(left["energy_uj"]),

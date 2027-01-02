@@ -12,12 +12,12 @@ entries out of an LCOV tracefile.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, field
 import json
-from pathlib import Path
 import re
 import sys
-from typing import Iterable
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
 
 
 @dataclass
@@ -638,11 +638,7 @@ def find_cfg_test_ranges(source: str) -> list[tuple[int, int]]:
                                 break
                             brace_depth = max(0, brace_depth - 1)
                             expect_arm_block = False
-                        elif tok.text == ";" and at_depth0:
-                            end_idx = j
-                            j += 1
-                            break
-                        elif (
+                        elif (tok.text == ";" and at_depth0) or (
                             tok.text == ","
                             and at_depth0
                             and angle_depth == 0
@@ -717,15 +713,11 @@ def _is_standalone_test_file(rel_path: str) -> bool:
         return True
     if parts[-1] == "tests.rs" or parts[-1].endswith("_tests.rs"):
         return True
-    if "tests" in parts[:-1]:
-        return True
-    return False
+    return "tests" in parts[:-1]
 
 
 def _module_bucket(rel_path: str) -> str:
-    norm = rel_path.replace("\\", "/")
-    if norm.startswith("src/"):
-        norm = norm[4:]
+    norm = rel_path.replace("\\", "/").removeprefix("src/")
     if norm.startswith("commands/runtime/"):
         return "commands/runtime"
     parts = norm.split("/")
@@ -926,13 +918,17 @@ def filter_lcov(
 def _format_human(report: CoverageReport, *, by_module: bool) -> str:
     lines_out = [
         "Production-only coverage (inline #[cfg(test)] modules excluded):",
-        f"  lines:     {report.lines.covered}/{report.lines.total} ({report.lines.percent:.2f}%)"
-        f"  [raw incl. inline tests: {report.raw_lines.covered}/{report.raw_lines.total}"
-        f" ({report.raw_lines.percent:.2f}%)]",
-        f"  functions: {report.functions.covered}/{report.functions.total}"
-        f" ({report.functions.percent:.2f}%)"
-        f"  [instantiations: {report.instantiations.covered}/{report.instantiations.total}"
-        f" ({report.instantiations.percent:.2f}%)]",
+        (
+            f"  lines:     {report.lines.covered}/{report.lines.total} ({report.lines.percent:.2f}%)"
+            f"  [raw incl. inline tests: {report.raw_lines.covered}/{report.raw_lines.total}"
+            f" ({report.raw_lines.percent:.2f}%)]"
+        ),
+        (
+            f"  functions: {report.functions.covered}/{report.functions.total}"
+            f" ({report.functions.percent:.2f}%)"
+            f"  [instantiations: {report.instantiations.covered}/{report.instantiations.total}"
+            f" ({report.instantiations.percent:.2f}%)]"
+        ),
     ]
     if report.branches.total > 0:
         lines_out.append(

@@ -7,7 +7,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-
 SCRIPT = Path(__file__).parents[1] / "scripts/hpc_compose_repo_probe.py"
 SPEC = importlib.util.spec_from_file_location("hpc_compose_repo_probe", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None

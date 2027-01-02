@@ -14,7 +14,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-import eval_baselines  # noqa: E402
+import eval_baselines  # noqa: E402  # standalone scripts directory added to sys.path above
 
 
 class EvalBaselinesTests(unittest.TestCase):
@@ -369,7 +369,7 @@ class EvalBaselinesTests(unittest.TestCase):
         ts_cet = eval_baselines.parse_timestamp_seconds("2026/12/15 13:00:00.000", naive_tz=cet)
         ts_utc_iso = eval_baselines.parse_timestamp_seconds("2026-12-15T12:00:00Z", naive_tz=cet)
         ts_utc_naive = eval_baselines.parse_timestamp_seconds(
-            "2026/12/15 12:00:00.000", naive_tz=dt.timezone.utc
+            "2026/12/15 12:00:00.000", naive_tz=dt.UTC
         )
         self.assertEqual(ts_cet, ts_utc_iso)
         self.assertEqual(ts_utc_naive, ts_utc_iso)

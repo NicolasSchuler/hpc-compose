@@ -4,13 +4,13 @@
 from __future__ import annotations
 
 import argparse
-from html.parser import HTMLParser
 import json
 import re
 import sys
 import tomllib
 import urllib.error
 import urllib.request
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlparse
 

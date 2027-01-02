@@ -85,7 +85,7 @@ def num_val(value):
                 return None, unit
             try:
                 parsed = float(text)
-            except Exception:
+            except ValueError:
                 return None, unit
             return (parsed, unit) if math.isfinite(parsed) else (None, unit)
         return None, unit
@@ -99,7 +99,7 @@ def num_val(value):
             return None, ""
         try:
             parsed = float(text)
-        except Exception:
+        except ValueError:
             return None, ""
         return (parsed, "") if math.isfinite(parsed) else (None, "")
     return None, ""
@@ -115,12 +115,12 @@ def to_mib(value, default_unit="MIB"):
     if effective_unit in ("KB", "KIB"):
         return str(int(number // 1024))
     if effective_unit in ("MB", "MIB"):
-        return str(int(round(number)))
+        return str(round(number))
     if effective_unit in ("GB", "GIB"):
-        return str(int(round(number * 1024)))
+        return str(round(number * 1024))
     if effective_unit in ("TB", "TIB"):
-        return str(int(round(number * 1024 * 1024)))
-    return str(int(round(number)))
+        return str(round(number * 1024 * 1024))
+    return str(round(number))
 
 
 def fmt_num(value):
@@ -151,7 +151,7 @@ def extract_list(raw):
         return []
     try:
         parsed = json.loads(raw)
-    except Exception:
+    except (ValueError, TypeError, RecursionError):
         return []
     if isinstance(parsed, list):
         return parsed
@@ -262,7 +262,7 @@ def parse_amd_metric(raw):
 def parse_amd_process(raw):
     try:
         parsed = json.loads(raw)
-    except Exception:
+    except (ValueError, TypeError, RecursionError):
         return
     if isinstance(parsed, list):
         items = parsed
@@ -318,7 +318,7 @@ def parse_amd_process(raw):
 def parse_rocm_metric(raw):
     try:
         data = json.loads(raw)
-    except Exception:
+    except (ValueError, TypeError, RecursionError):
         return
     if not isinstance(data, dict):
         return
@@ -378,7 +378,7 @@ def parse_rocm_metric(raw):
 def parse_rocm_process(raw):
     try:
         data = json.loads(raw)
-    except Exception:
+    except (ValueError, TypeError, RecursionError):
         return
     if not isinstance(data, dict):
         return
@@ -440,7 +440,7 @@ def parse_host_amd(raw):
 def parse_host_rocm(raw):
     try:
         data = json.loads(raw)
-    except Exception:
+    except (ValueError, TypeError, RecursionError):
         return
     if not isinstance(data, dict):
         return

@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import io
 import json
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-import check_coverage  # noqa: E402
+import check_coverage  # noqa: E402  # standalone scripts directory added to sys.path above
 
 
 class TestCfgTestRangeDetection(unittest.TestCase):
@@ -282,25 +282,22 @@ class TestFilterLcov(unittest.TestCase):
             src_dir.mkdir(parents=True)
             prod_file = src_dir / "mod.rs"
             prod_file.write_text(
-                "\n".join(
-                    [
-                        "pub fn covered_fn(x: i32) -> i32 {",  # 1
-                        "    if x > 0 {",  # 2
-                        "        x + 1",  # 3
-                        "    } else {",  # 4
-                        "        0",  # 5 (uncovered)
-                        "    }",  # 6
-                        "}",  # 7
-                        "#[cfg(test)]",  # 8
-                        "mod tests {",  # 9
-                        "    #[test]",  # 10
-                        "    fn t() {",  # 11
-                        "        assert_eq!(super::covered_fn(1), 2);",  # 12
-                        "    }",  # 13
-                        "}",  # 14
-                    ]
-                )
-                + "\n",
+                """\
+pub fn covered_fn(x: i32) -> i32 {
+    if x > 0 {
+        x + 1
+    } else {
+        0
+    }
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        assert_eq!(super::covered_fn(1), 2);
+    }
+}
+""",
                 encoding="utf-8",
             )
             standalone_test = src_dir / "tests.rs"
@@ -399,20 +396,17 @@ end_of_record
             src_dir.mkdir(parents=True)
             prod_file = src_dir / "mod.rs"
             prod_file.write_text(
-                "\n".join(
-                    [
-                        "pub fn fmt_prod() {",  # 1
-                        "    let _ = 1;",  # 2
-                        "}",  # 3
-                        "#[cfg(test)]",  # 4
-                        "mod tests {",  # 5
-                        "    fn fmt_test() {",  # 6
-                        "        let _ = 2;",  # 7
-                        "    }",  # 8
-                        "}",  # 9
-                    ]
-                )
-                + "\n",
+                """\
+pub fn fmt_prod() {
+    let _ = 1;
+}
+#[cfg(test)]
+mod tests {
+    fn fmt_test() {
+        let _ = 2;
+    }
+}
+""",
                 encoding="utf-8",
             )
             reads_tests = src_dir / "reads_tests.rs"
@@ -480,18 +474,15 @@ end_of_record
             src_dir.mkdir(parents=True)
             prod_file = src_dir / "mod.rs"
             prod_file.write_text(
-                "\n".join(
-                    [
-                        "pub fn covered() -> i32 { 1 }",  # 1
-                        "pub fn uncovered() -> i32 { 2 }",  # 2
-                        "#[cfg(test)]",  # 3
-                        "mod tests {",  # 4
-                        "    fn t1() {}",  # 5
-                        "    fn t2() {}",  # 6
-                        "}",  # 7
-                    ]
-                )
-                + "\n",
+                """\
+pub fn covered() -> i32 { 1 }
+pub fn uncovered() -> i32 { 2 }
+#[cfg(test)]
+mod tests {
+    fn t1() {}
+    fn t2() {}
+}
+""",
                 encoding="utf-8",
             )
             # Raw functions: 3/4 (75%), but production functions: 1/2 (50%).
@@ -619,17 +610,14 @@ end_of_record
             src_dir.mkdir(parents=True)
             prod_file = src_dir / "mod.rs"
             prod_file.write_text(
-                "\n".join(
-                    [
-                        "pub fn helper<T>(x: T) -> T { x }",  # 1
-                        "pub fn unused() -> i32 { 0 }",  # 2
-                        "#[cfg(test)]",  # 3
-                        "mod tests {",  # 4
-                        "    fn t() { let _ = super::helper(1); }",  # 5
-                        "}",  # 6
-                    ]
-                )
-                + "\n",
+                """\
+pub fn helper<T>(x: T) -> T { x }
+pub fn unused() -> i32 { 0 }
+#[cfg(test)]
+mod tests {
+    fn t() { let _ = super::helper(1); }
+}
+""",
                 encoding="utf-8",
             )
             # Line 1 has 3 LLVM instantiations (unit-test crate hash covered,

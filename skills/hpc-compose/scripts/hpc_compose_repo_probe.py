@@ -7,10 +7,9 @@ import argparse
 import json
 import os
 import re
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Iterable
-
 
 SCHEMA_VERSION = 1
 MAX_FILES = 25_000
@@ -138,32 +137,32 @@ CONTENT_RULES = (
     ContentRule(
         "pytorch",
         "PyTorch training or inference",
-        re.compile(r"\b(?:import\s+torch|from\s+torch\b|pytorch\b|torchrun\b)", re.I),
+        re.compile(r"\b(?:import\s+torch|from\s+torch\b|pytorch\b|torchrun\b)", re.IGNORECASE),
     ),
-    ContentRule("deepspeed", "distributed DeepSpeed training", re.compile(r"\bdeepspeed\b", re.I)),
+    ContentRule("deepspeed", "distributed DeepSpeed training", re.compile(r"\bdeepspeed\b", re.IGNORECASE)),
     ContentRule(
         "accelerate",
         "distributed Hugging Face Accelerate training",
-        re.compile(r"\b(?:accelerate\s+launch|from\s+accelerate|import\s+accelerate)\b", re.I),
+        re.compile(r"\b(?:accelerate\s+launch|from\s+accelerate|import\s+accelerate)\b", re.IGNORECASE),
     ),
-    ContentRule("jax", "distributed JAX workload", re.compile(r"\b(?:import\s+jax|from\s+jax)\b", re.I)),
+    ContentRule("jax", "distributed JAX workload", re.compile(r"\b(?:import\s+jax|from\s+jax)\b", re.IGNORECASE)),
     ContentRule(
         "mpi",
         "multi-node MPI workload",
         re.compile(
             r"\b(?:from\s+mpi4py|import\s+mpi4py|mpirun|mpiexec|openmpi|pmix|srun\s+[^\n]*--mpi(?:=|\s))\b",
-            re.I,
+            re.IGNORECASE,
         ),
     ),
     ContentRule(
         "gpu",
         "GPU or CUDA workload",
-        re.compile(r"\b(?:cuda|nvidia-smi|nccl|gres\s*:\s*gpu|gpus?_per_node)\b", re.I),
+        re.compile(r"\b(?:cuda|nvidia-smi|nccl|gres\s*:\s*gpu|gpus?_per_node)\b", re.IGNORECASE),
     ),
-    ContentRule("redis", "multi-service application with Redis", re.compile(r"\bredis(?:-server)?\b", re.I)),
-    ContentRule("snakemake", "Snakemake workflow", re.compile(r"\bsnakemake\b", re.I)),
-    ContentRule("nextflow", "Nextflow workflow", re.compile(r"\bnextflow\b", re.I)),
-    ContentRule("vllm", "LLM serving with vLLM", re.compile(r"\bvllm\b", re.I)),
+    ContentRule("redis", "multi-service application with Redis", re.compile(r"\bredis(?:-server)?\b", re.IGNORECASE)),
+    ContentRule("snakemake", "Snakemake workflow", re.compile(r"\bsnakemake\b", re.IGNORECASE)),
+    ContentRule("nextflow", "Nextflow workflow", re.compile(r"\bnextflow\b", re.IGNORECASE)),
+    ContentRule("vllm", "LLM serving with vLLM", re.compile(r"\bvllm\b", re.IGNORECASE)),
 )
 
 
@@ -196,9 +195,7 @@ def is_sensitive_file(path: Path) -> bool:
     name = path.name.lower()
     return (
         name in SECRET_NAMES
-        or name.startswith(".env.")
-        or name.startswith("credentials.")
-        or name.startswith("secrets.")
+        or name.startswith((".env.", "credentials.", "secrets."))
         or path.suffix.lower() in {".key", ".pem", ".p12", ".pfx"}
     )
 

@@ -21,9 +21,9 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import itertools
 import json
 import os
-from pathlib import Path
 import random
 import re
 import shlex
@@ -32,7 +32,9 @@ import signal
 import subprocess
 import sys
 import time
-from typing import Any, Sequence
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 BENCHMARK_DIR = Path(__file__).resolve().parent
@@ -42,9 +44,9 @@ if str(SCRIPTS_DIR) not in sys.path:
 if str(BENCHMARK_DIR) not in sys.path:
     sys.path.insert(0, str(BENCHMARK_DIR))
 
-import eval_baselines  # noqa: E402
-import load_generators  # noqa: E402
-import verify_integrity  # noqa: E402
+import eval_baselines  # noqa: E402  # standalone scripts directory added to sys.path above
+import load_generators  # noqa: E402  # standalone benchmark directory added to sys.path above
+import verify_integrity  # noqa: E402  # standalone benchmark directory added to sys.path above
 
 _SUBMITTED_JOB_RE = re.compile(r"Submitted batch job\s+(\d+)")
 _TERMINAL_SLURM_STATES = (
@@ -444,13 +446,13 @@ def _inspect_gpu_jsonl_window(gpu_jsonl_path: Path) -> dict[str, Any]:
         raw_ts = row.get("sampled_at") or row.get("ts")
         if raw_ts is None:
             continue
-        ts = eval_baselines.parse_timestamp_seconds(str(raw_ts), naive_tz=dt.timezone.utc)
+        ts = eval_baselines.parse_timestamp_seconds(str(raw_ts), naive_tz=dt.UTC)
         if ts is not None:
             ts_vals.append(ts)
     unique_ts = sorted(set(ts_vals))
     if not unique_ts:
         return {"window_start_s": None, "window_end_s": None, "dt_mean_s": None, "dt_p95_s": None, "sample_ticks": 0}
-    dts = [b - a for a, b in zip(unique_ts, unique_ts[1:]) if b > a]
+    dts = [b - a for a, b in itertools.pairwise(unique_ts) if b > a]
     dt_mean = (sum(dts) / len(dts)) if dts else None
     dt_p95 = load_generators.percentile(dts, 95.0) if dts else None
     return {
@@ -543,7 +545,7 @@ def collect_and_score_trial_outputs(
     blackout_observed_in_manual: bool | None = None
     manual_csv = t_dir / "manual.csv"
     if manual_csv.is_file() and manual_csv.stat().st_size > 0:
-        samples = eval_baselines.load_nvidia_smi_csv(manual_csv, naive_tz=dt.timezone.utc)
+        samples = eval_baselines.load_nvidia_smi_csv(manual_csv, naive_tz=dt.UTC)
         if win_start is not None and win_end is not None:
             clipped = [s for s in samples if win_start - 1.0 <= s.ts <= win_end + 1.0]
             if len(clipped) >= 2:

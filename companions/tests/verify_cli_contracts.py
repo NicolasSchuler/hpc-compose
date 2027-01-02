@@ -2,7 +2,6 @@
 
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
@@ -10,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPANIONS = ROOT / "companions"
@@ -39,6 +38,7 @@ def run(project, *argv, stdin=None):
         text=True,
         capture_output=True,
         timeout=30,
+        check=False,
     )
     assert CANARY not in result.stdout + result.stderr, argv
     assert result.returncode == 0, (argv, result.stderr)
@@ -59,8 +59,13 @@ def write_job(
     jobs.mkdir(parents=True, exist_ok=True)
     runtime = root / job
     runtime.mkdir()
-    state = dict(backend=backend, job_status="COMPLETED", services=[],
-                 job_exit_code=0, job_finished_at=submitted_at + 1000)
+    state = {
+        "backend": backend,
+        "job_status": "COMPLETED",
+        "services": [],
+        "job_exit_code": 0,
+        "job_finished_at": submitted_at + 1000,
+    }
     (runtime / "state.json").write_text(json.dumps(state))
     if events is not None:
         (runtime / "events.jsonl").write_text(
@@ -70,13 +75,19 @@ def write_job(
         host = {"schema_version": 1, "gpus": [{"name": gpu}]}
         (runtime / "host.json").write_text(json.dumps(host))
     source = project if backend == "local" else Path("/project")
-    record = dict(
-        schema_version=3, backend=backend, kind="main", job_id=job,
-        submitted_at=submitted_at, compose_file=str(source / "train.yaml"),
-        submit_dir=str(source), batch_log=str(source / "batch.log"),
-        script_path=str(source / "script.sh"), cache_dir=str(source / "cache"),
-        service_logs={},
-    )
+    record = {
+        "schema_version": 3,
+        "backend": backend,
+        "kind": "main",
+        "job_id": job,
+        "submitted_at": submitted_at,
+        "compose_file": str(source / "train.yaml"),
+        "submit_dir": str(source),
+        "batch_log": str(source / "batch.log"),
+        "script_path": str(source / "script.sh"),
+        "cache_dir": str(source / "cache"),
+        "service_logs": {},
+    }
     if backend == "local" or canary_suffix is not None:
         tag = f"{CANARY}{canary_suffix or ''}"
         if backend == "local":

@@ -17,9 +17,9 @@ import argparse
 import html
 import json
 import math
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
-
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TOKENS_PATH = REPO_ROOT / "schema" / "design-tokens.json"
@@ -144,9 +144,11 @@ def render_phase_breakdown_svg(data: dict[str, Any], *, tokens_path: Path = DEFA
     ]
 
     out: list[str] = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{int(width)}" height="{int(height)}" '
-        f'viewBox="0 0 {int(width)} {int(height)}" role="img" '
-        f'aria-label="Phase-attributed GPU wall time and whole-job versus eval-only energy per sample">',
+        (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{int(width)}" height="{int(height)}" '
+            f'viewBox="0 0 {int(width)} {int(height)}" role="img" '
+            f'aria-label="Phase-attributed GPU wall time and whole-job versus eval-only energy per sample">'
+        ),
         "  <defs>",
         '    <pattern id="unattr-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">',
         f'      <rect width="6" height="6" fill="{pal["unattributed_bg"]}"/>',
@@ -154,10 +156,14 @@ def render_phase_breakdown_svg(data: dict[str, Any], *, tokens_path: Path = DEFA
         "    </pattern>",
         "  </defs>",
         f'  <rect x="0" y="0" width="{int(width)}" height="{int(height)}" fill="{pal["bg"]}"/>',
-        f'  <text x="12" y="17" font-family="{pal["font_sans"]}" font-size="11.5" font-weight="650" '
-        f'fill="{pal["text_primary"]}">Phase-Attributed GPU Wall Time &amp; Efficiency</text>',
-        f'  <text x="12" y="29" font-family="{pal["font_sans"]}" font-size="8.5" '
-        f'fill="{pal["text_secondary"]}">{html.escape(subtitle)}</text>',
+        (
+            f'  <text x="12" y="17" font-family="{pal["font_sans"]}" font-size="11.5" font-weight="650" '
+            f'fill="{pal["text_primary"]}">Phase-Attributed GPU Wall Time &amp; Efficiency</text>'
+        ),
+        (
+            f'  <text x="12" y="29" font-family="{pal["font_sans"]}" font-size="8.5" '
+            f'fill="{pal["text_secondary"]}">{html.escape(subtitle)}</text>'
+        ),
     ]
 
     # Compact 2x3 legend
@@ -183,7 +189,7 @@ def render_phase_breakdown_svg(data: dict[str, Any], *, tokens_path: Path = DEFA
         out.append(f'  <line x1="{pad_l:.1f}" y1="{yy:.1f}" x2="{width - pad_r:.1f}" y2="{yy:.1f}" stroke="{stroke}" stroke-width="{sw}"/>')
         out.append(
             f'  <text x="{pad_l - 6.0:.1f}" y="{yy + 3.0:.1f}" text-anchor="end" '
-            f'font-family="{pal["font_mono"]}" font-size="8.0" fill="{pal["text_secondary"]}">{int(round(val))}</text>'
+            f'font-family="{pal["font_mono"]}" font-size="8.0" fill="{pal["text_secondary"]}">{round(val)}</text>'
         )
 
     # Y-axis title
@@ -197,7 +203,7 @@ def render_phase_breakdown_svg(data: dict[str, Any], *, tokens_path: Path = DEFA
     # Stacked bars + data-accurate 95% CI whiskers (only drawn geometrically when >= 3 px tall
     # so sub-pixel CIs do not merge into a smudge on top of the teardown segment; exact ±CI is
     # always printed above each bar).
-    for (tier, mode, short_lbl), bx in zip(bars_spec, bar_xs):
+    for (tier, mode, short_lbl), bx in zip(bars_spec, bar_xs, strict=True):
         cell = cell_map.get((tier, mode))
         cx = bx + bar_w / 2.0
         if cell:
@@ -276,7 +282,7 @@ def render_phase_breakdown_svg(data: dict[str, Any], *, tokens_path: Path = DEFA
         m = float(stat["mean"])
         hw = stat.get("half_width")
         if hw is not None and float(hw) > 0.0 and stat.get("interval_kind") == "t_ci95":
-            hw_r = max(1, int(round(float(hw))))
+            hw_r = max(1, round(float(hw)))
             return f"{m:.0f}±{hw_r}"
         return f"{m:.0f}"
 

@@ -143,13 +143,13 @@ def main() -> int:
         except OSError:
             pass
 
-    sink = sys.stdout.buffer if args.out == "-" else open(args.out, "wb")
-    try:
-        sink.write(bytes(captured))
-        sink.flush()
-    finally:
-        if sink is not sys.stdout.buffer:
-            sink.close()
+    if args.out == "-":
+        sys.stdout.buffer.write(bytes(captured))
+        sys.stdout.buffer.flush()
+    else:
+        with open(args.out, "wb") as sink:
+            sink.write(bytes(captured))
+            sink.flush()
 
     if timed_out:
         return 124

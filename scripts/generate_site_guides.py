@@ -11,7 +11,6 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
-
 ROOT = Path(__file__).resolve().parents[1]
 FACTS_DIR = ROOT / "docs" / "site-guides" / "sites"
 TEMPLATE_PATH = ROOT / "docs" / "site-guides" / "template.md"
