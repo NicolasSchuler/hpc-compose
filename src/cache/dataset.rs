@@ -158,6 +158,17 @@ pub fn parse_hf_uri(raw: &str, kind: StagedInputKind) -> Result<HfArtifactRef> {
     })
 }
 
+/// Target directory expression emitted into a cluster-side HuggingFace
+/// staging script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StageTarget<'a> {
+    /// A literal host filesystem path that will be shell-single-quoted.
+    LiteralPath(&'a str),
+    /// An already-quoted Bash expression (for example `"$CACHE_ROOT/models/<key>"`)
+    /// embedded directly without additional single-quoting.
+    ShellExpr(&'a str),
+}
+
 /// Renders the guarded, cluster-side `huggingface-cli download` shell step for a
 /// parsed reference, fetching into `dest` (the content-addressed directory on
 /// the shared filesystem).
@@ -172,6 +183,18 @@ pub fn parse_hf_uri(raw: &str, kind: StagedInputKind) -> Result<HfArtifactRef> {
 /// from the job's runtime environment by `huggingface-cli` itself.
 #[must_use]
 pub fn render_hf_stage_command(reference: &HfArtifactRef, dest: &str, cli_bin: &str) -> String {
+    render_hf_stage_command_for_target(reference, StageTarget::LiteralPath(dest), cli_bin)
+}
+
+/// Renders the guarded, cluster-side `huggingface-cli download` shell step for a
+/// parsed reference targeting either a literal path or a pre-quoted shell
+/// expression.
+#[must_use]
+pub(crate) fn render_hf_stage_command_for_target(
+    reference: &HfArtifactRef,
+    target: StageTarget<'_>,
+    cli_bin: &str,
+) -> String {
     let repo_type_flag = match reference.kind {
         StagedInputKind::Dataset => " --repo-type dataset",
         // hf:// staging only ever produces Model/Dataset; Source never reaches
@@ -181,7 +204,10 @@ pub fn render_hf_stage_command(reference: &HfArtifactRef, dest: &str, cli_bin: &
     let bin = shell_single_quote(cli_bin);
     let repo = shell_single_quote(&reference.repo);
     let revision = shell_single_quote(&reference.revision);
-    let target = shell_single_quote(dest);
+    let target = match target {
+        StageTarget::LiteralPath(dest) => shell_single_quote(dest),
+        StageTarget::ShellExpr(expr) => expr.to_string(),
+    };
     let marker = shell_single_quote(HF_COMPLETE_MARKER);
 
     let kind_word = match reference.kind {
@@ -617,5 +643,24 @@ mod tests {
             "model staged under models/ segment"
         );
         assert!(sidecar_manifest_path_for_suffix(&dir, "model").is_file());
+    }
+
+    #[test]
+    fn render_hf_stage_command_for_target_supports_shell_expressions_without_extra_quoting() {
+        let model = HfArtifactRef {
+            repo: "org/model".into(),
+            revision: "abc1234".into(),
+            kind: StagedInputKind::Model,
+        };
+        let rendered = render_hf_stage_command_for_target(
+            &model,
+            StageTarget::ShellExpr("\"$CACHE_ROOT/models/0123456789abcdef\""),
+            "hf-cli",
+        );
+        assert!(rendered.starts_with(
+            "echo 'Staging in HuggingFace model' 'org/model'@'abc1234' '->' \"$CACHE_ROOT/models/0123456789abcdef\"\n"
+        ));
+        assert!(rendered.contains("HF_STAGE_TARGET=\"$CACHE_ROOT/models/0123456789abcdef\"\n"));
+        assert!(!rendered.contains("'$CACHE_ROOT"));
     }
 }

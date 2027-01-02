@@ -6,7 +6,7 @@ use super::distributed::{
 };
 use super::hooks::{
     container_hook_file_body, container_wrapper_body, hook_event_label, hook_file_name,
-    host_hook_file_body, push_hook_file,
+    host_hook_file_body, push_guarded_hook_file,
 };
 use super::options::RenderOptions;
 use super::software_env::{render_apply_software_env, software_env_export_names};
@@ -137,18 +137,6 @@ fn collect_extra_container_env(
         );
     }
     extra_container_env
-}
-
-fn push_guarded_hook_file(out: &mut String, target_expr: &str, delimiter_base: &str, body: &str) {
-    let mut rendered = String::new();
-    push_hook_file(&mut rendered, target_expr, delimiter_base, body);
-    if let Some((first_line, rest)) = rendered.split_once('\n') {
-        out.push_str(first_line);
-        out.push_str(" || return $?\n");
-        out.push_str(rest);
-    } else {
-        out.push_str(&rendered);
-    }
 }
 
 fn render_service_hooks_setup(

@@ -64,14 +64,16 @@ pub(super) fn hook_file_name(service_id: &str, suffix: &str) -> String {
     format!("{service_id}.{suffix}.sh")
 }
 
-pub(super) fn push_hook_file(
+pub(super) fn push_guarded_hook_file(
     out: &mut String,
     target_expr: &str,
     delimiter_base: &str,
     body: &str,
 ) {
     let delimiter = heredoc_delimiter(delimiter_base, body);
-    out.push_str(&format!("  cat > {target_expr} <<'{delimiter}'\n"));
+    out.push_str(&format!(
+        "  cat > {target_expr} <<'{delimiter}' || return $?\n"
+    ));
     out.push_str(body);
     if !body.ends_with('\n') {
         out.push('\n');
@@ -160,5 +162,31 @@ pub(super) fn hook_event_label(event: ServiceHookEvent) -> &'static str {
     match event {
         ServiceHookEvent::Restart => "restart",
         ServiceHookEvent::WindowExhausted => "window_exhausted",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_guarded_hook_file_emits_return_guard_and_avoids_delimiter_collision() {
+        let mut out = String::new();
+        push_guarded_hook_file(
+            &mut out,
+            "\"$HOOKS_DIR/app.sh\"",
+            "EOF_HOOK",
+            "echo start\nEOF_HOOK\necho end",
+        );
+        assert_eq!(
+            out,
+            concat!(
+                "  cat > \"$HOOKS_DIR/app.sh\" <<'EOF_HOOK_1' || return $?\n",
+                "echo start\n",
+                "EOF_HOOK\n",
+                "echo end\n",
+                "EOF_HOOK_1\n",
+            )
+        );
     }
 }

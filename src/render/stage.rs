@@ -2,7 +2,9 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use super::text::{bash_array_literal, job_path_word};
-use crate::cache::dataset::{HfArtifactRef, render_hf_stage_command, staged_input_dir};
+use crate::cache::dataset::{
+    HfArtifactRef, StageTarget, render_hf_stage_command_for_target, staged_input_dir,
+};
 use crate::runtime_plan::RuntimePlan;
 use crate::spec::{ScratchScope, StageInConfig, StageMode, StageOutWhen};
 
@@ -321,23 +323,18 @@ pub(super) fn render_hf_stage_in(out: &mut String, plan: &RuntimePlan, huggingfa
         let command = if plan.cache_dir.is_relative() {
             let rel_subpath = staged_input_dir(Path::new(""), reference.kind, &key);
             let runtime_target = format!("\"$CACHE_ROOT/{}\"", rel_subpath.to_string_lossy());
-            let placeholder = "__HPC_COMPOSE_HF_STAGE_TARGET__";
-            let rendered = render_hf_stage_command(&reference, placeholder, huggingface_cli_bin);
-            let quoted_placeholder = format!("'{placeholder}'");
-            rendered
-                .replacen(
-                    &format!("'->' {quoted_placeholder}\n"),
-                    &format!("'->' {runtime_target}\n"),
-                    1,
-                )
-                .replacen(
-                    &format!("HF_STAGE_TARGET={quoted_placeholder}\n"),
-                    &format!("HF_STAGE_TARGET={runtime_target}\n"),
-                    1,
-                )
+            render_hf_stage_command_for_target(
+                &reference,
+                StageTarget::ShellExpr(&runtime_target),
+                huggingface_cli_bin,
+            )
         } else {
             let cas_dir = staged_input_dir(&plan.cache_dir, reference.kind, &key);
-            render_hf_stage_command(&reference, &cas_dir.to_string_lossy(), huggingface_cli_bin)
+            render_hf_stage_command_for_target(
+                &reference,
+                StageTarget::LiteralPath(&cas_dir.to_string_lossy()),
+                huggingface_cli_bin,
+            )
         };
         for line in command.lines() {
             out.push_str("  ");
