@@ -1071,6 +1071,24 @@
             "condition"
           ],
           "type": "object"
+        },
+        {
+          "description": "Insert `slurm.complete_on: <service>` so persistent companion services\nstop cleanly once the unambiguous driving client finishes.",
+          "properties": {
+            "kind": {
+              "const": "complete_on",
+              "type": "string"
+            },
+            "service": {
+              "description": "Driving client service name to write under `slurm.complete_on`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "service"
+          ],
+          "type": "object"
         }
       ]
     }

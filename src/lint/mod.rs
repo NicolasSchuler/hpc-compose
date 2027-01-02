@@ -342,26 +342,40 @@ fn lint_missing_complete_on(runtime_plan: &RuntimePlan, findings: &mut Vec<LintF
     let servers = info.servers_label();
     let clients = info.clients_label();
     let wait_clause = info.wait_clause();
-    let recommendation = match info.unambiguous_driver.as_deref() {
-        Some(driver) => format!(
-            "Add `slurm.complete_on: {driver}` so the supervisor stops persistent companion service(s) once '{driver}' finishes. `lint --fix` can write this for you."
-        ),
-        None => format!(
-            "Add `slurm.complete_on: [{}]` (or list the driving client service(s)) so the allocation ends cleanly once the client finishes.",
-            info.sink_services.join(", ")
-        ),
-    };
+    let message = format!(
+        "{servers} defines a readiness probe with service_healthy dependent(s) and no slurm.complete_on; after {clients} finishes, the allocation will keep running {wait_clause}"
+    );
     let service =
         (info.persistent_services.len() == 1).then(|| info.persistent_services[0].clone());
-    findings.push(LintFinding::from_rule(
-        RULE_HPC020,
-        format!(
-            "{servers} defines a readiness probe with service_healthy dependent(s) and no slurm.complete_on; after {clients} finishes, the allocation will keep running {wait_clause}"
-        ),
-        service,
-        Some("slurm.complete_on".to_string()),
-        Some(recommendation),
-    ));
+    let finding = match info.unambiguous_driver {
+        Some(driver) => {
+            let recommendation = format!(
+                "Add `slurm.complete_on: {driver}` so the supervisor stops persistent companion service(s) once '{driver}' finishes. `lint --fix` can write this for you."
+            );
+            LintFinding::from_rule_with_fix(
+                RULE_HPC020,
+                message,
+                service,
+                Some("slurm.complete_on".to_string()),
+                recommendation,
+                SuggestedFix::CompleteOn { service: driver },
+            )
+        }
+        None => {
+            let recommendation = format!(
+                "Add `slurm.complete_on: [{}]` (or list the driving client service(s)) so the allocation ends cleanly once the client finishes.",
+                info.sink_services.join(", ")
+            );
+            LintFinding::from_rule(
+                RULE_HPC020,
+                message,
+                service,
+                Some("slurm.complete_on".to_string()),
+                Some(recommendation),
+            )
+        }
+    };
+    findings.push(finding);
 }
 
 /// Estimates the rendered Slurm batch script byte size without invoking the
@@ -2449,8 +2463,13 @@ services:
             analysis
                 .findings
                 .iter()
-                .any(|f| f.code == RULE_HPC020.code && f.message.contains("services '")),
-            "expected multi-server HPC020 label: {:?}",
+                .any(|f| f.code == RULE_HPC020.code
+                    && f.message.contains("services '")
+                    && f.fix
+                        == Some(SuggestedFix::CompleteOn {
+                            service: "worker".to_string(),
+                        })),
+            "expected multi-server HPC020 label with CompleteOn fix: {:?}",
             analysis.findings
         );
         assert!(
@@ -2476,6 +2495,22 @@ services:
             });
         }
         assert!(detect_missing_complete_on(&no_sink).is_none());
+
+        // Ambiguous multi-sink workflow emits HPC020 with fix: None.
+        let mut multi_sink = runtime_plan.clone();
+        let mut second_worker = multi_sink
+            .ordered_services
+            .iter()
+            .find(|svc| svc.name == "worker")
+            .expect("worker")
+            .clone();
+        second_worker.name = "worker_b".to_string();
+        multi_sink.ordered_services.push(second_worker);
+        let mut multi_sink_findings = Vec::new();
+        lint_missing_complete_on(&multi_sink, &mut multi_sink_findings);
+        assert_eq!(multi_sink_findings.len(), 1);
+        assert_eq!(multi_sink_findings[0].code, RULE_HPC020.code);
+        assert_eq!(multi_sink_findings[0].fix, None);
     }
 
     #[test]

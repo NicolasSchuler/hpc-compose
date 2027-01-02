@@ -1,12 +1,13 @@
 //! Surgical, comment-preserving rewrites for `lint --fix`.
 //!
 //! The editor works line-by-line so that every byte outside the rewritten
-//! `depends_on` block is preserved verbatim, including comments, blank lines,
-//! and author formatting. A safety gate re-parses the result before any file
-//! is written, so a botched rewrite never reaches disk.
+//! block is preserved verbatim, including comments, blank lines, and author
+//! formatting. A safety gate re-parses the result before any file is written,
+//! so a botched rewrite never reaches disk.
 //!
-//! Only `depends_on` edges are auto-fixable today. Path-related findings are
-//! advisory (see `src/lint/mod.rs`).
+//! Implicit `depends_on` edges (`HPC006`) and unambiguous `slurm.complete_on`
+//! insertions (`HPC020`) are auto-fixable via [`SuggestedFix`]. Other findings
+//! (including path-related findings) stay advisory (see `src/lint/mod.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -16,7 +17,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::findings::{RULE_HPC006, RULE_HPC020};
-use crate::lint::{LintFinding, SuggestedFix, detect_missing_complete_on};
+use crate::lint::{LintFinding, SuggestedFix};
 use crate::planner::Plan;
 use crate::runtime_plan::RuntimePlan;
 use crate::spec::{ComposeSpec, DependsOnSpec, upgrade_v1_authoring_yaml_value};
@@ -50,21 +51,49 @@ pub(crate) fn restrict_fixes_to_leaf_source(
 
     let mut local_candidates: Vec<(usize, String, String, String)> = Vec::new();
     for (idx, finding) in findings.iter_mut().enumerate() {
-        let Some(SuggestedFix::DependsOnCondition {
-            service,
-            dependency,
-            condition,
-        }) = &finding.fix
-        else {
-            continue;
-        };
-        let status = source_fixability(&source, service, dependency)?;
-        let service_name = service.clone();
-        match status {
-            SourceFixability::Local => {
-                local_candidates.push((idx, service_name, dependency.clone(), condition.clone()));
+        match &finding.fix {
+            Some(SuggestedFix::DependsOnCondition {
+                service,
+                dependency,
+                condition,
+            }) => {
+                let status = source_fixability(&source, service, dependency)?;
+                let service_name = service.clone();
+                match status {
+                    SourceFixability::Local => {
+                        local_candidates.push((
+                            idx,
+                            service_name,
+                            dependency.clone(),
+                            condition.clone(),
+                        ));
+                    }
+                    other => apply_non_fixable_status(finding, &service_name, other),
+                }
             }
-            other => apply_non_fixable_status(finding, &service_name, other),
+            Some(SuggestedFix::CompleteOn { service }) => {
+                let driver = service.clone();
+                let rewrite_valid = rewrite_slurm_complete_on(text, &driver)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|outcome| {
+                        validate_rewrite_with_complete_on(
+                            path,
+                            &outcome.new_text,
+                            plan,
+                            vars,
+                            Some(&driver),
+                        )
+                        .is_ok()
+                    });
+                if !rewrite_valid {
+                    finding.fix = None;
+                    finding.recommendation = Some(format!(
+                        "Add `slurm.complete_on: {driver}` so the supervisor stops persistent companion service(s) once '{driver}' finishes; lint --fix cannot safely rewrite this slurm block automatically."
+                    ));
+                }
+            }
+            None => {}
         }
     }
 
@@ -415,23 +444,8 @@ fn source_fixability(
     Ok(SourceFixability::Local)
 }
 
-/// A planned source-level edit that `lint --fix` can apply to the leaf compose
-/// file (covers both `HPC006` implicit `depends_on` edges and unambiguous
-/// `HPC020` `slurm.complete_on` insertions).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum LintFixAction {
-    /// Make an implicit `depends_on` condition explicit (`HPC006`).
-    DependsOnCondition {
-        service: String,
-        dependency: String,
-        condition: String,
-    },
-    /// Insert `slurm.complete_on: <service>` for an unambiguous server + client spec (`HPC020`).
-    CompleteOn { service: String },
-}
-
-/// Plans all safe, leaf-local fixes for `findings`, returning the ordered fix
-/// actions and the finding indices that are fixable.
+/// Plans all safe, leaf-local fixes for `findings`, returning the ordered
+/// [`SuggestedFix`] actions and the finding indices that are fixable.
 ///
 /// # Errors
 ///
@@ -440,42 +454,19 @@ pub(crate) fn plan_leaf_fixes(
     path: &Path,
     text: &str,
     plan: &Plan,
-    runtime_plan: &RuntimePlan,
+    _runtime_plan: &RuntimePlan,
     vars: &BTreeMap<String, String>,
     findings: &mut [LintFinding],
-) -> Result<(Vec<LintFixAction>, BTreeSet<usize>)> {
+) -> Result<(Vec<SuggestedFix>, BTreeSet<usize>)> {
     restrict_fixes_to_leaf_source(path, text, plan, vars, findings)?;
     let mut actions = Vec::new();
     let mut fixable_indices = BTreeSet::new();
 
     for (idx, finding) in findings.iter().enumerate() {
-        if let Some(SuggestedFix::DependsOnCondition {
-            service,
-            dependency,
-            condition,
-        }) = &finding.fix
-        {
+        if let Some(fix) = &finding.fix {
             fixable_indices.insert(idx);
-            actions.push(LintFixAction::DependsOnCondition {
-                service: service.clone(),
-                dependency: dependency.clone(),
-                condition: condition.clone(),
-            });
+            actions.push(fix.clone());
         }
-    }
-
-    if let Some((idx, _)) = findings
-        .iter()
-        .enumerate()
-        .find(|(_, finding)| finding.code == RULE_HPC020.code)
-        && let Some(driver) =
-            detect_missing_complete_on(runtime_plan).and_then(|info| info.unambiguous_driver)
-        && let Ok(Some(outcome)) = rewrite_slurm_complete_on(text, &driver)
-        && validate_rewrite_with_complete_on(path, &outcome.new_text, plan, vars, Some(&driver))
-            .is_ok()
-    {
-        fixable_indices.insert(idx);
-        actions.push(LintFixAction::CompleteOn { service: driver });
     }
 
     Ok((actions, fixable_indices))
@@ -566,25 +557,11 @@ pub(crate) struct AppliedFix {
 /// to produce a valid rewrite.
 #[cfg(test)]
 pub(crate) fn apply_fixes(text: &str, fixes: &[SuggestedFix]) -> Result<(String, Vec<AppliedFix>)> {
-    let actions: Vec<LintFixAction> = fixes
-        .iter()
-        .map(|fix| match fix {
-            SuggestedFix::DependsOnCondition {
-                service,
-                dependency,
-                condition,
-            } => LintFixAction::DependsOnCondition {
-                service: service.clone(),
-                dependency: dependency.clone(),
-                condition: condition.clone(),
-            },
-        })
-        .collect();
-    apply_fix_actions(text, &actions)
+    apply_fix_actions(text, fixes)
 }
 
-/// Applies every planned [`LintFixAction`] to *text* sequentially, returning
-/// the rewritten text and a description of each applied fix.
+/// Applies every planned [`SuggestedFix`] to *text* sequentially, returning the
+/// rewritten text and a description of each applied fix.
 ///
 /// Each individual rewrite is idempotent, so overlapping fixes (for example
 /// multiple implicit edges inside one list-form `depends_on`) collapse
@@ -597,13 +574,13 @@ pub(crate) fn apply_fixes(text: &str, fixes: &[SuggestedFix]) -> Result<(String,
 /// to produce a valid rewrite.
 pub(crate) fn apply_fix_actions(
     text: &str,
-    actions: &[LintFixAction],
+    actions: &[SuggestedFix],
 ) -> Result<(String, Vec<AppliedFix>)> {
     let mut current = text.to_string();
     let mut applied = Vec::new();
     for action in actions {
         match action {
-            LintFixAction::DependsOnCondition {
+            SuggestedFix::DependsOnCondition {
                 service,
                 dependency,
                 condition,
@@ -621,7 +598,7 @@ pub(crate) fn apply_fix_actions(
                 }
                 None => { /* already explicit; idempotent no-op */ }
             },
-            LintFixAction::CompleteOn { service } => {
+            SuggestedFix::CompleteOn { service } => {
                 if let Some(outcome) = rewrite_slurm_complete_on(&current, service)? {
                     current = outcome.new_text;
                     applied.push(AppliedFix {
@@ -2704,6 +2681,124 @@ services:
         // Empty source errors cleanly.
         let err_empty = rewrite_slurm_complete_on("", "driver").expect_err("empty source");
         assert!(err_empty.to_string().contains("compose source is empty"));
+    }
+
+    #[test]
+    fn plan_leaf_fixes_uses_suggested_fix_complete_on_and_clears_unrewritable_flow_slurm() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let vars = BTreeMap::new();
+
+        // Block-style slurm: keeps SuggestedFix::CompleteOn and applies cleanly.
+        let block_path = tmp.path().join("block.yaml");
+        let block_yaml = r#"slurm:
+  time: "00:10:00"
+services:
+  server:
+    image: python:3.11-slim
+    command: python -m http.server 8000
+    readiness:
+      type: tcp
+      port: 8000
+  client:
+    image: python:3.11-slim
+    depends_on:
+      server:
+        condition: service_healthy
+    command: python -c "print('done')"
+"#;
+        fs::write(&block_path, block_yaml).expect("write block");
+        let spec =
+            ComposeSpec::load_with_interpolation_vars_from_str(&block_path, block_yaml, &vars)
+                .expect("load block");
+        let plan = crate::planner::build_plan(&block_path, spec).expect("plan");
+        let runtime_plan = crate::runtime_plan::build_runtime_plan(&plan);
+        let mut analysis =
+            crate::lint::analyze_plan_with_raw_spec(&plan, &runtime_plan, None, None);
+
+        let (actions, indices) = plan_leaf_fixes(
+            &block_path,
+            block_yaml,
+            &plan,
+            &runtime_plan,
+            &vars,
+            &mut analysis.findings,
+        )
+        .expect("plan block fixes");
+        assert_eq!(
+            actions,
+            vec![SuggestedFix::CompleteOn {
+                service: "client".to_string(),
+            }]
+        );
+        assert_eq!(indices.len(), 1);
+        let hpc020 = analysis
+            .findings
+            .iter()
+            .find(|f| f.code == RULE_HPC020.code)
+            .expect("HPC020");
+        assert_eq!(
+            hpc020.fix,
+            Some(SuggestedFix::CompleteOn {
+                service: "client".to_string(),
+            })
+        );
+        let (rewritten, applied) = apply_fix_actions(block_yaml, &actions).expect("apply");
+        assert!(rewritten.contains("  complete_on: client\n"));
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].code, RULE_HPC020.code);
+
+        // Inline flow `slurm: { ... }` cannot be rewritten safely -> fix cleared and recommendation updated.
+        let flow_path = tmp.path().join("flow.yaml");
+        let flow_yaml = r#"slurm: {time: "00:10:00"}
+services:
+  server:
+    image: python:3.11-slim
+    command: python -m http.server 8000
+    readiness:
+      type: tcp
+      port: 8000
+  client:
+    image: python:3.11-slim
+    depends_on:
+      server:
+        condition: service_healthy
+    command: python -c "print('done')"
+"#;
+        fs::write(&flow_path, flow_yaml).expect("write flow");
+        let flow_spec =
+            ComposeSpec::load_with_interpolation_vars_from_str(&flow_path, flow_yaml, &vars)
+                .expect("load flow");
+        let flow_plan = crate::planner::build_plan(&flow_path, flow_spec).expect("plan flow");
+        let flow_runtime = crate::runtime_plan::build_runtime_plan(&flow_plan);
+        let mut flow_analysis =
+            crate::lint::analyze_plan_with_raw_spec(&flow_plan, &flow_runtime, None, None);
+
+        let (flow_actions, flow_indices) = plan_leaf_fixes(
+            &flow_path,
+            flow_yaml,
+            &flow_plan,
+            &flow_runtime,
+            &vars,
+            &mut flow_analysis.findings,
+        )
+        .expect("plan flow fixes");
+        assert!(flow_actions.is_empty());
+        assert!(flow_indices.is_empty());
+        let flow_hpc020 = flow_analysis
+            .findings
+            .iter()
+            .find(|f| f.code == RULE_HPC020.code)
+            .expect("flow HPC020");
+        assert_eq!(flow_hpc020.fix, None);
+        assert!(
+            flow_hpc020
+                .recommendation
+                .as_deref()
+                .is_some_and(|r| !r.contains("can write this for you")
+                    && r.contains("cannot safely rewrite")),
+            "{:?}",
+            flow_hpc020.recommendation
+        );
     }
 
     #[test]

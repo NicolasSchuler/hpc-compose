@@ -25,151 +25,52 @@ pub(crate) struct LintRuleMeta {
     pub(crate) level: FindingSeverity,
     /// Short human-readable rule title.
     pub(crate) title: &'static str,
+    /// Prevents external modules from constructing unregistered rule metadata.
+    _sealed: (),
 }
 
-pub(crate) const RULE_HPC001: LintRuleMeta = LintRuleMeta {
-    code: "HPC001",
-    level: FindingSeverity::Warning,
-    title: "depends_on uses service_started instead of readiness",
-};
-pub(crate) const RULE_HPC002: LintRuleMeta = LintRuleMeta {
-    code: "HPC002",
-    level: FindingSeverity::Warning,
-    title: "memory-per-CPU ratio outside expected band",
-};
-pub(crate) const RULE_HPC003: LintRuleMeta = LintRuleMeta {
-    code: "HPC003",
-    level: FindingSeverity::Warning,
-    title: "failure_policy ignore with writable shared state",
-};
-pub(crate) const RULE_HPC004: LintRuleMeta = LintRuleMeta {
-    code: "HPC004",
-    level: FindingSeverity::Warning,
-    title: "slurm.cache_dir resolves under a node-local path",
-};
-pub(crate) const RULE_HPC005: LintRuleMeta = LintRuleMeta {
-    code: "HPC005",
-    level: FindingSeverity::Warning,
-    title: "service volume host path resolves under a node-local path",
-};
-pub(crate) const RULE_HPC006: LintRuleMeta = LintRuleMeta {
-    code: "HPC006",
-    level: FindingSeverity::Warning,
-    title: "implicit depends_on condition",
-};
-pub(crate) const RULE_HPC007: LintRuleMeta = LintRuleMeta {
-    code: "HPC007",
-    level: FindingSeverity::Warning,
-    title: "mutable or missing container image tag",
-};
-pub(crate) const RULE_HPC008: LintRuleMeta = LintRuleMeta {
-    code: "HPC008",
-    level: FindingSeverity::Warning,
-    title: "ntasks exceeds nodes * ntasks_per_node",
-};
-pub(crate) const RULE_HPC009: LintRuleMeta = LintRuleMeta {
-    code: "HPC009",
-    level: FindingSeverity::Warning,
-    title: "bare memory value without unit suffix",
-};
-pub(crate) const RULE_HPC010: LintRuleMeta = LintRuleMeta {
-    code: "HPC010",
-    level: FindingSeverity::Warning,
-    title: "concurrent CPU requests exceed allocation budget",
-};
-pub(crate) const RULE_HPC011: LintRuleMeta = LintRuleMeta {
-    code: "HPC011",
-    level: FindingSeverity::Warning,
-    title: "concurrent GPU requests exceed allocation budget",
-};
-pub(crate) const RULE_HPC012: LintRuleMeta = LintRuleMeta {
-    code: "HPC012",
-    level: FindingSeverity::Warning,
-    title: "OMP_NUM_THREADS exceeds service cpus_per_task",
-};
-pub(crate) const RULE_HPC013: LintRuleMeta = LintRuleMeta {
-    code: "HPC013",
-    level: FindingSeverity::Warning,
-    title: "service_healthy depends on fixed sleep readiness",
-};
-pub(crate) const RULE_HPC014: LintRuleMeta = LintRuleMeta {
-    code: "HPC014",
-    level: FindingSeverity::Warning,
-    title: "SBATCH_* environment variable overrides spec resources",
-};
-pub(crate) const RULE_HPC015: LintRuleMeta = LintRuleMeta {
-    code: "HPC015",
-    level: FindingSeverity::Warning,
-    title: "multi-node metrics sampling approaches Slurm MaxStepCount",
-};
-pub(crate) const RULE_HPC016: LintRuleMeta = LintRuleMeta {
-    code: "HPC016",
-    level: FindingSeverity::Warning,
-    title: "log phase trigger targets potentially block-buffered stdout",
-};
-pub(crate) const RULE_HPC017: LintRuleMeta = LintRuleMeta {
-    code: "HPC017",
-    level: FindingSeverity::Warning,
-    title: "hardcoded plaintext credential in compose spec",
-};
-pub(crate) const RULE_HPC018: LintRuleMeta = LintRuleMeta {
-    code: "HPC018",
-    level: FindingSeverity::Warning,
-    title: "double-dollar variable inside uninterpolated script block",
-};
-pub(crate) const RULE_HPC019: LintRuleMeta = LintRuleMeta {
-    code: "HPC019",
-    level: FindingSeverity::Warning,
-    title: "read_only rootfs without slurm.scratch or writable /tmp",
-};
-pub(crate) const RULE_HPC020: LintRuleMeta = LintRuleMeta {
-    code: "HPC020",
-    level: FindingSeverity::Warning,
-    title: "persistent server paired with finite client lacks slurm.complete_on",
-};
-pub(crate) const RULE_HPC021: LintRuleMeta = LintRuleMeta {
-    code: "HPC021",
-    level: FindingSeverity::Warning,
-    title: "rendered batch script approaches Slurm max_script_size",
-};
-pub(crate) const RULE_HPC022: LintRuleMeta = LintRuleMeta {
-    code: "HPC022",
-    level: FindingSeverity::Warning,
-    title: "service name used as network hostname",
-};
-pub(crate) const RULE_HPC900: LintRuleMeta = LintRuleMeta {
-    code: "HPC900",
-    level: FindingSeverity::Warning,
-    title: "cluster profile advisory",
-};
+macro_rules! define_lint_rules {
+    ($( $ident:ident => ($code:literal, $level:expr, $title:literal) ),* $(,)?) => {
+        $(
+            pub(crate) const $ident: LintRuleMeta = LintRuleMeta {
+                code: $code,
+                level: $level,
+                title: $title,
+                _sealed: (),
+            };
+        )*
 
-/// Exhaustive catalog of native `HPC` lint rules. Every emitted rule must be
-/// registered here and documented in `docs/src/lint-rules.md`.
-pub(crate) const LINT_RULES: &[LintRuleMeta] = &[
-    RULE_HPC001,
-    RULE_HPC002,
-    RULE_HPC003,
-    RULE_HPC004,
-    RULE_HPC005,
-    RULE_HPC006,
-    RULE_HPC007,
-    RULE_HPC008,
-    RULE_HPC009,
-    RULE_HPC010,
-    RULE_HPC011,
-    RULE_HPC012,
-    RULE_HPC013,
-    RULE_HPC014,
-    RULE_HPC015,
-    RULE_HPC016,
-    RULE_HPC017,
-    RULE_HPC018,
-    RULE_HPC019,
-    RULE_HPC020,
-    RULE_HPC021,
-    RULE_HPC022,
-    RULE_HPC900,
-];
+        /// Exhaustive catalog of native `HPC` lint rules. Every emitted rule must be
+        /// registered here and documented in `docs/src/lint-rules.md`.
+        pub(crate) const LINT_RULES: &[LintRuleMeta] = &[ $( $ident ),* ];
+    };
+}
+
+define_lint_rules! {
+    RULE_HPC001 => ("HPC001", FindingSeverity::Warning, "depends_on uses service_started instead of readiness"),
+    RULE_HPC002 => ("HPC002", FindingSeverity::Warning, "memory-per-CPU ratio outside expected band"),
+    RULE_HPC003 => ("HPC003", FindingSeverity::Warning, "failure_policy ignore with writable shared state"),
+    RULE_HPC004 => ("HPC004", FindingSeverity::Warning, "slurm.cache_dir resolves under a node-local path"),
+    RULE_HPC005 => ("HPC005", FindingSeverity::Warning, "service volume host path resolves under a node-local path"),
+    RULE_HPC006 => ("HPC006", FindingSeverity::Warning, "implicit depends_on condition"),
+    RULE_HPC007 => ("HPC007", FindingSeverity::Warning, "mutable or missing container image tag"),
+    RULE_HPC008 => ("HPC008", FindingSeverity::Warning, "ntasks exceeds nodes * ntasks_per_node"),
+    RULE_HPC009 => ("HPC009", FindingSeverity::Warning, "bare memory value without unit suffix"),
+    RULE_HPC010 => ("HPC010", FindingSeverity::Warning, "concurrent CPU requests exceed allocation budget"),
+    RULE_HPC011 => ("HPC011", FindingSeverity::Warning, "concurrent GPU requests exceed allocation budget"),
+    RULE_HPC012 => ("HPC012", FindingSeverity::Warning, "OMP_NUM_THREADS exceeds service cpus_per_task"),
+    RULE_HPC013 => ("HPC013", FindingSeverity::Warning, "service_healthy depends on fixed sleep readiness"),
+    RULE_HPC014 => ("HPC014", FindingSeverity::Warning, "SBATCH_* environment variable overrides spec resources"),
+    RULE_HPC015 => ("HPC015", FindingSeverity::Warning, "multi-node metrics sampling approaches Slurm MaxStepCount"),
+    RULE_HPC016 => ("HPC016", FindingSeverity::Warning, "log phase trigger targets potentially block-buffered stdout"),
+    RULE_HPC017 => ("HPC017", FindingSeverity::Warning, "hardcoded plaintext credential in compose spec"),
+    RULE_HPC018 => ("HPC018", FindingSeverity::Warning, "double-dollar variable inside uninterpolated script block"),
+    RULE_HPC019 => ("HPC019", FindingSeverity::Warning, "read_only rootfs without slurm.scratch or writable /tmp"),
+    RULE_HPC020 => ("HPC020", FindingSeverity::Warning, "persistent server paired with finite client lacks slurm.complete_on"),
+    RULE_HPC021 => ("HPC021", FindingSeverity::Warning, "rendered batch script approaches Slurm max_script_size"),
+    RULE_HPC022 => ("HPC022", FindingSeverity::Warning, "service name used as network hostname"),
+    RULE_HPC900 => ("HPC900", FindingSeverity::Warning, "cluster profile advisory"),
+}
 
 /// A machine-readable remediation that `lint --fix` can apply to the source
 /// compose file.
@@ -188,6 +89,12 @@ pub(crate) enum SuggestedFix {
         dependency: String,
         /// Condition to write into the source file.
         condition: String,
+    },
+    /// Insert `slurm.complete_on: <service>` so persistent companion services
+    /// stop cleanly once the unambiguous driving client finishes.
+    CompleteOn {
+        /// Driving client service name to write under `slurm.complete_on`.
+        service: String,
     },
 }
 
@@ -314,6 +221,7 @@ impl LintFinding {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn warning(
         code: &str,
         message: impl Into<String>,
@@ -385,5 +293,23 @@ mod tests {
             catalog_codes, documented_codes,
             "LINT_RULES catalog and docs/src/lint-rules.md table must stay in sync"
         );
+    }
+
+    #[test]
+    fn suggested_fix_complete_on_serializes_with_kind_discriminator() {
+        let fix = SuggestedFix::CompleteOn {
+            service: "client".to_string(),
+        };
+        let json = serde_json::to_value(&fix).expect("serialize SuggestedFix::CompleteOn");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "kind": "complete_on",
+                "service": "client",
+            })
+        );
+        let decoded: SuggestedFix =
+            serde_json::from_value(json).expect("deserialize SuggestedFix::CompleteOn");
+        assert_eq!(decoded, fix);
     }
 }
