@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use super::command::{pyxis_container_isolation_flags, sif_container_runtime_flags};
 use super::options::RenderOptions;
-use super::service::service_needs_nv;
 use crate::planner::{normalize_mount_destination, normalize_runtime_mounts};
 use crate::runtime_plan::RuntimeService;
 use crate::spec::RuntimeConfig;
@@ -179,17 +179,11 @@ pub fn build_sibling_shell_step_args(
             "--container-image={}",
             request.service.runtime_image.display()
         ));
-        if request.service.read_only {
-            args.push("--container-readonly".to_string());
-        }
-        if let Some(isolation) = request.runtime.isolation.as_ref() {
-            if isolation.mount_home == Some(false) {
-                args.push("--no-container-mount-home".to_string());
-            }
-            if isolation.remap_root == Some(false) {
-                args.push("--no-container-remap-root".to_string());
-            }
-        }
+        args.extend(
+            pyxis_container_isolation_flags(request.service, request.runtime)
+                .into_iter()
+                .map(str::to_string),
+        );
         if !joined_mounts.is_empty() {
             args.push(format!("--container-mounts={joined_mounts}"));
         }
@@ -207,21 +201,15 @@ pub fn build_sibling_shell_step_args(
     ) {
         args.push(binary.to_string());
         args.push("exec".to_string());
-        if service_needs_nv(
-            request.service,
-            request.runtime,
-            request.allocation_gpu_requested,
-        ) {
-            args.push("--nv".to_string());
-        }
-        if request
-            .runtime
-            .isolation
-            .as_ref()
-            .is_some_and(|iso| iso.mount_home == Some(false))
-        {
-            args.push("--no-home".to_string());
-        }
+        args.extend(
+            sif_container_runtime_flags(
+                request.service,
+                request.runtime,
+                request.allocation_gpu_requested,
+            )
+            .into_iter()
+            .map(str::to_string),
+        );
         if !joined_mounts.is_empty() {
             args.push("--bind".to_string());
             args.push(joined_mounts);

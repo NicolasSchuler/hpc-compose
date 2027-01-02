@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -326,6 +326,25 @@ pub enum ImageSource {
     Host,
 }
 
+impl ImageSource {
+    /// Returns the local container image path and canonical extension
+    /// (`".sqsh"` or `".sif"`) when this source points to a local image file.
+    #[must_use]
+    pub fn local_path_and_ext(&self) -> Option<(&Path, &'static str)> {
+        match self {
+            Self::LocalSqsh(path) => Some((path.as_path(), ".sqsh")),
+            Self::LocalSif(path) => Some((path.as_path(), ".sif")),
+            Self::Remote(_) | Self::Host => None,
+        }
+    }
+
+    /// Returns `true` when this source references a local `.sqsh` or `.sif` file.
+    #[must_use]
+    pub fn is_local(&self) -> bool {
+        self.local_path_and_ext().is_some()
+    }
+}
+
 /// The final command form passed to the runtime container.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
@@ -568,5 +587,29 @@ mod tests {
             ..SlurmConfig::default()
         };
         assert_eq!(AllocationCeiling::from_slurm(&malformed_array), None);
+    }
+
+    #[test]
+    fn image_source_local_helpers_classify_all_variants() {
+        let sqsh = ImageSource::LocalSqsh(PathBuf::from("/images/app.sqsh"));
+        assert!(sqsh.is_local());
+        assert_eq!(
+            sqsh.local_path_and_ext(),
+            Some((Path::new("/images/app.sqsh"), ".sqsh"))
+        );
+
+        let sif = ImageSource::LocalSif(PathBuf::from("/images/app.sif"));
+        assert!(sif.is_local());
+        assert_eq!(
+            sif.local_path_and_ext(),
+            Some((Path::new("/images/app.sif"), ".sif"))
+        );
+
+        let remote = ImageSource::Remote("docker://alpine:3.20".into());
+        assert!(!remote.is_local());
+        assert_eq!(remote.local_path_and_ext(), None);
+
+        assert!(!ImageSource::Host.is_local());
+        assert_eq!(ImageSource::Host.local_path_and_ext(), None);
     }
 }

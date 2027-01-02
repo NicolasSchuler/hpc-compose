@@ -16,7 +16,7 @@ use super::stream::{
 };
 use super::transaction::{create_cache_dirs, create_private_scratch_dir};
 use crate::domain::artifact_filename_token;
-use crate::planner::{ImageSource, PreparedImageSpec};
+use crate::planner::PreparedImageSpec;
 use crate::runtime_plan::{RuntimePlan, RuntimeService, base_image_path_for_backend};
 use crate::spec::RuntimeBackend;
 use crate::time_util::unix_timestamp_nanos;
@@ -251,19 +251,20 @@ impl<'a> PyxisBackend<'a> {
 
 impl ContainerPrepareBackend for PyxisBackend<'_> {
     fn match_local_image<'a>(&self, service: &'a RuntimeService) -> Option<LocalImageMatch<'a>> {
-        match &service.source {
-            ImageSource::LocalSqsh(path) => Some(LocalImageMatch::Supported {
+        let (path, ext) = service.source.local_path_and_ext()?;
+        if ext == ".sqsh" {
+            Some(LocalImageMatch::Supported {
                 path,
                 direct_note: "uses local .sqsh directly",
-            }),
-            ImageSource::LocalSif(path) => Some(LocalImageMatch::Unsupported {
+            })
+        } else {
+            Some(LocalImageMatch::Unsupported {
                 message: format!(
                     "service '{}' references SIF image '{}', but runtime.backend=pyxis requires Enroot-compatible images",
                     service.name,
                     path.display()
                 ),
-            }),
-            ImageSource::Remote(_) | ImageSource::Host => None,
+            })
         }
     }
 
@@ -310,12 +311,10 @@ impl ContainerPrepareBackend for PyxisBackend<'_> {
         reporter: &dyn PrepareReporter,
     ) -> Result<()> {
         let rootfs_name = temporary_rootfs_name(service);
-        let base_image = match &service.source {
-            ImageSource::LocalSqsh(path) => path.clone(),
-            ImageSource::Remote(_) => {
-                base_image_path_for_backend(self.cache_dir, service, RuntimeBackend::Pyxis)
-            }
-            ImageSource::LocalSif(_) | ImageSource::Host => unreachable!("validated by backend"),
+        let base_image = match self.match_local_image(service) {
+            Some(LocalImageMatch::Supported { path, .. }) => path.to_path_buf(),
+            Some(LocalImageMatch::Unsupported { message }) => bail!("{message}"),
+            None => base_image_path_for_backend(self.cache_dir, service, RuntimeBackend::Pyxis),
         };
 
         let cleanup_result = self.run_prepare_sequence(
@@ -510,20 +509,21 @@ impl<'a> SifBackend<'a> {
 
 impl ContainerPrepareBackend for SifBackend<'_> {
     fn match_local_image<'a>(&self, service: &'a RuntimeService) -> Option<LocalImageMatch<'a>> {
-        match &service.source {
-            ImageSource::LocalSif(path) => Some(LocalImageMatch::Supported {
+        let (path, ext) = service.source.local_path_and_ext()?;
+        if ext == ".sif" {
+            Some(LocalImageMatch::Supported {
                 path,
                 direct_note: "uses local .sif directly",
-            }),
-            ImageSource::LocalSqsh(path) => Some(LocalImageMatch::Unsupported {
+            })
+        } else {
+            Some(LocalImageMatch::Unsupported {
                 message: format!(
                     "service '{}' references Enroot image '{}', but runtime.backend={} requires SIF images",
                     service.name,
                     path.display(),
                     self.backend.as_str()
                 ),
-            }),
-            ImageSource::Remote(_) | ImageSource::Host => None,
+            })
         }
     }
 
@@ -580,12 +580,10 @@ impl ContainerPrepareBackend for SifBackend<'_> {
         reporter: &dyn PrepareReporter,
     ) -> Result<()> {
         let sandbox = temporary_sandbox_path(&self.sandbox_root, service);
-        let base_image = match &service.source {
-            ImageSource::LocalSif(path) => path.clone(),
-            ImageSource::Remote(_) => {
-                base_image_path_for_backend(self.cache_dir, service, self.backend)
-            }
-            ImageSource::LocalSqsh(_) | ImageSource::Host => unreachable!("validated by backend"),
+        let base_image = match self.match_local_image(service) {
+            Some(LocalImageMatch::Supported { path, .. }) => path.to_path_buf(),
+            Some(LocalImageMatch::Unsupported { message }) => bail!("{message}"),
+            None => base_image_path_for_backend(self.cache_dir, service, self.backend),
         };
 
         let cleanup_result =

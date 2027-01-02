@@ -94,11 +94,13 @@ pub(crate) fn runtime_image_ready(service: &RuntimeService, backend: RuntimeBack
             &prepared_image_cache_key(service, prepare, backend),
         );
     }
-    match &service.source {
-        ImageSource::LocalSqsh(path) | ImageSource::LocalSif(path) => path.is_file(),
-        ImageSource::Remote(_) => base_image_presence(&service.runtime_image, service).is_present(),
-        ImageSource::Host => true,
+    if let Some((path, _)) = service.source.local_path_and_ext() {
+        return path.is_file();
     }
+    if matches!(service.source, ImageSource::Host) {
+        return true;
+    }
+    base_image_presence(&service.runtime_image, service).is_present()
 }
 
 pub(crate) fn reuse_expectation(
@@ -112,18 +114,21 @@ pub(crate) fn reuse_expectation(
     {
         return ReuseExpectation::RebuildOnPrepare;
     }
+    if matches!(service.source, ImageSource::Host) {
+        return ReuseExpectation::HostRuntime;
+    }
     let ready = runtime_image_ready(service, backend);
-    match (&service.source, &service.prepare) {
-        (ImageSource::Host, _) => ReuseExpectation::HostRuntime,
-        (ImageSource::LocalSqsh(_) | ImageSource::LocalSif(_), None) => {
-            if ready {
-                ReuseExpectation::LocalImagePresent
-            } else {
-                ReuseExpectation::LocalImageMissing
-            }
-        }
-        _ if ready => ReuseExpectation::CacheHit,
-        _ => ReuseExpectation::CacheMiss,
+    if service.prepare.is_none() && service.source.is_local() {
+        return if ready {
+            ReuseExpectation::LocalImagePresent
+        } else {
+            ReuseExpectation::LocalImageMissing
+        };
+    }
+    if ready {
+        ReuseExpectation::CacheHit
+    } else {
+        ReuseExpectation::CacheMiss
     }
 }
 

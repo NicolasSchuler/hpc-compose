@@ -143,6 +143,12 @@ fn apply_verify_policy(
     }
 }
 
+fn sif_verify_binary(backend: RuntimeBackend, options: &PrepareOptions) -> &str {
+    backend
+        .select_sif_binary(&options.apptainer_bin, &options.singularity_bin)
+        .unwrap_or(options.apptainer_bin.as_str())
+}
+
 fn verify_local_container_artifact(
     path: &Path,
     service_name: &str,
@@ -182,10 +188,7 @@ fn verify_local_container_artifact(
                 verify_container_file_sshsig(path, &sig_path, &anchor).map(Some)
             }
             RuntimeVerifyMethod::Apptainer => {
-                let sif_bin = match backend {
-                    RuntimeBackend::Singularity => options.singularity_bin.as_str(),
-                    _ => options.apptainer_bin.as_str(),
-                };
+                let sif_bin = sif_verify_binary(backend, options);
                 verify_sif_image(sif_bin, path, verify.key.as_deref()).map(Some)
             }
             RuntimeVerifyMethod::Auto => {
@@ -207,10 +210,7 @@ fn verify_local_container_artifact(
                     let anchor = load_container_ssh_anchor(key)?;
                     verify_container_file_sshsig(path, &sig_path, &anchor).map(Some)
                 } else {
-                    let sif_bin = match backend {
-                        RuntimeBackend::Singularity => options.singularity_bin.as_str(),
-                        _ => options.apptainer_bin.as_str(),
-                    };
+                    let sif_bin = sif_verify_binary(backend, options);
                     verify_sif_image(sif_bin, path, verify.key.as_deref()).map(Some)
                 }
             }
@@ -299,145 +299,143 @@ fn prepare_container_runtime_plan<B: ContainerPrepareBackend>(
             },
         };
 
-        let (is_local, base_artifact_sha256) = if let Some(local_match) =
-            backend.match_local_image(service)
-        {
-            match local_match {
-                LocalImageMatch::Supported { path, direct_note } => {
-                    if !path.is_file() {
-                        bail!("{}", backend.missing_local_image_error(service, path));
-                    }
-                    let local_verification = if let Some(verify) = &active_verify {
-                        verify_local_container_artifact(
-                            path,
-                            &service.name,
-                            verify,
-                            options,
-                            plan.runtime.backend,
-                            reporter,
-                        )?
-                    } else {
-                        None
-                    };
-                    let artifact_sha256 = local_image_digests
-                        .entry(path.to_path_buf())
-                        .or_insert_with(|| sha256_artifact_file(path))
-                        .clone();
-                    let base_sha = artifact_sha256.clone();
-                    result.runtime_image = ArtifactStatus {
-                        path: path.to_path_buf(),
-                        action: ArtifactAction::Present,
-                        note: Some(direct_note.to_string()),
-                        artifact_sha256,
-                        registry_digest: None,
-                        base_artifact_sha256: None,
-                        prepare_recipe_sha256: None,
-                        verification: local_verification,
-                    };
-                    (true, base_sha)
-                }
-                LocalImageMatch::Unsupported { message } => bail!("{message}"),
-            }
-        } else {
-            match &service.source {
-                ImageSource::Remote(remote) => {
-                    let base_path =
-                        base_image_path_for_backend(&plan.cache_dir, service, plan.runtime.backend);
-                    let base_cache_key = base_image_cache_key(service);
-                    let existing_receipt = read_manifest_verification(&base_path);
-                    let needs_remote_verify = active_verify.is_some()
-                        && (options.force_rebuild
-                            || !crate::cache::image_artifact_is_committed(
-                                &base_path,
-                                crate::cache::CacheEntryKind::Base,
-                                &base_cache_key,
-                            )
-                            || existing_receipt.is_none());
-                    let mut oci_receipt = if needs_remote_verify {
-                        if let Some(verify) = &active_verify {
-                            verify_remote_oci_before_import(
-                                remote,
+        let (is_local, base_artifact_sha256) =
+            if let Some(local_match) = backend.match_local_image(service) {
+                match local_match {
+                    LocalImageMatch::Supported { path, direct_note } => {
+                        if !path.is_file() {
+                            bail!("{}", backend.missing_local_image_error(service, path));
+                        }
+                        let local_verification = if let Some(verify) = &active_verify {
+                            verify_local_container_artifact(
+                                path,
                                 &service.name,
                                 verify,
                                 options,
+                                plan.runtime.backend,
                                 reporter,
                             )?
                         } else {
                             None
-                        }
-                    } else {
-                        None
-                    };
-                    let base_outcome = run_base_artifact_transaction(
-                        &BaseArtifactTransaction {
-                            target: &base_path,
-                            service,
-                            cache_key: &base_cache_key,
-                            force_rebuild: options.force_rebuild,
-                            verify_cache_integrity: active_verify.is_some(),
-                            expected_trust_root_sha256: expected_trust_root.as_deref(),
-                            reporter,
-                        },
-                        &mut refreshed_base_images,
-                        |staging| backend.import_base_image(service, remote, staging, reporter),
-                    )?;
-                    let base_sha = base_outcome.artifact_sha256.clone();
-                    let mut base_verification = base_outcome.verification;
-                    if let Some(mut receipt) = oci_receipt.take() {
-                        if let Some(sha) = &base_sha {
-                            receipt.verified_artifact_sha256 = sha.clone();
-                        }
-                        receipt.verified_artifact_size_bytes =
-                            std::fs::metadata(&base_path).map(|m| m.len()).unwrap_or(0);
-                        record_manifest_verification(&base_path, receipt.clone())?;
-                        base_verification = Some(receipt);
-                    } else if let Some(verify) = &active_verify
-                        && matches!(
-                            verify.method,
-                            RuntimeVerifyMethod::SshSig | RuntimeVerifyMethod::Apptainer
-                        )
-                        && let Some(receipt) = verify_local_container_artifact(
+                        };
+                        let artifact_sha256 = local_image_digests
+                            .entry(path.to_path_buf())
+                            .or_insert_with(|| sha256_artifact_file(path))
+                            .clone();
+                        let base_sha = artifact_sha256.clone();
+                        result.runtime_image = ArtifactStatus {
+                            path: path.to_path_buf(),
+                            action: ArtifactAction::Present,
+                            note: Some(direct_note.to_string()),
+                            artifact_sha256,
+                            registry_digest: None,
+                            base_artifact_sha256: None,
+                            prepare_recipe_sha256: None,
+                            verification: local_verification,
+                        };
+                        (true, base_sha)
+                    }
+                    LocalImageMatch::Unsupported { message } => bail!("{message}"),
+                }
+            } else {
+                let ImageSource::Remote(remote) = &service.source else {
+                    bail!(
+                        "service '{}' cannot prepare non-remote image source under backend '{}'",
+                        service.name,
+                        plan.runtime.backend.as_str()
+                    );
+                };
+                let base_path =
+                    base_image_path_for_backend(&plan.cache_dir, service, plan.runtime.backend);
+                let base_cache_key = base_image_cache_key(service);
+                let existing_receipt = read_manifest_verification(&base_path);
+                let needs_remote_verify = active_verify.is_some()
+                    && (options.force_rebuild
+                        || !crate::cache::image_artifact_is_committed(
                             &base_path,
+                            crate::cache::CacheEntryKind::Base,
+                            &base_cache_key,
+                        )
+                        || existing_receipt.is_none());
+                let mut oci_receipt = if needs_remote_verify {
+                    if let Some(verify) = &active_verify {
+                        verify_remote_oci_before_import(
+                            remote,
                             &service.name,
                             verify,
                             options,
-                            plan.runtime.backend,
                             reporter,
                         )?
-                    {
-                        record_manifest_verification(&base_path, receipt.clone())?;
-                        base_verification = Some(receipt);
+                    } else {
+                        None
                     }
-                    result.base_image = Some(ArtifactStatus {
-                        path: base_path.clone(),
+                } else {
+                    None
+                };
+                let base_outcome = run_base_artifact_transaction(
+                    &BaseArtifactTransaction {
+                        target: &base_path,
+                        service,
+                        cache_key: &base_cache_key,
+                        force_rebuild: options.force_rebuild,
+                        verify_cache_integrity: active_verify.is_some(),
+                        expected_trust_root_sha256: expected_trust_root.as_deref(),
+                        reporter,
+                    },
+                    &mut refreshed_base_images,
+                    |staging| backend.import_base_image(service, remote, staging, reporter),
+                )?;
+                let base_sha = base_outcome.artifact_sha256.clone();
+                let mut base_verification = base_outcome.verification;
+                if let Some(mut receipt) = oci_receipt.take() {
+                    if let Some(sha) = &base_sha {
+                        receipt.verified_artifact_sha256 = sha.clone();
+                    }
+                    receipt.verified_artifact_size_bytes =
+                        std::fs::metadata(&base_path).map(|m| m.len()).unwrap_or(0);
+                    record_manifest_verification(&base_path, receipt.clone())?;
+                    base_verification = Some(receipt);
+                } else if let Some(verify) = &active_verify
+                    && matches!(
+                        verify.method,
+                        RuntimeVerifyMethod::SshSig | RuntimeVerifyMethod::Apptainer
+                    )
+                    && let Some(receipt) = verify_local_container_artifact(
+                        &base_path,
+                        &service.name,
+                        verify,
+                        options,
+                        plan.runtime.backend,
+                        reporter,
+                    )?
+                {
+                    record_manifest_verification(&base_path, receipt.clone())?;
+                    base_verification = Some(receipt);
+                }
+                result.base_image = Some(ArtifactStatus {
+                    path: base_path.clone(),
+                    action: base_outcome.action,
+                    note: None,
+                    artifact_sha256: base_outcome.artifact_sha256.clone(),
+                    registry_digest: base_outcome.registry_digest.clone(),
+                    base_artifact_sha256: None,
+                    prepare_recipe_sha256: None,
+                    verification: base_verification.clone(),
+                });
+                if service.prepare.is_none() {
+                    result.runtime_image = ArtifactStatus {
+                        path: base_path,
                         action: base_outcome.action,
-                        note: None,
-                        artifact_sha256: base_outcome.artifact_sha256.clone(),
-                        registry_digest: base_outcome.registry_digest.clone(),
+                        note: Some(backend.direct_base_note().to_string()),
+                        artifact_sha256: base_outcome.artifact_sha256,
+                        registry_digest: base_outcome.registry_digest,
                         base_artifact_sha256: None,
                         prepare_recipe_sha256: None,
-                        verification: base_verification.clone(),
-                    });
-                    if service.prepare.is_none() {
-                        result.runtime_image = ArtifactStatus {
-                            path: base_path,
-                            action: base_outcome.action,
-                            note: Some(backend.direct_base_note().to_string()),
-                            artifact_sha256: base_outcome.artifact_sha256,
-                            registry_digest: base_outcome.registry_digest,
-                            base_artifact_sha256: None,
-                            prepare_recipe_sha256: None,
-                            verification: base_verification,
-                        };
-                    }
-                    (false, base_sha)
+                        verification: base_verification,
+                    };
                 }
-                ImageSource::Host => unreachable!("host backend handled before container prepare"),
-                ImageSource::LocalSqsh(_) | ImageSource::LocalSif(_) => {
-                    unreachable!("handled by backend.match_local_image")
-                }
-            }
-        };
+                (false, base_sha)
+            };
 
         let Some(prepare) = &service.prepare else {
             if !is_local {

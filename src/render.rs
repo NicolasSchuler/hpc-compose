@@ -58,13 +58,13 @@ use crate::spec::{ArtifactCollectPolicy, MetricsCollector, RuntimeBackend, gres_
 #[cfg(test)]
 use artifact::render_artifact_helpers;
 #[cfg(test)]
+use command::service_needs_nv;
+#[cfg(test)]
 use distributed::derive_nproc_per_node;
 #[cfg(test)]
 use metrics::render_metrics_helpers;
 #[cfg(test)]
 use readiness::render_readiness_wait;
-#[cfg(test)]
-use service::service_needs_nv;
 #[cfg(test)]
 use text::{bash_array_literal, shell_quote};
 

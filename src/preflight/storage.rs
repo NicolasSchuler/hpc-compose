@@ -133,12 +133,12 @@ pub(super) fn check_cache_dir_access(report: &mut Report, cache_dir: &Path) {
 
 pub(super) fn check_local_and_mount_paths(report: &mut Report, plan: &RuntimePlan) {
     for service in &plan.ordered_services {
-        let local_image = match &service.source {
-            ImageSource::LocalSqsh(path) => Some((path, "local image", ".sqsh")),
-            ImageSource::LocalSif(path) => Some((path, "local SIF image", ".sif")),
-            ImageSource::Remote(_) | ImageSource::Host => None,
-        };
-        if let Some((path, label, ext)) = local_image {
+        if let Some((path, ext)) = service.source.local_path_and_ext() {
+            let label = if ext == ".sif" {
+                "local SIF image"
+            } else {
+                "local image"
+            };
             if path.is_file() {
                 report.items.push(Item {
                     level: Level::Ok,

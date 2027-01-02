@@ -1,5 +1,8 @@
 use super::assertions::render_service_assertion_registration;
-use super::command::{build_srun_command_for_backend_with_extra_container_env, execution_argv};
+use super::command::{
+    build_srun_command_for_backend_with_extra_container_env, execution_argv,
+    pyxis_container_isolation_flags, sif_container_runtime_flags,
+};
 use super::distributed::{
     DistributedRenderEnv, distributed_env_wrapper_body, distributed_rank_task_prolog_body,
     distributed_render_env, mpi_hostfile_slots,
@@ -16,9 +19,7 @@ use crate::domain::service_token;
 use crate::launch_environment::{LaunchDefaults, LaunchEnvironment};
 use crate::planner::ExecutionSpec;
 use crate::runtime_plan::RuntimeService;
-use crate::spec::{
-    RuntimeConfig, RuntimeGpuPolicy, ServiceHookContext, SlurmConfig, SoftwareEnvConfig,
-};
+use crate::spec::{RuntimeConfig, ServiceHookContext, SlurmConfig, SoftwareEnvConfig};
 use crate::tracked_paths;
 
 pub(super) struct RenderServiceContext<'a> {
@@ -347,16 +348,8 @@ fn render_service_command_and_mounts(
         out.push_str("  srun_cmd+=(--container-image=");
         out.push_str(&shell_quote(&service.runtime_image.display().to_string()));
         out.push_str(")\n");
-        if service.read_only {
-            out.push_str("  srun_cmd+=(--container-readonly)\n");
-        }
-        if let Some(isolation) = context.runtime.isolation.as_ref() {
-            if isolation.mount_home == Some(false) {
-                out.push_str("  srun_cmd+=(--no-container-mount-home)\n");
-            }
-            if isolation.remap_root == Some(false) {
-                out.push_str("  srun_cmd+=(--no-container-remap-root)\n");
-            }
+        for flag in pyxis_container_isolation_flags(service, context.runtime) {
+            out.push_str(&format!("  srun_cmd+=({flag})\n"));
         }
         out.push_str("  if [[ -n \"$runtime_mounts\" ]]; then\n");
         out.push_str("    srun_cmd+=(\"--container-mounts=$runtime_mounts\")\n");
@@ -748,15 +741,8 @@ fn render_runtime_command(
             shell_quote(binary),
             shell_quote(subcommand)
         ));
-        if service_needs_nv(service, runtime, allocation_gpu_requested) {
-            out.push_str("    runtime_cmd+=(--nv)\n");
-        }
-        if runtime
-            .isolation
-            .as_ref()
-            .is_some_and(|iso| iso.mount_home == Some(false))
-        {
-            out.push_str("    runtime_cmd+=(--no-home)\n");
+        for flag in sif_container_runtime_flags(service, runtime, allocation_gpu_requested) {
+            out.push_str(&format!("    runtime_cmd+=({flag})\n"));
         }
         out.push_str("    if [[ -n \"$runtime_mounts\" ]]; then\n");
         out.push_str("      runtime_cmd+=(--bind \"$runtime_mounts\")\n");
@@ -767,17 +753,5 @@ fn render_runtime_command(
         out.push_str("    runtime_cmd+=(\"${service_cmd[@]+\"${service_cmd[@]}\"}\")\n");
     } else {
         out.push_str("    local -a runtime_cmd=(\"${service_cmd[@]+\"${service_cmd[@]}\"}\")\n");
-    }
-}
-
-pub(super) fn service_needs_nv(
-    service: &RuntimeService,
-    runtime: &RuntimeConfig,
-    allocation_gpu_requested: bool,
-) -> bool {
-    match runtime.gpu {
-        RuntimeGpuPolicy::None => false,
-        RuntimeGpuPolicy::Nvidia => true,
-        RuntimeGpuPolicy::Auto => allocation_gpu_requested || service.slurm.requests_gpu(),
     }
 }

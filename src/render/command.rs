@@ -3,7 +3,7 @@ use crate::domain::service_step_name;
 use crate::launch_environment::distributed_helpers_enabled;
 use crate::planner::ExecutionSpec;
 use crate::runtime_plan::RuntimeService;
-use crate::spec::RuntimeBackend;
+use crate::spec::{RuntimeBackend, RuntimeConfig, RuntimeGpuPolicy};
 
 /// Fallible counterpart to [`execution_argv`] that returns an error instead of
 /// panicking if a hand-constructed [`ExecutionSpec::ImageDefault`] is paired
@@ -238,4 +238,134 @@ pub fn display_srun_command_for_backend(
         ));
     }
     args
+}
+
+/// Returns whether an Apptainer/Singularity runtime launch requires `--nv`.
+pub(super) fn service_needs_nv(
+    service: &RuntimeService,
+    runtime: &RuntimeConfig,
+    allocation_gpu_requested: bool,
+) -> bool {
+    match runtime.gpu {
+        RuntimeGpuPolicy::None => false,
+        RuntimeGpuPolicy::Nvidia => true,
+        RuntimeGpuPolicy::Auto => allocation_gpu_requested || service.slurm.requests_gpu(),
+    }
+}
+
+/// Returns Pyxis/Enroot container isolation flags shared by batch service
+/// launches and interactive sibling shells.
+pub(super) fn pyxis_container_isolation_flags(
+    service: &RuntimeService,
+    runtime: &RuntimeConfig,
+) -> Vec<&'static str> {
+    let mut flags = Vec::new();
+    if service.read_only {
+        flags.push("--container-readonly");
+    }
+    if let Some(isolation) = runtime.isolation.as_ref() {
+        if isolation.mount_home == Some(false) {
+            flags.push("--no-container-mount-home");
+        }
+        if isolation.remap_root == Some(false) {
+            flags.push("--no-container-remap-root");
+        }
+    }
+    flags
+}
+
+/// Returns Apptainer/Singularity container runtime flags (`--nv`, `--no-home`)
+/// shared by batch service launches and interactive sibling shells.
+pub(super) fn sif_container_runtime_flags(
+    service: &RuntimeService,
+    runtime: &RuntimeConfig,
+    allocation_gpu_requested: bool,
+) -> Vec<&'static str> {
+    let mut flags = Vec::new();
+    if service_needs_nv(service, runtime, allocation_gpu_requested) {
+        flags.push("--nv");
+    }
+    if runtime
+        .isolation
+        .as_ref()
+        .is_some_and(|iso| iso.mount_home == Some(false))
+    {
+        flags.push("--no-home");
+    }
+    flags
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::planner::{ImageSource, ServicePlacement};
+    use crate::spec::{RuntimeIsolationConfig, ServiceFailurePolicy, ServiceSlurmConfig};
+
+    fn sample_service() -> RuntimeService {
+        RuntimeService {
+            read_only: false,
+            name: "worker".into(),
+            runtime_image: PathBuf::from("/shared/cache/worker.sqsh"),
+            execution: ExecutionSpec::Exec(vec!["/bin/app".into()]),
+            environment: Vec::new(),
+            volumes: Vec::new(),
+            working_dir: None,
+            wrap: None,
+            depends_on: Vec::new(),
+            readiness: None,
+            assertions: None,
+            failure_policy: ServiceFailurePolicy::default(),
+            placement: ServicePlacement::default(),
+            slurm: ServiceSlurmConfig::default(),
+            prepare: None,
+            source: ImageSource::LocalSqsh(PathBuf::from("/shared/cache/worker.sqsh")),
+        }
+    }
+
+    #[test]
+    fn pyxis_and_sif_container_flag_builders_cover_isolation_and_gpu_policies() {
+        let mut service = sample_service();
+        let mut runtime = RuntimeConfig::default();
+
+        assert!(pyxis_container_isolation_flags(&service, &runtime).is_empty());
+        assert!(sif_container_runtime_flags(&service, &runtime, false).is_empty());
+        assert_eq!(
+            sif_container_runtime_flags(&service, &runtime, true),
+            vec!["--nv"]
+        );
+
+        service.read_only = true;
+        service.slurm.gpus = Some(1);
+        runtime.isolation = Some(RuntimeIsolationConfig {
+            mount_home: Some(false),
+            remap_root: Some(false),
+        });
+        assert_eq!(
+            pyxis_container_isolation_flags(&service, &runtime),
+            vec![
+                "--container-readonly",
+                "--no-container-mount-home",
+                "--no-container-remap-root",
+            ]
+        );
+        assert_eq!(
+            sif_container_runtime_flags(&service, &runtime, false),
+            vec!["--nv", "--no-home"]
+        );
+
+        runtime.gpu = RuntimeGpuPolicy::None;
+        assert_eq!(
+            sif_container_runtime_flags(&service, &runtime, true),
+            vec!["--no-home"]
+        );
+
+        runtime.gpu = RuntimeGpuPolicy::Nvidia;
+        service.slurm.gpus = None;
+        assert_eq!(
+            sif_container_runtime_flags(&service, &runtime, false),
+            vec!["--nv", "--no-home"]
+        );
+    }
 }
