@@ -750,64 +750,125 @@ public func rememberKey(_ key: String, in list: inout [String], maxCount: Int) -
     return true
 }
 
-// MARK: Settings read from config.toml
+// MARK: Settings read from `hpc-compose-bar config --json`
 
-/// The settings of `config.toml` the Settings window shows, read from what
-/// `hpc-compose-bar config` prints. Only plain `key = value` lines matter.
-public struct EffectiveConfig: Equatable, Sendable {
-    private let values: [String: String]
+/// Effective configuration decoded via `JSONDecoder` from
+/// `hpc-compose-bar config --json` (`EffectiveConfigOutput` in `config.rs`).
+public struct EffectiveConfig: Codable, Equatable, Sendable {
+    public struct KeepalivePolicy: Codable, Equatable, Sendable {
+        public let mode: String
+        public let capHours: UInt64?
 
-    public init(toml: String) {
-        var section = ""
-        var values: [String: String] = [:]
-        for raw in toml.split(whereSeparator: \.isNewline) {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("["), line.hasSuffix("]") {
-                section = line.dropFirst().dropLast() + "."
-            } else if !line.hasPrefix("#"), let equals = line.firstIndex(of: "=") {
-                let key = line[..<equals].trimmingCharacters(in: .whitespaces)
-                let value = line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces)
-                values[section + key] = value.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-            }
+        enum CodingKeys: String, CodingKey {
+            case mode
+            case capHours = "cap_hours"
         }
-        self.values = values
+
+        public init(mode: String, capHours: UInt64? = nil) {
+            self.mode = mode
+            self.capHours = capHours
+        }
     }
 
-    public var hpcComposeBin: String? { values["hpc_compose_bin"] }
+    public struct QuietHours: Codable, Equatable, Sendable {
+        public let enabled: Bool
+        public let start: String
+        public let end: String
+
+        public init(enabled: Bool, start: String, end: String) {
+            self.enabled = enabled
+            self.start = start
+            self.end = end
+        }
+    }
+
+    public let schemaVersion: Int?
+    public let configPath: String?
+    public let pollIntervalSeconds: UInt64?
+    public let glanceMode: String?
+    public let petEnabled: Bool?
+    public let keepalivePolicy: KeepalivePolicy?
+    public let quietHours: QuietHours?
+    public let hpcComposeBin: String?
+    public let sshBin: String?
+    public let terminal: String?
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case configPath = "config_path"
+        case pollIntervalSeconds = "poll_interval_seconds"
+        case glanceMode = "glance_mode"
+        case petEnabled = "pet_enabled"
+        case keepalivePolicy = "keepalive_policy"
+        case quietHours = "quiet_hours"
+        case hpcComposeBin = "hpc_compose_bin"
+        case sshBin = "ssh_bin"
+        case terminal
+    }
+
+    public init(
+        schemaVersion: Int? = 1,
+        configPath: String? = nil,
+        pollIntervalSeconds: UInt64? = 30,
+        glanceMode: String? = "counts",
+        petEnabled: Bool? = false,
+        keepalivePolicy: KeepalivePolicy? = KeepalivePolicy(mode: "while_jobs_active"),
+        quietHours: QuietHours? = QuietHours(enabled: true, start: "22:00", end: "07:00"),
+        hpcComposeBin: String? = "hpc-compose",
+        sshBin: String? = "ssh",
+        terminal: String? = nil
+    ) {
+        self.schemaVersion = schemaVersion
+        self.configPath = configPath
+        self.pollIntervalSeconds = pollIntervalSeconds
+        self.glanceMode = glanceMode
+        self.petEnabled = petEnabled
+        self.keepalivePolicy = keepalivePolicy
+        self.quietHours = quietHours
+        self.hpcComposeBin = hpcComposeBin
+        self.sshBin = sshBin
+        self.terminal = terminal
+    }
+
+    /// Decodes `EffectiveConfig` from UTF-8 JSON emitted by `hpc-compose-bar config --json`.
+    public static func decodeJSON(_ text: String) throws -> EffectiveConfig {
+        try JSONDecoder().decode(EffectiveConfig.self, from: Data(text.utf8))
+    }
 
     /// `Every 30 s while a job runs; stops when nothing runs.`
     public var pollingSummary: String {
         let seconds = effectivePollIntervalSeconds(
-            configured: values["poll_interval_seconds"].flatMap { UInt64($0) },
+            configured: pollIntervalSeconds,
             lowPowerMode: false
         )
         let cadence = "Every \(shortAge(seconds)) while a job runs (at least 2m apart in Low Power Mode)"
-        switch values["keepalive_policy.mode"] {
+        switch keepalivePolicy?.mode {
         case "manual": return "Clusters are polled only when you refresh; local projects refresh by themselves."
         case "cap_hours":
-            return "\(cadence), for up to \(values["keepalive_policy.cap_hours"] ?? "a few") h after a sign-in."
+            let hours = keepalivePolicy?.capHours.map(String.init) ?? "a few"
+            return "\(cadence), for up to \(hours) h after a sign-in."
         default: return "\(cadence); stops when nothing runs."
         }
     }
 
     /// `On, 22:00 to 07:00 (quiet now)`; `minuteOfDay` is the local time.
     public func quietHoursSummary(minuteOfDay: Int) -> String {
-        guard values["quiet_hours.enabled"] == "true",
-              let start = values["quiet_hours.start"], let end = values["quiet_hours.end"]
-        else { return "Off" }
+        guard let qh = quietHours, qh.enabled else { return "Off" }
         func minutes(_ clock: String) -> Int? {
             let parts = clock.split(separator: ":").compactMap { Int($0) }
             return parts.count == 2 ? parts[0] * 60 + parts[1] : nil
         }
-        guard let from = minutes(start), let until = minutes(end) else { return "On, \(start) to \(end)" }
+        guard let from = minutes(qh.start), let until = minutes(qh.end) else {
+            return "On, \(qh.start) to \(qh.end)"
+        }
         let quiet = from <= until
             ? (from..<until).contains(minuteOfDay)
             : minuteOfDay >= from || minuteOfDay < until
-        return "On, \(start) to \(end)\(quiet ? " (quiet now)" : "")"
+        return "On, \(qh.start) to \(qh.end)\(quiet ? " (quiet now)" : "")"
     }
 }
 
-// MARK: Poll-interval scheduling & local project watching (BAR-9)
+// MARK: Poll-interval scheduling & local project watching
 
 /// Effective background poll interval (at least 30 s, stretched to 120 s in
 /// Low Power Mode).
@@ -856,9 +917,12 @@ public func secondsUntilNextBackgroundPoll(
 
 /// Directories to watch with FSEvents (`SnapshotDirectoryWatcher`) for local
 /// projects (projects with no `remote` host, requiring no SSH or 2FA) so newly
-/// submitted local jobs refresh automatically even when idle (`BAR-9`).
+/// submitted local jobs refresh automatically even when idle.
 ///
-/// Remote projects are NEVER returned, preserving the 0-packet 2FA guard.
+/// Consumes `project.watchPaths` resolved by `hpc-compose-bar` from
+/// `hpc-compose context --format json`, falling back to legacy metadata path
+/// probing only when reading an older snapshot without `watch_paths`. Remote
+/// projects are NEVER returned, preserving the 0-packet 2FA guard.
 public func localProjectWatchPaths(
     from snapshot: BarSnapshot?,
     directoryExists: (String) -> Bool
@@ -870,15 +934,39 @@ public func localProjectWatchPaths(
         guard (project.remote ?? "").trimmingCharacters(in: .whitespaces).isEmpty else { continue }
         let root = project.projectRoot.trimmingCharacters(in: .whitespaces)
         guard !root.isEmpty else { continue }
-        let meta = URL(fileURLWithPath: root).appendingPathComponent(".hpc-compose").path
-        if directoryExists(meta) {
-            paths.insert(meta)
-            let jobsDir = URL(fileURLWithPath: meta).appendingPathComponent("jobs").path
-            if directoryExists(jobsDir) {
-                paths.insert(jobsDir)
+        if let explicit = project.watchPaths, !explicit.isEmpty {
+            var matchedAny = false
+            for raw in explicit {
+                let trimmed = raw.trimmingCharacters(in: .whitespaces)
+                if !trimmed.isEmpty, directoryExists(trimmed) {
+                    paths.insert(trimmed)
+                    matchedAny = true
+                }
             }
-        } else if directoryExists(root) {
-            paths.insert(root)
+            if !matchedAny {
+                if let first = explicit.first?.trimmingCharacters(in: .whitespaces), !first.isEmpty {
+                    let parent = URL(fileURLWithPath: first).deletingLastPathComponent().path
+                    if directoryExists(parent) {
+                        paths.insert(parent)
+                        continue
+                    }
+                }
+                if directoryExists(root) {
+                    paths.insert(root)
+                }
+            }
+        } else {
+            // Legacy fallback for snapshots written before `watch_paths` existed.
+            let meta = URL(fileURLWithPath: root).appendingPathComponent(".hpc-compose").path
+            if directoryExists(meta) {
+                paths.insert(meta)
+                let jobsDir = URL(fileURLWithPath: meta).appendingPathComponent("jobs").path
+                if directoryExists(jobsDir) {
+                    paths.insert(jobsDir)
+                }
+            } else if directoryExists(root) {
+                paths.insert(root)
+            }
         }
     }
     return paths.sorted()

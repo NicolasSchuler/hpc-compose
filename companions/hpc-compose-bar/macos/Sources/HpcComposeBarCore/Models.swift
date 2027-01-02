@@ -122,6 +122,9 @@ public struct PostMortemSnapshot: Codable, Sendable, Equatable {
     /// (`fix_command` in `snapshot.rs`); `nil` from an older poller or when
     /// `fix` is not an `hpc-compose` command.
     public let fixCommand: String?
+    /// Canonical validated next command resolved against the card's verified
+    /// target (`next_command` in `snapshot.rs`); `nil` from an older poller.
+    public let nextCommand: String?
     /// What to change before the next run, as hpc-compose words it
     /// (`recommendation` in `snapshot.rs`); `nil` when it names no remedy.
     public let recommendation: String?
@@ -132,12 +135,17 @@ public struct PostMortemSnapshot: Codable, Sendable, Equatable {
     /// verbatim (`event_chain` in `snapshot.rs`).
     public let eventChain: [String]
 
+    /// Pre-validated, target-qualified command computed by Rust (`next_command`
+    /// or backwards-compatible `fix_command`).
+    public var resolvedNextCommand: String? { nextCommand ?? fixCommand }
+
     enum CodingKeys: String, CodingKey {
         case outcome
         case exitCode = "exit_code"
         case likelyCause = "likely_cause"
         case fix
         case fixCommand = "fix_command"
+        case nextCommand = "next_command"
         case recommendation
         case phaseAtFailure = "phase_at_failure"
         case verifyVerdict = "verify_verdict"
@@ -152,6 +160,7 @@ public struct PostMortemSnapshot: Codable, Sendable, Equatable {
         likelyCause = try c.decodeIfPresent(String.self, forKey: .likelyCause)
         fix = try c.decodeIfPresent(String.self, forKey: .fix)
         fixCommand = c.lenient(String.self, forKey: .fixCommand).flatMap { $0.isEmpty ? nil : $0 }
+        nextCommand = c.lenient(String.self, forKey: .nextCommand).flatMap { $0.isEmpty ? nil : $0 }
         recommendation = c.lenient(String.self, forKey: .recommendation).flatMap { $0.isEmpty ? nil : $0 }
         phaseAtFailure = try c.decodeIfPresent(String.self, forKey: .phaseAtFailure)
         verifyVerdict = try c.decodeIfPresent(String.self, forKey: .verifyVerdict)
@@ -786,10 +795,11 @@ private func hostName(_ remote: String) -> String {
 
 public struct JobCardSnapshot: Codable, Sendable, Identifiable, Equatable {
     public var id: String { jobCardKey(profile: profile, remote: remote, jobId: jobId) }
-    /// Short cluster name: the profile, the host (without `user@`), both as
-    /// `profile on host` when a profile is shared by several hosts, or `local`
-    /// (mirrors `cluster_label` in `snapshot.rs`).
+    /// Short cluster name: uses Rust-computed `cluster_label` when present in
+    /// `snapshot.json`, falling back to formatting `(profile, remote)` for
+    /// older snapshots.
     public var clusterLabel: String {
+        if let label = serializedClusterLabel, !label.isEmpty { return label }
         if let profile, !profile.isEmpty {
             if let remote, !remote.isEmpty { return "\(profile) on \(hostName(remote))" }
             return profile
@@ -821,6 +831,8 @@ public struct JobCardSnapshot: Codable, Sendable, Identifiable, Equatable {
     public let rerunFile: String?
     public let profile: String?
     public let remote: String?
+    private let serializedClusterLabel: String?
+    private let serializedFailureHeadline: String?
     public let schedulerState: String
     public let terminal: Bool
     public let attention: VisualAttention
@@ -866,6 +878,8 @@ public struct JobCardSnapshot: Codable, Sendable, Identifiable, Equatable {
         case rerunFile = "rerun_file"
         case profile
         case remote
+        case serializedClusterLabel = "cluster_label"
+        case serializedFailureHeadline = "failure_headline"
         case schedulerState = "scheduler_state"
         case terminal
         case attention
@@ -907,14 +921,11 @@ public struct JobCardSnapshot: Codable, Sendable, Identifiable, Equatable {
         postMortem?.timeline.first { !$0.collateral && $0.exitCode != nil }
     }
 
-    /// What went wrong in plain words, built only from structured fields: the
-    /// cause and what happened to the first failing service (`Out of memory:
-    /// vllm-server was killed on node-01 (exit 137)`). A job that is still
-    /// running never presents its scheduler state as the outcome
-    /// (`vllm-server was killed on node-01 (exit 137) · job still running`).
-    /// Banners and other sinks carry the raw form (`failure_headline` in
-    /// `snapshot.rs`).
+    /// What went wrong in plain words: uses Rust-computed `failure_headline`
+    /// when present in `snapshot.json`, falling back to formatting structured
+    /// `post_mortem` fields for older snapshots.
     public var failureHeadline: String {
+        if let precomputed = serializedFailureHeadline, !precomputed.isEmpty { return precomputed }
         guard let pm = postMortem else { return headline }
         if !terminal, let row = firstFailure, let code = row.exitCode {
             return "\(serviceFailure(row, code: code)) · job still running"
@@ -1112,6 +1123,9 @@ public struct ClusterSessionSnapshot: Codable, Sendable, Identifiable, Equatable
     /// (`deadline_is_estimate`). Absent or `false` when the deadline is the
     /// configured keepalive cap.
     public let deadlineIsEstimate: Bool?
+    /// Rust-computed sign-in impact detail (`sign_in_detail` in `snapshot.rs`)
+    /// for `auth_required` sessions; `nil` from older snapshots or live sessions.
+    public let signInDetail: String?
 
     enum CodingKeys: String, CodingKey {
         case profile
@@ -1124,6 +1138,7 @@ public struct ClusterSessionSnapshot: Codable, Sendable, Identifiable, Equatable
         case note
         case projectRoot = "project_root"
         case deadlineIsEstimate = "deadline_is_estimate"
+        case signInDetail = "sign_in_detail"
     }
 
     /// `settings.toml` profile to pass as `--profile`, if any (mirrors
@@ -1241,6 +1256,10 @@ public struct ProjectStatus: Codable, Sendable, Equatable {
     public let duplicateAlias: Bool
     /// Why the project is not live (sanitized, at most 160 characters).
     public let note: String?
+    /// Local directories to watch for state changes, resolved by Rust via
+    /// `hpc-compose context --format json` (`watch_paths` in `snapshot.rs`);
+    /// `nil` or empty from older snapshots or for remote projects.
+    public let watchPaths: [String]?
 
     enum CodingKeys: String, CodingKey {
         case alias
@@ -1253,6 +1272,7 @@ public struct ProjectStatus: Codable, Sendable, Equatable {
         case automaticPolling = "automatic_polling"
         case duplicateAlias = "duplicate_alias"
         case note
+        case watchPaths = "watch_paths"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1267,6 +1287,7 @@ public struct ProjectStatus: Codable, Sendable, Equatable {
         automaticPolling = c.lenient(Bool.self, forKey: .automaticPolling) ?? true
         duplicateAlias = c.lenient(Bool.self, forKey: .duplicateAlias) ?? false
         note = c.lenient(String.self, forKey: .note)
+        watchPaths = c.lenient([String].self, forKey: .watchPaths)
     }
 
     /// `ml-train`, or `ml-train (/work/ml)` when another project has the
@@ -1292,6 +1313,9 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
     public let pollIntervalSeconds: UInt64
     public let worstAttention: VisualAttention
     public let fleetFreshness: Freshness
+    /// Rust-computed fleet-level `PetState` at `generated_at_unix`
+    /// (`pet_state` in `snapshot.rs`); `nil` from older snapshots.
+    public let petState: PetState?
     /// Counts over `jobs`; recomputed here when the file listed a job twice.
     public let counts: FleetCounts
     /// One card per job (see `reconcileJobCards`), in file order.
@@ -1340,6 +1364,7 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
         case pollIntervalSeconds = "poll_interval_seconds"
         case worstAttention = "worst_attention"
         case fleetFreshness = "fleet_freshness"
+        case petState = "pet_state"
         case counts
         case jobs
         case sessions
@@ -1371,8 +1396,10 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
         droppedDuplicateJobs = reconciled.droppedDuplicates
         if reconciled.droppedDuplicates > 0 {
             (worstAttention, counts) = fleetCounts(of: jobs, authRequiredClusters: fileCounts.authRequiredClusters)
+            petState = nil
         } else {
             (worstAttention, counts) = (fileWorst, fileCounts)
+            petState = c.lenient(PetState.self, forKey: .petState)
         }
         sessions = try c.decode([ClusterSessionSnapshot].self, forKey: .sessions)
         coalescedWakeEvents = c.lenient(Int.self, forKey: .coalescedWakeEvents) ?? 0
@@ -1787,12 +1814,13 @@ public struct BarSnapshot: Codable, Sendable, Equatable {
         return (session.note ?? "").contains("paused")
     }
 
-    /// `2 jobs not updating · Slurm mail configured for 1`: what a missing
-    /// sign-in means for the running jobs polled through `session`. A poller
-    /// that reports projects also says which jobs configured Slurm mail, so
-    /// the mail clause counts those; an older one only says that some project
-    /// on the cluster did (`ClusterSessionSnapshot.signInDetail`).
+    /// `2 jobs not updating · Slurm mail configured for 1`: uses Rust-computed
+    /// `session.signInDetail` when present in `snapshot.json`, falling back to
+    /// computing from active jobs for older snapshots.
     public func signInDetail(on session: ClusterSessionSnapshot) -> String {
+        if let precomputed = session.signInDetail, !precomputed.isEmpty {
+            return precomputed
+        }
         let affected = jobs.filter { job in
             guard !job.terminal, job.remote == session.loginHost else { return false }
             if let settingsProfile = session.settingsProfile { return job.profile == settingsProfile }

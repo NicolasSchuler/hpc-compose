@@ -1,9 +1,9 @@
 import Foundation
 import HpcComposeBarCore
 
-/// Regression checks for the pure view-model logic extracted into
-/// `HpcComposeBarCore` (TST-13), local-project FSEvents path selection (BAR-9),
-/// and `DesignPalette` token parity against `schema/design-tokens.json` (ARCH-22).
+/// Regression checks for pure view-model logic extracted into
+/// `HpcComposeBarCore`, local-project FSEvents path selection, and
+/// `DesignPalette` token parity against `schema/design-tokens.json`.
 @MainActor
 func viewModelAndTokenChecks(designTokensPath: String?) throws {
     func jobJSON(
@@ -356,25 +356,76 @@ func viewModelAndTokenChecks(designTokensPath: String?) throws {
           "an array toast: \(arrayToast?.verb ?? "") / \(arrayToast?.subject ?? "") / \(arrayToast?.detail(jobs: toastSnap.jobs) ?? "")")
     check(pending.allSatisfy { !$0.verb.isEmpty && !$0.verb.contains($0.subject) }, "every toast has a verb apart from its name")
 
-    // The effective config as `config show` prints it.
-    let config = EffectiveConfig(toml: """
-        hpc_compose_bin = "/opt/bin/hpc-compose"
-        poll_interval_seconds = 60
-        [keepalive_policy]
-        mode = "cap_hours"
-        cap_hours = 8
-        [quiet_hours]
-        enabled = true
-        start = "22:00"
-        end = "07:00"
+    // The effective config decoded from `hpc-compose-bar config --json`.
+    let config = try EffectiveConfig.decodeJSON("""
+        {
+          "schema_version": 1,
+          "config_path": "/tmp/config.toml",
+          "poll_interval_seconds": 60,
+          "glance_mode": "counts",
+          "pet_enabled": false,
+          "keepalive_policy": {"mode": "cap_hours", "cap_hours": 8},
+          "quiet_hours": {"enabled": true, "start": "22:00", "end": "07:00"},
+          "hpc_compose_bin": "/opt/bin/hpc-compose",
+          "ssh_bin": "ssh",
+          "terminal": null
+        }
         """)
     check(config.hpcComposeBin == "/opt/bin/hpc-compose" && config.pollingSummary.hasPrefix("Every 1m while a job runs")
             && config.pollingSummary.hasSuffix("for up to 8 h after a sign-in."),
           "polling cadence in words: \(config.pollingSummary)")
+    let manualCfg = try EffectiveConfig.decodeJSON("""
+        {"schema_version": 1, "keepalive_policy": {"mode": "manual"}, "quiet_hours": {"enabled": false, "start": "22:00", "end": "07:00"}}
+        """)
+    check(manualCfg.pollingSummary.contains("only when you refresh")
+            && manualCfg.quietHoursSummary(minuteOfDay: 0) == "Off",
+          "manual policy and disabled quiet hours decode via JSON")
+    let emptyCfg = try EffectiveConfig.decodeJSON("{}")
     check(config.quietHoursSummary(minuteOfDay: 23 * 60) == "On, 22:00 to 07:00 (quiet now)"
             && config.quietHoursSummary(minuteOfDay: 7 * 60) == "On, 22:00 to 07:00"
-            && EffectiveConfig(toml: "").quietHoursSummary(minuteOfDay: 0) == "Off",
+            && emptyCfg.quietHoursSummary(minuteOfDay: 0) == "Off",
           "quiet hours span midnight")
+
+    // Rust-computed presentation fields in snapshot.json are consumed directly by Swift.
+    let precomputedJSON = """
+    {"schema_version": 1, "generated_at_unix": 1000, "poll_interval_seconds": 30,
+     "worst_attention": "action_required", "fleet_freshness": "auth_required",
+     "pet_state": "sweating",
+     "counts": {"action_required": 1, "degraded": 0, "progressing": 0, "healthy": 0,
+                "completed_unseen": 0, "auth_required_clusters": 1},
+     "jobs": [{
+       "job_id": "88", "display_name": "pre", "project_alias": "p", "project_root": "/work/p",
+       "profile": "gpu", "remote": "u@host.example",
+       "cluster_label": "custom-cluster-label",
+       "failure_headline": "Rust failure headline",
+       "scheduler_state": "FAILED", "terminal": true, "attention": "action_required",
+       "freshness": "live", "headline": "raw", "observed_nodes": 1, "expected_nodes": 1,
+       "supports_allocation_conclusions": true,
+       "post_mortem": {
+         "outcome": "FAILED",
+         "fix": "hpc-compose debug --job-id 88",
+         "next_command": "cd /work/p && hpc-compose debug --job-id 88 --profile gpu --remote=u@host.example",
+         "timeline": []
+       }
+     }],
+     "sessions": [{
+       "profile": "gpu", "login_host": "u@host.example", "freshness": "auth_required",
+       "notify_email_configured": false, "sign_in_detail": "3 jobs not updating · Slurm mail configured"
+     }]}
+    """
+    let precomputed = try JSONDecoder().decode(BarSnapshot.self, from: Data(precomputedJSON.utf8))
+    check(derivePetState(snapshot: precomputed, nowUnix: 1000) == .sweating,
+          "Swift consumes Rust-computed pet_state directly")
+    check(precomputed.jobs[0].clusterLabel == "custom-cluster-label",
+          "Swift consumes Rust-computed cluster_label directly")
+    check(precomputed.jobs[0].failureHeadline == "Rust failure headline",
+          "Swift consumes Rust-computed failure_headline directly")
+    check(precomputed.jobs[0].postMortem?.resolvedNextCommand(for: precomputed.jobs[0])
+            == "cd /work/p && hpc-compose debug --job-id 88 --profile gpu --remote=u@host.example",
+          "Swift consumes Rust-computed post_mortem.next_command directly")
+    check(precomputed.signInDetail(on: precomputed.sessions[0])
+            == "3 jobs not updating · Slurm mail configured",
+          "Swift consumes Rust-computed session.sign_in_detail directly")
 
     // 4. Poll-interval and background wakeup scheduling.
     check(effectivePollIntervalSeconds(configured: 10, lowPowerMode: false) == 30, "normal floor is 30s")
@@ -398,29 +449,46 @@ func viewModelAndTokenChecks(designTokensPath: String?) throws {
     check(secondsUntilNextBackgroundPoll(snapshot: activeSnap, nowSeconds: 1010, lastPollAttemptSeconds: nil, lowPowerMode: true) == 110,
           "LPM stretches active poll interval to 120s")
 
-    // 5. Local project FSEvents watch paths (BAR-9): local only, never remote, never demo, never misconfigured.
+    // 5. Local project FSEvents watch paths: consume Rust-resolved `watch_paths`
+    // (with legacy fallback for older snapshots), strictly excluding remote, demo, and misconfigured.
     let watchSnap = try decodeSnap(
         projects: [
-            "{\"alias\": \"local-existing\", \"project_root\": \"/work/local-a\", \"state\": \"live\", \"automatic_polling\": true}",
-            "{\"alias\": \"local-fresh\", \"project_root\": \"/work/local-b\", \"state\": \"live\", \"automatic_polling\": true}",
-            "{\"alias\": \"remote-cluster\", \"project_root\": \"/work/remote-c\", \"remote\": \"u@haicore.example\", \"state\": \"auth_required\", \"automatic_polling\": false}",
-            "{\"alias\": \"broken-local\", \"project_root\": \"/work/missing\", \"state\": \"misconfigured\", \"automatic_polling\": false}",
+            "{\"alias\": \"local-explicit\", \"project_root\": \"/work/repo\", \"compose_file\": \"sub/train.yaml\", \"state\": \"live\", \"automatic_polling\": true, \"watch_paths\": [\"/work/repo/sub/.hpc-compose\", \"/work/repo/sub/.hpc-compose/jobs\"]}",
+            "{\"alias\": \"local-explicit-fresh\", \"project_root\": \"/work/repo-fresh\", \"compose_file\": \"sub/train.yaml\", \"state\": \"live\", \"automatic_polling\": true, \"watch_paths\": [\"/work/repo-fresh/sub/.hpc-compose\", \"/work/repo-fresh/sub/.hpc-compose/jobs\"]}",
+            "{\"alias\": \"local-legacy-existing\", \"project_root\": \"/work/local-a\", \"state\": \"live\", \"automatic_polling\": true}",
+            "{\"alias\": \"local-legacy-fresh\", \"project_root\": \"/work/local-b\", \"state\": \"live\", \"automatic_polling\": true}",
+            "{\"alias\": \"remote-cluster\", \"project_root\": \"/work/remote-c\", \"remote\": \"u@haicore.example\", \"state\": \"auth_required\", \"automatic_polling\": false, \"watch_paths\": [\"/work/remote-c/.hpc-compose\"]}",
+            "{\"alias\": \"broken-local\", \"project_root\": \"/work/missing\", \"state\": \"misconfigured\", \"automatic_polling\": false, \"watch_paths\": [\"/work/missing/.hpc-compose\"]}",
         ],
         monitoringState: "partial"
     )
     let fakeDirs: Set<String> = [
+        "/work/repo",
+        "/work/repo/sub",
+        "/work/repo/sub/.hpc-compose",
+        "/work/repo/sub/.hpc-compose/jobs",
+        "/work/repo-fresh",
+        "/work/repo-fresh/sub",
         "/work/local-a",
         "/work/local-a/.hpc-compose",
         "/work/local-a/.hpc-compose/jobs",
         "/work/local-b",
         "/work/remote-c",
         "/work/remote-c/.hpc-compose",
+        "/work/missing/.hpc-compose",
     ]
     let watched = localProjectWatchPaths(from: watchSnap) { fakeDirs.contains($0) }
-    check(watched == ["/work/local-a/.hpc-compose", "/work/local-a/.hpc-compose/jobs", "/work/local-b"],
-          "local watcher includes local .hpc-compose/jobs and fresh root, strictly excluding remote and misconfigured: \(watched)")
+    check(watched == [
+        "/work/local-a/.hpc-compose",
+        "/work/local-a/.hpc-compose/jobs",
+        "/work/local-b",
+        "/work/repo-fresh/sub",
+        "/work/repo/sub/.hpc-compose",
+        "/work/repo/sub/.hpc-compose/jobs",
+    ],
+          "local watcher consumes explicit watch_paths with legacy fallback, excluding remote and misconfigured: \(watched)")
     let demoWatchSnap = try decodeSnap(
-        projects: ["{\"alias\": \"local-existing\", \"project_root\": \"/work/local-a\", \"state\": \"live\", \"automatic_polling\": true}"],
+        projects: ["{\"alias\": \"local-existing\", \"project_root\": \"/work/local-a\", \"state\": \"live\", \"automatic_polling\": true, \"watch_paths\": [\"/work/local-a/.hpc-compose\"]}"],
         demo: true
     )
     check(localProjectWatchPaths(from: demoWatchSnap) { fakeDirs.contains($0) }.isEmpty,
@@ -458,7 +526,7 @@ func viewModelAndTokenChecks(designTokensPath: String?) throws {
     check(!coalescer.isPolling && !coalescer.pendingPollRequested && !coalescer.pendingPollManual,
           "cancelAll clears in-flight and queued state")
 
-    // 6. DesignPalette token parity against schema/design-tokens.json (ARCH-22).
+    // 6. DesignPalette token parity against schema/design-tokens.json.
     let resolvedTokensURL: URL? = {
         if let explicit = designTokensPath { return URL(fileURLWithPath: explicit) }
         let candidates = [

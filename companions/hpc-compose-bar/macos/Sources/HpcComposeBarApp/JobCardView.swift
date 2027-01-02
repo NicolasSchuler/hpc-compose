@@ -176,7 +176,7 @@ struct PrimaryActionButton: View {
     var body: some View {
         let actions = vm.actions(for: job)
         let alerts = !job.isAcknowledgedFailure && job.attention == .actionRequired
-        Button(actions.primaryTitle) { vm.open(actions.primary, job: job) }
+        Button(actions.primaryTitle) { vm.open(actions.primaryAction, job: job) }
             .buttonStyle(CardButtonStyle(pal: pal, tint: alerts ? pal.actionLabel : pal.textPrimary))
             .disabled(!actions.handoffsAllowed)
             .help(actions.handoffsAllowed ? "\(actions.primaryHelp) (↩)" : actions.primaryHelp)
@@ -237,15 +237,15 @@ struct JobMenuItems: View {
             Button(dismissal.title) { vm.dismissAlert(of: job) }
             Divider()
         }
-        Button(actions.primaryTitle) { vm.open(actions.primary, job: job) }
+        Button(actions.primaryTitle) { vm.open(actions.primaryAction, job: job) }
             .disabled(!actions.handoffsAllowed)
-        if actions.primary != "logs" {
-            Button("Logs") { vm.open("logs", job: job) }
+        if actions.primaryAction != .logs {
+            Button("Logs") { vm.open(.logs, job: job) }
                 .disabled(actions.logsUnavailable != nil)
         }
         Divider()
         Button("Copy Job ID") { vm.copyText(job.jobId) }
-        Button("Copy \(actions.primaryTitle) Command") { vm.copyCommand(actions.primary, job: job) }
+        Button("Copy \(actions.primaryTitle) Command") { vm.copyCommand(actions.primaryAction, job: job) }
             .disabled(!actions.handoffsAllowed)
         if let title = actions.changeTitle {
             Divider()
@@ -1262,8 +1262,8 @@ struct WhatHappenedGrid: View {
                 if let check = postMortem.recordsCheck, !check.hasPrefix("OK") {
                     row("Records check") { Text(check) }
                 }
-                if let fix = postMortem.fix, fix != job.suggestedRemedy,
-                   let next = postMortem.fixCommand ?? qualifiedNextCommand(fix, for: job)
+                if postMortem.fix != job.suggestedRemedy,
+                   let next = postMortem.resolvedNextCommand(for: job)
                 {
                     // Shown and copied as it must run for this job: in its
                     // project folder, against its profile and login host,
@@ -1585,16 +1585,16 @@ struct ServiceRow: View {
     @ViewBuilder
     private func menuItems(_ service: ServiceBrief, canShell: Bool, logs: Bool, handoffs: Bool) -> some View {
         Button("Logs for \(service.name)") {
-            vm.open("logs", job: job, service: service.name)
+            vm.open(.logs, job: job, service: service.name)
         }
         .disabled(!logs || !handoffs)
         if canShell {
             Button("Shell next to \(service.name)") {
-                vm.open("shell", job: job, service: service.name)
+                vm.open(.shell, job: job, service: service.name)
             }
         }
         Button("Copy logs command") {
-            vm.copyCommand("logs", job: job, service: service.name)
+            vm.copyCommand(.logs, job: job, service: service.name)
         }
         .disabled(!logs || !handoffs)
     }
@@ -1615,26 +1615,26 @@ struct ServiceRow: View {
         } else if logs && canShell {
             base
                 .accessibilityAction(named: Text("Logs for \(service.name)")) {
-                    vm.open("logs", job: job, service: service.name)
+                    vm.open(.logs, job: job, service: service.name)
                 }
                 .accessibilityAction(named: Text("Copy logs command for \(service.name)")) {
-                    vm.copyCommand("logs", job: job, service: service.name)
+                    vm.copyCommand(.logs, job: job, service: service.name)
                 }
                 .accessibilityAction(named: Text("Shell next to \(service.name)")) {
-                    vm.open("shell", job: job, service: service.name)
+                    vm.open(.shell, job: job, service: service.name)
                 }
         } else if logs {
             base
                 .accessibilityAction(named: Text("Logs for \(service.name)")) {
-                    vm.open("logs", job: job, service: service.name)
+                    vm.open(.logs, job: job, service: service.name)
                 }
                 .accessibilityAction(named: Text("Copy logs command for \(service.name)")) {
-                    vm.copyCommand("logs", job: job, service: service.name)
+                    vm.copyCommand(.logs, job: job, service: service.name)
                 }
         } else if canShell {
             base
                 .accessibilityAction(named: Text("Shell next to \(service.name)")) {
-                    vm.open("shell", job: job, service: service.name)
+                    vm.open(.shell, job: job, service: service.name)
                 }
         } else {
             base
@@ -1872,7 +1872,7 @@ struct JobActionsRow: View {
         // Omit Logs when unavailable for this job's lifecycle/backend (e.g.
         // queued jobs have no logs yet); keep preview-disabled Logs on example
         // jobs that normally offer logs.
-        let showLogs = actions.primary != "logs"
+        let showLogs = actions.primaryAction != .logs
             && (actions.logsUnavailable == nil || (!actions.handoffsAllowed && job.offeredActions.contains("logs")))
         let hasDismissal = showsDismissal && vm.dismissal(for: job) != nil
         ViewThatFits(in: .horizontal) {
@@ -1903,13 +1903,13 @@ struct JobActionsRow: View {
     }
 
     private func logsButton(_ actions: JobActions) -> some View {
-        Button("Logs") { vm.open("logs", job: job) }
+        Button("Logs") { vm.open(.logs, job: job) }
             .disabled(actions.logsUnavailable != nil)
             .help(actions.logsUnavailable ?? "Open the job's logs in Terminal (⌘L)")
     }
 
     private func copyCommandButton(_ actions: JobActions) -> some View {
-        Button("Copy Command") { vm.copyCommand(actions.primary, job: job) }
+        Button("Copy Command") { vm.copyCommand(actions.primaryAction, job: job) }
             .disabled(!actions.handoffsAllowed)
             .help(actions.handoffsAllowed ? "Copy the \(actions.primary) command for this job" : actions.primaryHelp)
     }

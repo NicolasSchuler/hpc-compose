@@ -204,4 +204,93 @@ final class BarCliTests: XCTestCase {
         XCTAssertEqual(result.stdout, "")
         XCTAssertEqual(result.stderr, "cancelled")
     }
+
+    func testTypedBarCliCommandsAndHandOffActionsBuildSafeArgv() throws {
+        let jobJSON = """
+        {"job_id": "4242", "display_name": "train", "project_alias": "ml", "project_root": "/work/ml",
+         "profile": "haicore", "remote": "u@login.example", "scheduler_state": "RUNNING",
+         "terminal": false, "attention": "healthy", "freshness": "live", "headline": "ok",
+         "observed_nodes": 1, "expected_nodes": 1, "supports_allocation_conclusions": true}
+        """
+        let job = try JSONDecoder().decode(JobCardSnapshot.self, from: Data(jobJSON.utf8))
+
+        XCTAssertEqual(
+            BarCliCommand.poll(manual: false, noDesktopNotify: true).arguments,
+            ["poll", "--no-desktop-notify"]
+        )
+        XCTAssertEqual(
+            BarCliCommand.poll(manual: true, noDesktopNotify: true).arguments,
+            ["poll", "--no-desktop-notify", "--manual"]
+        )
+        XCTAssertEqual(
+            BarCliCommand.pollDemo(stateDir: "/tmp/demo").arguments,
+            ["--state-dir", "/tmp/demo", "poll", "--demo", "--json"]
+        )
+        XCTAssertEqual(
+            BarCliCommand.config(json: true).arguments,
+            ["config", "--json"]
+        )
+        XCTAssertEqual(
+            BarCliCommand.config(printDefaults: true).arguments,
+            ["config", "--print-defaults"]
+        )
+        XCTAssertEqual(BarCliCommand.version.arguments, ["--version"])
+        XCTAssertEqual(
+            BarCliCommand.ack(job: job).arguments,
+            ["ack", "--job", "4242", "--profile", "haicore", "--remote", "u@login.example"]
+        )
+        XCTAssertEqual(
+            BarCliCommand.snooze(job: job, minutes: 60).arguments,
+            ["snooze", "--minutes", "60", "--job", "4242", "--profile", "haicore", "--remote", "u@login.example"]
+        )
+        XCTAssertEqual(
+            BarCliCommand.open(
+                action: .rerun,
+                target: HandOffTargetArgs(job: job, composeFile: "/work/ml/train.yaml"),
+                dryRun: true
+            ).arguments,
+            [
+                "open", "--action", "rerun",
+                "--compose-file", "/work/ml/train.yaml",
+                "--job", "4242", "--project-root", "/work/ml",
+                "--profile", "haicore", "--remote", "u@login.example",
+                "--dry-run",
+            ]
+        )
+        XCTAssertEqual(
+            BarCliCommand.copy(
+                action: .logs,
+                target: HandOffTargetArgs(job: job, service: "trainer")
+            ).arguments,
+            [
+                "copy", "--action", "logs",
+                "--job", "4242", "--project-root", "/work/ml",
+                "--profile", "haicore", "--remote", "u@login.example",
+                "--service", "trainer",
+            ]
+        )
+        XCTAssertEqual(
+            BarCliCommand.open(
+                action: .remoteLogin,
+                target: HandOffTargetArgs(projectRoot: "/work/ml", profile: "haicore", remote: "u@login.example")
+            ).arguments,
+            [
+                "open", "--action", "remote-login",
+                "--project-root", "/work/ml", "--profile", "haicore", "--remote", "u@login.example",
+            ]
+        )
+
+        // Verify HandOffAction mutation classification and absence of confirmation flags.
+        XCTAssertEqual(HandOffAction.allCases.count, 11)
+        for action in HandOffAction.allCases {
+            let openArgs = BarCliCommand.open(action: action, target: HandOffTargetArgs(job: job)).arguments
+            XCTAssertFalse(openArgs.contains("--yes") || openArgs.contains("-y"))
+        }
+        XCTAssertTrue(HandOffAction.rerun.isMutating)
+        XCTAssertTrue(HandOffAction.cancelGraceful.isMutating)
+        XCTAssertTrue(HandOffAction.cancelQueued.isMutating)
+        XCTAssertFalse(HandOffAction.watch.isMutating)
+        XCTAssertFalse(HandOffAction.logs.isMutating)
+        XCTAssertFalse(HandOffAction.remoteLogin.isMutating)
+    }
 }

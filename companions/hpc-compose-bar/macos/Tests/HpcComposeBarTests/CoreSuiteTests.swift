@@ -11,8 +11,8 @@ final class CoreSuiteTests: XCTestCase {
         }
     }
 
-    private func repoDesignTokensPath() -> String? {
-        // Tests/HpcComposeBarTests/CoreSuiteTests.swift -> repo root/schema/design-tokens.json
+    private func repoSchemaFile(_ relativePath: String) -> String? {
+        // Tests/HpcComposeBarTests/CoreSuiteTests.swift -> repo root/<relativePath>
         let fileURL = URL(fileURLWithPath: #filePath)
         let repoRoot = fileURL
             .deletingLastPathComponent()
@@ -21,8 +21,8 @@ final class CoreSuiteTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let tokensURL = repoRoot.appendingPathComponent("schema/design-tokens.json")
-        return FileManager.default.fileExists(atPath: tokensURL.path) ? tokensURL.path : nil
+        let url = repoRoot.appendingPathComponent(relativePath)
+        return FileManager.default.fileExists(atPath: url.path) ? url.path : nil
     }
 
     func testCoreIconsSnapshotsAndPresentationChecks() throws {
@@ -38,9 +38,20 @@ final class CoreSuiteTests: XCTestCase {
         defer { CoreCheckSuite.onFailure = nil }
 
         let tokensPath = try XCTUnwrap(
-            repoDesignTokensPath(),
+            repoSchemaFile("schema/design-tokens.json"),
             "expected checked-in schema/design-tokens.json relative to package"
         )
         try CoreCheckSuite.runViewModelAndTokenChecks(designTokensPath: tokensPath)
+    }
+
+    func testSnapshotSchemaEnumParity() throws {
+        installXCTestHandler()
+        defer { CoreCheckSuite.onFailure = nil }
+
+        let schemaPath = try XCTUnwrap(
+            repoSchemaFile("schema/bar-snapshot.schema.json"),
+            "expected checked-in schema/bar-snapshot.schema.json relative to package"
+        )
+        try CoreCheckSuite.verifySnapshotSchema(atPath: schemaPath)
     }
 }

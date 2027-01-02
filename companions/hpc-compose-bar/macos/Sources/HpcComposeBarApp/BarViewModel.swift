@@ -535,10 +535,10 @@ final class BarViewModel: ObservableObject {
             }
         case .primaryAction:
             guard let selected, actions(for: selected).handoffsAllowed else { return false }
-            open(actions(for: selected).primary, job: selected)
+            open(actions(for: selected).primaryAction, job: selected)
         case .logs:
             guard let selected, actions(for: selected).logsUnavailable == nil else { return false }
-            open("logs", job: selected)
+            open(.logs, job: selected)
         case .copyJobId:
             guard let selected else { return false }
             copyText(selected.jobId)
@@ -603,7 +603,7 @@ final class BarViewModel: ObservableObject {
                 .appendingPathComponent("hpc-compose-bar-example-\(ProcessInfo.processInfo.processIdentifier)")
             defer { try? FileManager.default.removeItem(at: folder) }
             let result = await BarCli.run(
-                ["--state-dir", folder.path, "poll", "--demo", "--json"],
+                .pollDemo(stateDir: folder.path),
                 timeoutSeconds: 15
             )
             if let diagnostic = result.diagnostic {
@@ -879,13 +879,13 @@ final class BarViewModel: ObservableObject {
         if mode == .interactive { defaults.set(list, forKey: defaultsKey) }
     }
 
-    // MARK: Polling & local project directory watching (BAR-9)
+    // MARK: Polling & local project directory watching
 
-    /// Watches `<project>/.hpc-compose/` (and `jobs/`, or `<project>` before
-    /// the first submission) for local projects without a `remote` host so
-    /// newly submitted local jobs refresh automatically while idle. Remote
-    /// projects are never watched or polled here, preserving the 0-packet
-    /// 2FA guard.
+    /// Watches resolved local project directories (`project.watchPaths`, or
+    /// `<project>/.hpc-compose/` for older snapshots) for local projects
+    /// without a `remote` host so newly submitted local jobs refresh
+    /// automatically while idle. Remote projects are never watched or polled
+    /// here, preserving the 0-packet 2FA guard.
     private func updateLocalProjectWatchers(for snap: BarSnapshot) {
         guard mode == .interactive else { return }
         let desired = Set(localProjectWatchPaths(from: snap) { path in
@@ -983,9 +983,10 @@ final class BarViewModel: ObservableObject {
         var currentManual = manual
         while true {
             lastPollAttempt = Date()
-            var args = ["poll", "--no-desktop-notify"]
-            if currentManual { args.append("--manual") }
-            let result = await BarCli.run(args, timeoutSeconds: 45)
+            let result = await BarCli.run(
+                .poll(manual: currentManual, noDesktopNotify: true),
+                timeoutSeconds: 45
+            )
             guard !Task.isCancelled else { return }
             if result.succeeded {
                 lastError = nil
@@ -1022,16 +1023,17 @@ final class BarViewModel: ObservableObject {
     /// Opens a validated `hpc-compose` command in the user's terminal. Example
     /// data opens nothing.
     func open(
-        _ action: String,
+        _ action: HandOffAction,
         job: JobCardSnapshot? = nil,
         service: String? = nil,
         profile: String? = nil,
         remote: String? = nil
     ) {
         guard !isShowingExample else { return }
-        let args = ["open", "--action", action]
-            + handoffTarget(job: job, service: service, profile: profile, remote: remote)
-        runAction(args)
+        runAction(.open(
+            action: action,
+            target: handoffTarget(job: job, service: service, profile: profile, remote: remote)
+        ))
     }
 
     /// Starts the action that changes the job at its stage; each one asks
@@ -1054,11 +1056,13 @@ final class BarViewModel: ObservableObject {
               actions(for: job).changeUnavailable == nil
         else { return }
         rerunningJobIds.insert(job.id)
-        let args = ["open", "--action", "rerun", "--compose-file", file]
-            + handoffTarget(job: job, service: nil, profile: nil, remote: nil)
+        let target = HandOffTargetArgs(job: job, composeFile: file)
         Task {
             defer { rerunningJobIds.remove(job.id) }
-            let result = await BarCli.run(args + ["--dry-run"], timeoutSeconds: 10)
+            let result = await BarCli.run(
+                .open(action: .rerun, target: target, dryRun: true),
+                timeoutSeconds: 10
+            )
             guard !isShowingExample else { return }
             if let diagnostic = result.diagnostic {
                 lastError = "Cannot rerun job \(job.jobId). \(diagnostic)"
@@ -1073,7 +1077,7 @@ final class BarViewModel: ObservableObject {
             NSApp.activate()
             guard alert.runModal() == ConfirmationDialog.changeResponse else { return }
             guard !isShowingExample else { return }
-            runAction(args + ["--expect-command", command])
+            runAction(.open(action: .rerun, target: target, expectCommand: command))
         }
     }
 
@@ -1089,7 +1093,7 @@ final class BarViewModel: ObservableObject {
         let alert = StopConfirmation.makeAlert(job: job, withdraw: change == .withdraw)
         NSApp.activate()
         guard alert.runModal() == ConfirmationDialog.changeResponse else { return }
-        open(change.action, job: job)
+        open(change.handoffAction, job: job)
     }
 
     /// The dismissal to offer for `job` now; `nil` when there is none.
@@ -1110,10 +1114,10 @@ final class BarViewModel: ObservableObject {
     /// banners, and reloads `snapshot.json`.
     private func dismissAlert(of job: JobCardSnapshot, _ dismissal: AlertDismissal) async {
         guard mode == .interactive else { return }
-        let args = dismissal.arguments(for: job)
-        let result = await BarCli.run(args, timeoutSeconds: 10)
+        let command = dismissal.command(for: job)
+        let result = await BarCli.run(command, timeoutSeconds: 10)
         if let diagnostic = result.diagnostic {
-            lastError = "\(args.first ?? "Action") failed: \(diagnostic)"
+            lastError = "\(command.label) failed: \(diagnostic)"
             return
         }
         lastError = nil
@@ -1153,13 +1157,15 @@ final class BarViewModel: ObservableObject {
             projectRoot: session?.projectRoot.flatMap { $0.isEmpty ? nil : $0 }
         )
         let resolvedRemote: String? = loginHost.isEmpty ? nil : loginHost
-        var args = ["open", "--action", "remote-login"]
-            + handoffTarget(job: nil, service: nil, profile: target.profile, remote: resolvedRemote)
         let projectRoot = target.projectRoot ?? knownProjectRoots["\(displayProfile)|\(loginHost)"]
-        if let projectRoot, !projectRoot.isEmpty {
-            args += ["--project-root", projectRoot]
-        }
-        runAction(args)
+        runAction(.open(
+            action: .remoteLogin,
+            target: HandOffTargetArgs(
+                projectRoot: projectRoot,
+                profile: target.profile,
+                remote: resolvedRemote
+            )
+        ))
     }
 
     /// The folder a sign-in for a session runs in, so a settings profile
@@ -1195,27 +1201,29 @@ final class BarViewModel: ObservableObject {
 
     /// Copies the validated `hpc-compose` command for `action` to the
     /// clipboard: the same command `open` runs for the same job.
-    func copyCommand(_ action: String, job: JobCardSnapshot, service: String? = nil) {
+    func copyCommand(_ action: HandOffAction, job: JobCardSnapshot, service: String? = nil) {
         guard !isShowingExample else { return }
-        runAction(
-            ["copy", "--action", action]
-                + handoffTarget(job: job, service: service, profile: nil, remote: nil)
-        )
+        runAction(.copy(
+            action: action,
+            target: HandOffTargetArgs(job: job, service: service)
+        ))
     }
 
     /// Copies the `Next` command of a failure so it reaches the same job as
-    /// the card's buttons: as the poller resolved it (`fix_command`), else
-    /// through the CLI's copy route when the command is one of its
-    /// hand-offs, else qualified with the job's folder, profile, and login
-    /// host.
+    /// the card's buttons: as the poller resolved it (`next_command` /
+    /// `fix_command`), else through the CLI's copy route when the command is
+    /// one of its hand-offs, else qualified with the job's folder, profile,
+    /// and login host.
     func copyNextCommand(_ postMortem: PostMortemSnapshot, job: JobCardSnapshot) {
         guard !isShowingExample else { return }
-        if let resolved = postMortem.fixCommand {
+        if let resolved = postMortem.resolvedNextCommand {
             copyText(resolved)
             return
         }
         guard let command = postMortem.fix else { return }
-        if let action = launcherAction(forNextCommand: command, job: job) {
+        if let actionName = launcherAction(forNextCommand: command, job: job),
+           let action = HandOffAction(rawValue: actionName)
+        {
             copyCommand(action, job: job)
         } else if let qualified = qualifiedNextCommand(command, for: job) {
             copyText(qualified)
@@ -1232,31 +1240,19 @@ final class BarViewModel: ObservableObject {
         service: String?,
         profile: String?,
         remote: String?
-    ) -> [String] {
-        var args: [String] = []
+    ) -> HandOffTargetArgs {
         if let job {
-            args += ["--job", job.jobId]
-            if !job.projectRoot.isEmpty { args += ["--project-root", job.projectRoot] }
-            if let jobProfile = job.profile, !jobProfile.isEmpty {
-                args += ["--profile", jobProfile]
-            }
-            if let jobRemote = job.remote, !jobRemote.isEmpty {
-                args += ["--remote", jobRemote]
-            }
-        } else {
-            if let profile, !profile.isEmpty { args += ["--profile", profile] }
-            if let remote, !remote.isEmpty { args += ["--remote", remote] }
+            return HandOffTargetArgs(job: job, service: service)
         }
-        if let service, !service.isEmpty { args += ["--service", service] }
-        return args
+        return HandOffTargetArgs(profile: profile, remote: remote, service: service)
     }
 
-    private func runAction(_ args: [String]) {
+    private func runAction(_ command: BarCliCommand) {
         guard mode == .interactive else { return }
         Task {
-            let result = await BarCli.run(args, timeoutSeconds: 10)
+            let result = await BarCli.run(command, timeoutSeconds: 10)
             if let diagnostic = result.diagnostic {
-                lastError = "\(args.first ?? "Action") failed: \(diagnostic)"
+                lastError = "\(command.label) failed: \(diagnostic)"
             }
         }
     }
@@ -1296,7 +1292,7 @@ final class BarViewModel: ObservableObject {
         guard mode == .interactive else { return }
         let file = Self.projectsFile.deletingLastPathComponent().appendingPathComponent("config.toml")
         openOrCreate(file) {
-            let result = await BarCli.run(["config", "--print-defaults"], timeoutSeconds: 10)
+            let result = await BarCli.run(.config(printDefaults: true), timeoutSeconds: 10)
             if let diagnostic = result.diagnostic { throw ConfigFileError(message: diagnostic) }
             return result.stdout
         }
@@ -1365,11 +1361,18 @@ final class BarViewModel: ObservableObject {
         guard mode == .interactive else { return }
         var info = ToolInfo()
         info.barPath = BarCli.executable()?.path
-        async let config = BarCli.run(["config"], timeoutSeconds: 10)
-        async let barVersion = BarCli.run(["--version"], timeoutSeconds: 10)
+        async let config = BarCli.run(.config(json: true), timeoutSeconds: 10)
+        async let barVersion = BarCli.run(.version, timeoutSeconds: 10)
         let printed = await config
-        if printed.succeeded { info.config = EffectiveConfig(toml: printed.stdout) }
-        info.configError = printed.diagnostic
+        if printed.succeeded {
+            do {
+                info.config = try EffectiveConfig.decodeJSON(printed.stdout)
+            } catch {
+                info.configError = "Could not parse config JSON: \(error.localizedDescription)"
+            }
+        } else {
+            info.configError = printed.diagnostic
+        }
         info.barVersion = await barVersion.versionText
         if let tool = BarCli.resolve(info.config?.hpcComposeBin ?? "hpc-compose") {
             info.hpcComposePath = tool.path

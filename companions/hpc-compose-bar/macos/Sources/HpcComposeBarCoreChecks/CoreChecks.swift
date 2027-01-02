@@ -290,15 +290,86 @@ public enum CoreCheckSuite {
     @MainActor
     public static var onFailure: ((String, StaticString, UInt) -> Void)?
 
-    /// Verifies a CLI-produced local-job snapshot JSON fixture on disk.
+    /// Verifies a CLI-produced local-job snapshot JSON fixture on disk,
+    /// including Rust-computed presentation fields and local `watch_paths`.
     @MainActor
     public static func verifySnapshotFixture(atPath path: String) throws {
         let data = try Data(contentsOf: URL(fileURLWithPath: path))
         let snapshot = try JSONDecoder().decode(BarSnapshot.self, from: data)
+        if snapshot.demo {
+            check(!snapshot.jobs.isEmpty, "demo snapshot lists example jobs")
+            check(snapshot.petState == .alert, "demo snapshot serializes pet_state=alert")
+            check(
+                snapshot.jobs[0].clusterLabel == "haicore on haicore.example",
+                "demo snapshot serializes cluster_label"
+            )
+            check(
+                snapshot.jobs[0].failureHeadline == "Out of memory: vllm-server was killed on node-01 (exit 137)",
+                "demo snapshot serializes failure_headline: \(snapshot.jobs[0].failureHeadline)"
+            )
+            check(
+                snapshot.jobs[0].postMortem?.nextCommand?.contains("hpc-compose stats") == true,
+                "demo snapshot serializes validated post_mortem.next_command"
+            )
+            check(
+                snapshot.sessions.first(where: { $0.freshness == .authRequired })?.signInDetail
+                    == "2 jobs not updating · Slurm mail configured",
+                "demo snapshot serializes session sign_in_detail"
+            )
+            return
+        }
         check(snapshot.jobs.count == 1, "one local job in the CLI fixture")
         let job = snapshot.jobs[0]
         check(job.id == "|/local-1730000000-26501" && job.terminal, "local job identity and completion")
         check(job.rerunFile?.hasSuffix("/train.yaml") == true, "tracked rerun file")
+        check(job.clusterLabel == "local", "local job serializes cluster_label=local")
+        check(snapshot.petState == .celebrating, "completed unseen local job serializes pet_state=celebrating")
+        let watchPaths = snapshot.projects.first?.watchPaths ?? []
+        check(
+            watchPaths.count == 2
+                && watchPaths[0].hasSuffix("/.hpc-compose")
+                && watchPaths[1].hasSuffix("/.hpc-compose/jobs"),
+            "local project serializes resolved watch_paths from context --format json: \(watchPaths)"
+        )
+    }
+
+    /// Verifies every Swift enum in `Models.swift` matches the checked-in
+    /// `schema/bar-snapshot.schema.json` `$defs` enum lists 1:1.
+    @MainActor
+    public static func verifySnapshotSchema(atPath path: String) throws {
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let defs = root?["$defs"] as? [String: Any] else {
+            check(false, "bar-snapshot.schema.json missing $defs object")
+            return
+        }
+        let enumChecks: [(String, [String])] = [
+            ("VisualAttention", VisualAttention.allCases.map(\.rawValue)),
+            ("Freshness", Freshness.allCases.map(\.rawValue)),
+            ("PetState", PetState.allCases.map(\.rawValue)),
+            ("TransitionKind", TransitionKind.allCases.map(\.rawValue)),
+            ("SessionTransitionKind", SessionTransitionKind.allCases.map(\.rawValue)),
+            ("MonitoringState", MonitoringState.allCases.map(\.rawValue)),
+            ("ProjectPollState", ProjectPollState.allCases.map(\.rawValue)),
+        ]
+        for (name, swiftValues) in enumChecks {
+            let defObj = defs[name] as? [String: Any]
+            let schemaValues = defObj?["enum"] as? [String] ?? []
+            check(
+                swiftValues == schemaValues,
+                "Swift \(name) cases \(swiftValues) != bar-snapshot.schema.json $defs.\(name) \(schemaValues)"
+            )
+        }
+    }
+
+    /// Verifies a CLI-produced `hpc-compose-bar config --json` file decodes cleanly.
+    @MainActor
+    public static func verifyEffectiveConfigJSON(atPath path: String) throws {
+        let text = try String(contentsOfFile: path, encoding: .utf8)
+        let config = try EffectiveConfig.decodeJSON(text)
+        check(config.schemaVersion == 1, "config --json schema_version == 1")
+        check(!(config.hpcComposeBin ?? "").isEmpty, "config --json includes hpc_compose_bin")
+        check((config.pollIntervalSeconds ?? 0) > 0, "config --json includes poll_interval_seconds")
     }
 
     /// Runs the view-model logic and `schema/design-tokens.json` parity checks.

@@ -17,6 +17,16 @@ struct SelfTest {
             return
         }
 
+        if let path = value(of: "--snapshot-schema") {
+            try CoreCheckSuite.verifySnapshotSchema(atPath: path)
+            return
+        }
+
+        if let path = value(of: "--effective-config") {
+            try CoreCheckSuite.verifyEffectiveConfigJSON(atPath: path)
+            return
+        }
+
         let rendered = try CoreCheckSuite.runCoreAndPresentationChecks()
         try CoreCheckSuite.runViewModelAndTokenChecks(designTokensPath: value(of: "--design-tokens"))
 

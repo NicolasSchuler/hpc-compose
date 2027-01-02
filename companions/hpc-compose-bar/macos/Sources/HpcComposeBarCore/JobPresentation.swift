@@ -371,7 +371,7 @@ public extension JobCardSnapshot {
     /// job ended. `nil` when there is nothing useful to say.
     var suggestedRemedy: String? {
         if let recommendation = postMortem?.recommendation { return recommendation }
-        if let fix = postMortem?.fix, postMortem?.fixCommand == nil, !fix.hasPrefix("hpc-compose ") { return fix }
+        if let fix = postMortem?.fix, postMortem?.resolvedNextCommand == nil, !fix.hasPrefix("hpc-compose ") { return fix }
         if isNearWalltime || ["TIMEOUT", "DEADLINE"].contains(schedulerStateName) {
             return "Raise slurm.time or enable checkpointing."
         }
@@ -547,10 +547,24 @@ private func jobIsSprinting(
     return (gpuUtil ?? 0.0) >= 75.0
 }
 
-/// Derives the single fleet-level `PetState` deterministically from `snapshot`
-/// at `nowUnix` using the fixed priority order (`derive_pet_state` in `snapshot.rs`):
-/// `alert > dozing > sweating > loading > sprinting > working > celebrating > sleeping`.
+/// Derives the single fleet-level `PetState` from `snapshot` at `nowUnix`:
+/// prefers Rust-computed `snapshot.petState` when present and no active job's
+/// GPU reading has newly expired since `snapshot.generatedAtUnix`, falling
+/// back to local derivation for older snapshots or newly stale telemetry.
 public func derivePetState(snapshot: BarSnapshot, nowUnix: UInt64) -> PetState {
+    if let serialized = snapshot.petState {
+        let baseNow = snapshot.generatedAtUnix
+        let staleAfter = snapshot.telemetryStaleAfterSeconds
+        let gpuExpiredSinceGeneration = nowUnix > baseNow && snapshot.jobs.contains { job in
+            guard !job.terminal else { return false }
+            let wasExpired = job.readingsAge(nowUnix: baseNow, staleAfterSeconds: staleAfter).gpuExpired
+            let nowExpired = job.readingsAge(nowUnix: nowUnix, staleAfterSeconds: staleAfter).gpuExpired
+            return !wasExpired && nowExpired
+        }
+        if !gpuExpiredSinceGeneration {
+            return serialized
+        }
+    }
     if snapshot.worstAttention == .actionRequired || snapshot.jobs.contains(where: jobIsAlert) {
         return .alert
     }
@@ -1085,6 +1099,8 @@ public struct JobActions: Equatable, Sendable {
     /// The terminal hand-off of the primary button: `debug`, `status`,
     /// `watch`, or `logs`.
     public let primary: String
+    /// Typed hand-off verb for `primary`.
+    public var primaryAction: HandOffAction { HandOffAction(rawValue: primary) ?? .watch }
     public let primaryTitle: String
     public let primaryHelp: String
     /// `nil` when logs can be opened; otherwise why not.
@@ -1105,14 +1121,17 @@ public struct JobActions: Equatable, Sendable {
         /// Submit the job's current files again (`rerun`).
         case rerun
 
-        /// The hand-off name in `JobCardSnapshot.actions`.
-        public var action: String {
+        /// Typed hand-off verb corresponding to this change.
+        public var handoffAction: HandOffAction {
             switch self {
-            case .requestStop: return "cancel-graceful"
-            case .withdraw: return "cancel-queued"
-            case .rerun: return "rerun"
+            case .requestStop: return .cancelGraceful
+            case .withdraw: return .cancelQueued
+            case .rerun: return .rerun
             }
         }
+
+        /// The hand-off name in `JobCardSnapshot.actions`.
+        public var action: String { handoffAction.rawValue }
     }
 
     /// `Stop…`, `Withdraw…`, or `Rerun…`; the dialog behind it says the rest.
@@ -1158,13 +1177,17 @@ public enum AlertDismissal: String, CaseIterable, Sendable {
         }
     }
 
+    /// Typed `hpc-compose-bar` command that dismisses `job`'s alert.
+    public func command(for job: JobCardSnapshot) -> BarCliCommand {
+        switch self {
+        case .markSeen: return .ack(job: job)
+        case .snooze: return .snooze(job: job, minutes: 60)
+        }
+    }
+
     /// Arguments of `hpc-compose-bar` that dismiss `job`'s alert.
     public func arguments(for job: JobCardSnapshot) -> [String] {
-        var args = self == .markSeen ? ["ack"] : ["snooze", "--minutes", "60"]
-        args += ["--job", job.jobId]
-        if let profile = job.profile, !profile.isEmpty { args += ["--profile", profile] }
-        if let remote = job.remote, !remote.isEmpty { args += ["--remote", remote] }
-        return args
+        command(for: job).arguments
     }
 }
 
@@ -1452,6 +1475,17 @@ public func qualifiedNextCommand(_ command: String, for job: JobCardSnapshot) ->
         return nil
     }
     return "cd \(quoteShellArg(job.projectRoot)) && \(line)"
+}
+
+public extension PostMortemSnapshot {
+    /// Returns the validated, target-qualified next command for `job`: uses
+    /// Rust-computed `next_command` (or backwards-compatible `fix_command`)
+    /// directly when present, falling back to `qualifiedNextCommand` only for
+    /// older snapshots.
+    func resolvedNextCommand(for job: JobCardSnapshot) -> String? {
+        if let precomputed = resolvedNextCommand { return precomputed }
+        return fix.flatMap { qualifiedNextCommand($0, for: job) }
+    }
 }
 
 /// The launcher action (`hpc-compose-bar copy --action`) that produces the

@@ -34,6 +34,145 @@ public struct CliResult: Equatable, Sendable {
     }
 }
 
+/// Typed `hpc-compose-bar open|copy --action <value>` verbs matching
+/// `HandOffAction` in `companions/hpc-compose-bar/src/launcher.rs`.
+public enum HandOffAction: String, CaseIterable, Codable, Sendable, Equatable {
+    case watch
+    case debug
+    case logs
+    case status
+    case shell
+    case remoteLogin = "remote-login"
+    case restart
+    case cancelGraceful = "cancel-graceful"
+    case cancelQueued = "cancel-queued"
+    case rerun
+    case down
+
+    /// Returns `true` for actions that mutate job state and require interactive confirmation.
+    public var isMutating: Bool {
+        switch self {
+        case .restart, .cancelGraceful, .cancelQueued, .rerun, .down:
+            return true
+        case .watch, .debug, .logs, .status, .shell, .remoteLogin:
+            return false
+        }
+    }
+}
+
+/// Validated target flags for an `open` or `copy` hand-off CLI invocation.
+public struct HandOffTargetArgs: Equatable, Sendable {
+    public let jobId: String?
+    public let projectRoot: String?
+    public let profile: String?
+    public let remote: String?
+    public let service: String?
+    public let composeFile: String?
+
+    public init(
+        jobId: String? = nil,
+        projectRoot: String? = nil,
+        profile: String? = nil,
+        remote: String? = nil,
+        service: String? = nil,
+        composeFile: String? = nil
+    ) {
+        self.jobId = jobId.flatMap { $0.isEmpty ? nil : $0 }
+        self.projectRoot = projectRoot.flatMap { $0.isEmpty ? nil : $0 }
+        self.profile = profile.flatMap { $0.isEmpty ? nil : $0 }
+        self.remote = remote.flatMap { $0.isEmpty ? nil : $0 }
+        self.service = service.flatMap { $0.isEmpty ? nil : $0 }
+        self.composeFile = composeFile.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    public init(
+        job: JobCardSnapshot,
+        service: String? = nil,
+        composeFile: String? = nil
+    ) {
+        self.init(
+            jobId: job.jobId,
+            projectRoot: job.projectRoot,
+            profile: job.profile,
+            remote: job.remote,
+            service: service,
+            composeFile: composeFile
+        )
+    }
+
+    public var arguments: [String] {
+        var args: [String] = []
+        if let composeFile { args += ["--compose-file", composeFile] }
+        if let jobId { args += ["--job", jobId] }
+        if let projectRoot { args += ["--project-root", projectRoot] }
+        if let profile { args += ["--profile", profile] }
+        if let remote { args += ["--remote", remote] }
+        if let service { args += ["--service", service] }
+        return args
+    }
+}
+
+/// Typed `hpc-compose-bar` CLI subcommands, replacing scattered raw flag arrays.
+public enum BarCliCommand: Equatable, Sendable {
+    case poll(manual: Bool, noDesktopNotify: Bool = true)
+    case pollDemo(stateDir: String)
+    case open(
+        action: HandOffAction,
+        target: HandOffTargetArgs,
+        dryRun: Bool = false,
+        expectCommand: String? = nil
+    )
+    case copy(action: HandOffAction, target: HandOffTargetArgs)
+    case ack(job: JobCardSnapshot)
+    case snooze(job: JobCardSnapshot, minutes: Int = 60)
+    case config(json: Bool = false, printDefaults: Bool = false)
+    case version
+
+    public var arguments: [String] {
+        switch self {
+        case .poll(let manual, let noDesktopNotify):
+            var args = ["poll"]
+            if noDesktopNotify { args.append("--no-desktop-notify") }
+            if manual { args.append("--manual") }
+            return args
+        case .pollDemo(let stateDir):
+            return ["--state-dir", stateDir, "poll", "--demo", "--json"]
+        case .open(let action, let target, let dryRun, let expectCommand):
+            var args = ["open", "--action", action.rawValue] + target.arguments
+            if dryRun { args.append("--dry-run") }
+            if let expectCommand { args += ["--expect-command", expectCommand] }
+            return args
+        case .copy(let action, let target):
+            return ["copy", "--action", action.rawValue] + target.arguments
+        case .ack(let job):
+            var args = ["ack", "--job", job.jobId]
+            if let profile = job.profile, !profile.isEmpty { args += ["--profile", profile] }
+            if let remote = job.remote, !remote.isEmpty { args += ["--remote", remote] }
+            return args
+        case .snooze(let job, let minutes):
+            var args = ["snooze", "--minutes", "\(minutes)", "--job", job.jobId]
+            if let profile = job.profile, !profile.isEmpty { args += ["--profile", profile] }
+            if let remote = job.remote, !remote.isEmpty { args += ["--remote", remote] }
+            return args
+        case .config(let json, let printDefaults):
+            var args = ["config"]
+            if printDefaults {
+                args.append("--print-defaults")
+            } else if json {
+                args.append("--json")
+            }
+            return args
+        case .version:
+            return ["--version"]
+        }
+    }
+
+    /// Leading subcommand name for user-facing failure diagnostics.
+    public var label: String {
+        arguments.first ?? "Action"
+    }
+}
+
 /// Locates and runs the `hpc-compose-bar` CLI. Apps started from Finder or
 /// launchd get a minimal `PATH`, so the usual install locations are appended
 /// both for finding the CLI and for the `hpc-compose`/`ssh` calls it makes.
@@ -104,6 +243,10 @@ public enum BarCli {
             }
         }
         return nil
+    }
+
+    public static func run(_ command: BarCliCommand, timeoutSeconds: TimeInterval = 45) async -> CliResult {
+        await run(command.arguments, timeoutSeconds: timeoutSeconds)
     }
 
     public static func run(_ args: [String], timeoutSeconds: TimeInterval = 45) async -> CliResult {

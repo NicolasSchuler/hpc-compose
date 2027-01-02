@@ -274,15 +274,11 @@ struct OffscreenRenderRequest {
 private extension ToolInfo {
     /// Sample tools and settings: a render runs no process and reads no config.
     static let preview = ToolInfo(
-        config: EffectiveConfig(toml: """
-            poll_interval_seconds = 30
-            [keepalive_policy]
-            mode = "while_jobs_active"
-            [quiet_hours]
-            enabled = true
-            start = "22:00"
-            end = "07:00"
-            """),
+        config: EffectiveConfig(
+            pollIntervalSeconds: 30,
+            keepalivePolicy: EffectiveConfig.KeepalivePolicy(mode: "while_jobs_active"),
+            quietHours: EffectiveConfig.QuietHours(enabled: true, start: "22:00", end: "07:00")
+        ),
         barPath: "/opt/homebrew/bin/hpc-compose-bar",
         barVersion: "0.0.0",
         hpcComposePath: "/opt/homebrew/bin/hpc-compose",
