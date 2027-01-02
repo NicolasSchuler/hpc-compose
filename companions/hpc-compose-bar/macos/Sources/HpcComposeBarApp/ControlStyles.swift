@@ -43,15 +43,15 @@ struct CardButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 11, weight: tint == nil ? .medium : .semibold))
+                .font(.system(size: DesignTypography.callout, weight: tint == nil ? .medium : .semibold))
                 .foregroundStyle(isEnabled ? tint ?? pal.textPrimary : pal.textMuted)
                 .lineLimit(1)
                 .fixedSize()
                 .padding(.horizontal, 9)
                 .frame(height: 24)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(pal.surfaceCard))
+                .background(RoundedRectangle(cornerRadius: DesignRadii.control, style: .continuous).fill(pal.surfaceCard))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: DesignRadii.control, style: .continuous)
                         .strokeBorder((tint ?? pal.borderControl).opacity(isEnabled ? 0.6 : 0.3), lineWidth: 1)
                 )
                 .opacity(configuration.isPressed ? 0.6 : 1)

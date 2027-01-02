@@ -33,8 +33,8 @@ struct PetCompanionButton: View {
         let description = "\(state.statusNote) · \(glance.bubble)"
 
         Button(action: hop) {
-            TimelineView(.animation(minimumInterval: 0.6, paused: !animate)) { context in
-                let frame = animate ? Int(context.date.timeIntervalSinceReferenceDate / 0.6) : 0
+            TimelineView(.animation(minimumInterval: BarTimings.petFrameIntervalSeconds, paused: !animate)) { context in
+                let frame = animate ? Int(context.date.timeIntervalSinceReferenceDate / BarTimings.petFrameIntervalSeconds) : 0
                 let pose: PetPose = hovered
                     ? .hoverPerk
                     : (celebrating ? .celebrateHop : state.frames[frame % state.frames.count])
@@ -98,14 +98,14 @@ struct PetCompanionButton: View {
         celebrating = true
         withAnimation(.spring(response: 0.18, dampingFraction: 0.5)) { hopOffset = -4 }
         hopTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(180))
+            try? await Task.sleep(for: .milliseconds(BarTimings.petHopRiseMilliseconds))
             guard !Task.isCancelled else { return }
             if vm.motionAllowed {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) { hopOffset = 0 }
             } else {
                 hopOffset = 0
             }
-            try? await Task.sleep(for: .milliseconds(420))
+            try? await Task.sleep(for: .milliseconds(BarTimings.petHopSettleMilliseconds))
             guard !Task.isCancelled else { return }
             celebrating = false
             hopTask = nil

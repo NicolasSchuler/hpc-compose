@@ -56,7 +56,9 @@ enum ConfirmationDialog {
 
     static func add(_ label: String, _ value: String, mono: Bool = false, to grid: NSGridView) {
         let text = NSTextField(wrappingLabelWithString: value)
-        text.font = mono ? .monospacedSystemFont(ofSize: 11, weight: .regular) : .systemFont(ofSize: 11.5)
+        text.font = mono
+            ? .monospacedSystemFont(ofSize: DesignTypography.callout, weight: .regular)
+            : .systemFont(ofSize: DesignTypography.subhead)
         text.isSelectable = true
         text.preferredMaxLayoutWidth = valueWidth
         text.widthAnchor.constraint(equalToConstant: valueWidth).isActive = true
@@ -65,7 +67,7 @@ enum ConfirmationDialog {
 
     static func caption(_ label: String) -> NSTextField {
         let name = NSTextField(labelWithString: label)
-        name.font = .systemFont(ofSize: 11, weight: .semibold)
+        name.font = .systemFont(ofSize: DesignTypography.callout, weight: .semibold)
         name.textColor = .secondaryLabelColor
         return name
     }
@@ -151,7 +153,7 @@ enum RerunConfirmation {
         textView.textContainer?.containerSize = NSSize(width: content.width, height: CGFloat.greatestFiniteMagnitude)
         textView.textContainer?.widthTracksTextView = true
         textView.textContainerInset = NSSize(width: 3, height: 3)
-        textView.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        textView.font = .monospacedSystemFont(ofSize: DesignTypography.footnote, weight: .regular)
         textView.string = command
         textView.isEditable = false
         textView.isSelectable = true
