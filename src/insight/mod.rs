@@ -7,6 +7,7 @@
 //! `output` (enforced by `tests/architecture_contracts.rs`).
 
 pub(crate) mod files;
+pub(crate) mod inventory_brief;
 pub(crate) mod patterns;
 pub(crate) mod run_telemetry;
 pub(crate) mod service_graph;

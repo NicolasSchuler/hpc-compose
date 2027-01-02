@@ -141,6 +141,212 @@ fn contains_word(haystack: &str, needle: &str) -> bool {
     false
 }
 
+/// Bytes read from the end of a failing service log for its last error line.
+const STATUS_ERROR_LOG_TAIL_BYTES: u64 = 64 * 1024;
+/// Characters kept from a failing service's last error line.
+pub(crate) const STATUS_ERROR_LINE_CHARS: usize = 200;
+
+fn is_ascii_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn contains_ascii_word(lower: &str, needle: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let nlen = needle.len();
+    let mut offset = 0;
+    while let Some(rel) = lower[offset..].find(needle) {
+        let start = offset + rel;
+        let end = start + nlen;
+        let left_ok = start == 0 || !is_ascii_word_byte(bytes[start - 1]);
+        let right_ok = end == bytes.len() || !is_ascii_word_byte(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
+}
+
+fn is_zero_error_occurrence(lower: &str, start: usize, end: usize) -> bool {
+    let before = lower[..start].trim_end();
+    if let Some(prev_token) = before
+        .rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .next()
+        && matches!(prev_token, "0" | "no" | "zero")
+        && before.ends_with(prev_token)
+    {
+        return true;
+    }
+    let after = lower[end..].trim_start();
+    if let Some(rest) = after.strip_prefix(':').or_else(|| after.strip_prefix('='))
+        && let Some(after_zero) = rest.trim_start().strip_prefix('0')
+    {
+        let next_is_word_or_dot = after_zero
+            .as_bytes()
+            .first()
+            .is_some_and(|&b| is_ascii_word_byte(b) || b == b'.');
+        if !next_is_word_or_dot {
+            return true;
+        }
+    }
+    false
+}
+
+fn contains_non_zero_error_word(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let mut offset = 0;
+    while let Some(rel) = lower[offset..].find("error") {
+        let start = offset + rel;
+        let mut end = start + "error".len();
+        if bytes.get(end) == Some(&b's') {
+            end += 1;
+        }
+        let left_ok = start == 0 || !is_ascii_word_byte(bytes[start - 1]);
+        let right_ok = end == bytes.len() || !is_ascii_word_byte(bytes[end]);
+        if left_ok && right_ok && !is_zero_error_occurrence(lower, start, end) {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
+}
+
+/// Returns `true` when `line` starts a traceback header.
+#[must_use]
+pub(crate) fn starts_traceback(line: &str) -> bool {
+    contains_ascii_word(&line.to_ascii_lowercase(), "traceback")
+}
+
+/// Whether `line` starts with an exception class name (e.g.
+/// `torch.OutOfMemoryError: CUDA out of memory`).
+#[must_use]
+pub(crate) fn names_an_exception(line: &str) -> bool {
+    let name = line.trim().split(':').next().unwrap_or_default();
+    (name.ends_with("Error") || name.ends_with("Exception"))
+        && name
+            .bytes()
+            .all(|byte| is_ascii_word_byte(byte) || byte == b'.')
+}
+
+/// Classifies whether a log line looks like a concrete failure cause (ignoring
+/// benign counts like `0 errors` or `errors=0`).
+#[must_use]
+pub(crate) fn line_looks_like_failure_cause(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    contains_ascii_word(&lower, "fatal")
+        || contains_ascii_word(&lower, "traceback")
+        || contains_ascii_word(&lower, "oom")
+        || contains_ascii_word(&lower, "killed")
+        || contains_non_zero_error_word(&lower)
+        || names_an_exception(line)
+}
+
+/// Picks the line in `lines` that best identifies why a service failed: the
+/// last non-traceback failure line, falling back to the last traceback header.
+#[must_use]
+pub(crate) fn best_failure_log_line(lines: &[String]) -> Option<&str> {
+    let last = |matches: fn(&str) -> bool| {
+        let line = lines.iter().rev().find(|line| matches(line))?;
+        Some(line.trim())
+    };
+    last(|line| line_looks_like_failure_cause(line) && !starts_traceback(line))
+        .or_else(|| last(starts_traceback))
+}
+
+/// Reads the complete lines inside the last `max_bytes` of regular file `path`.
+/// Missing, non-regular (directories/FIFOs), or unreadable files yield no lines.
+#[must_use]
+pub(crate) fn read_tail_lines(path: &Path, max_bytes: u64) -> Vec<String> {
+    if !fs::metadata(path).ok().is_some_and(|meta| meta.is_file()) {
+        return Vec::new();
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(meta) = file.metadata() else {
+        return Vec::new();
+    };
+    if !meta.is_file() {
+        return Vec::new();
+    }
+    let len = meta.len();
+    let start = len.saturating_sub(max_bytes);
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err()
+        || file.take(max_bytes).read_to_end(&mut bytes).is_err()
+    {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let mut lines = text.lines();
+    if start > 0 {
+        // The first line of a mid-file window is usually cut.
+        lines.next();
+    }
+    lines.map(str::to_string).collect()
+}
+
+/// Last error-looking line in the tail of a log, ANSI-stripped, scrubbed for
+/// credentials/tokens/DSNs/sensitive-env values, and trimmed.
+#[must_use]
+pub(crate) fn last_error_line(path: &Path) -> Option<String> {
+    let raw_line = read_tail_lines(path, STATUS_ERROR_LOG_TAIL_BYTES)
+        .iter()
+        .rev()
+        .map(|line| strip_ansi_sequences(line))
+        .find(|line| log_severity(line) == Some(LogSeverity::Error))?;
+    let env_vars: BTreeMap<String, String> = std::env::vars().collect();
+    let known_secrets = crate::redaction::name_matched_secret_values(&env_vars);
+    let mut redactor = crate::redaction::PublishRedactor::new();
+    let (scrubbed, _) = redactor.scrub_text(&raw_line, &known_secrets);
+    Some(
+        scrubbed
+            .trim()
+            .chars()
+            .take(STATUS_ERROR_LINE_CHARS)
+            .collect(),
+    )
+}
+
+/// Best-effort cause of a failed job, most specific evidence first.
+#[must_use]
+pub(crate) fn likely_failure_cause(
+    scheduler_state: &str,
+    exit_code: Option<i32>,
+    signal: Option<&str>,
+    error_line: Option<&str>,
+    service: Option<&str>,
+) -> Option<String> {
+    let state = scheduler_state.to_ascii_uppercase();
+    let line = error_line.unwrap_or_default().to_ascii_lowercase();
+    let signal = signal.unwrap_or_default().to_ascii_uppercase();
+    let cause = if crate::terminal_state::reports_gpu_out_of_memory(&line) {
+        "GPU out of memory".to_string()
+    } else if state.contains("OUT_OF_MEMORY") {
+        "host out of memory (Slurm OUT_OF_MEMORY)".to_string()
+    } else if state.contains("TIMEOUT") {
+        "walltime limit reached".to_string()
+    } else if state.contains("NODE_FAIL") {
+        "node failure".to_string()
+    } else if state.contains("PREEMPTED") {
+        "preempted by the scheduler".to_string()
+    } else if exit_code == Some(137) || signal.contains("KILL") {
+        "killed by SIGKILL (often out of memory)".to_string()
+    } else if exit_code == Some(139) || signal.contains("SEGV") {
+        "segmentation fault (SIGSEGV)".to_string()
+    } else if exit_code == Some(143) || signal.contains("TERM") {
+        "terminated by SIGTERM".to_string()
+    } else if state.contains("CANCELLED") {
+        "cancelled".to_string()
+    } else if line.contains("traceback") {
+        format!("Python exception in {}", service.unwrap_or("a service"))
+    } else {
+        let code = exit_code.filter(|code| *code != 0)?;
+        format!("{} exited with code {code}", service.unwrap_or("a service"))
+    };
+    Some(cause)
+}
+
 /// Builds the inventory with plain `hpc-compose <subcommand> --job-id <id>`
 /// commands, adding `--archive-root <archive_label>` in archive mode.
 #[must_use]
@@ -1254,5 +1460,88 @@ mod tests {
                 "meta.json",
             ]
         );
+    }
+
+    #[test]
+    fn failure_line_and_likely_cause_classifiers_handle_exceptions_zero_errors_and_signals() {
+        assert!(line_looks_like_failure_cause("FATAL: disk full"));
+        assert!(line_looks_like_failure_cause(
+            "torch.OutOfMemoryError: CUDA out of memory"
+        ));
+        assert!(!line_looks_like_failure_cause("finished with 0 errors"));
+        assert!(!line_looks_like_failure_cause("errors=0 warnings=0"));
+        assert_eq!(
+            best_failure_log_line(&[
+                "Traceback (most recent call last):".to_string(),
+                "ValueError: bad batch size".to_string(),
+            ]),
+            Some("ValueError: bad batch size")
+        );
+        assert_eq!(
+            best_failure_log_line(&["Traceback (most recent call last):".to_string()]),
+            Some("Traceback (most recent call last):")
+        );
+        assert_eq!(
+            likely_failure_cause(
+                "FAILED",
+                Some(1),
+                None,
+                Some("CUDA out of memory"),
+                Some("train")
+            )
+            .as_deref(),
+            Some("GPU out of memory")
+        );
+        assert_eq!(
+            likely_failure_cause("OUT_OF_MEMORY", None, None, None, None).as_deref(),
+            Some("host out of memory (Slurm OUT_OF_MEMORY)")
+        );
+        assert_eq!(
+            likely_failure_cause("TIMEOUT", None, None, None, None).as_deref(),
+            Some("walltime limit reached")
+        );
+        assert_eq!(
+            likely_failure_cause("NODE_FAIL", None, None, None, None).as_deref(),
+            Some("node failure")
+        );
+        assert_eq!(
+            likely_failure_cause("PREEMPTED", None, None, None, None).as_deref(),
+            Some("preempted by the scheduler")
+        );
+        assert_eq!(
+            likely_failure_cause("FAILED", Some(137), None, None, None).as_deref(),
+            Some("killed by SIGKILL (often out of memory)")
+        );
+        assert_eq!(
+            likely_failure_cause("FAILED", Some(139), None, None, None).as_deref(),
+            Some("segmentation fault (SIGSEGV)")
+        );
+        assert_eq!(
+            likely_failure_cause("FAILED", Some(143), None, None, None).as_deref(),
+            Some("terminated by SIGTERM")
+        );
+        assert_eq!(
+            likely_failure_cause("CANCELLED", None, None, None, None).as_deref(),
+            Some("cancelled")
+        );
+        assert_eq!(
+            likely_failure_cause("FAILED", None, None, Some("Traceback:"), Some("api")).as_deref(),
+            Some("Python exception in api")
+        );
+        assert_eq!(
+            likely_failure_cause("FAILED", Some(2), None, None, Some("api")).as_deref(),
+            Some("api exited with code 2")
+        );
+        assert_eq!(
+            likely_failure_cause("FAILED", Some(0), None, None, None),
+            None
+        );
+
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let log = tmp.path().join("svc.log");
+        fs::write(&log, "line1\n\x1b[31mERROR: boom\x1b[0m\n").expect("write log");
+        assert_eq!(last_error_line(&log).as_deref(), Some("ERROR: boom"));
+        assert!(read_tail_lines(&tmp.path().join("missing"), 64).is_empty());
+        assert!(read_tail_lines(tmp.path(), 64).is_empty());
     }
 }

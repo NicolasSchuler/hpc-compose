@@ -18,9 +18,9 @@ use hpc_compose::spec::{SignalShellTarget, parse_slurm_time_limit};
 
 use super::common::PrepareFlags;
 use super::local::{prepare_local_launch, start_prepared_local_launch, stop_local_supervisor};
-use super::lock::acquire_up_invocation_lock;
 use super::submission::{prepare_slurm_submission, submit_prepared_slurm_submission};
 use crate::interrupt::{InterruptGuard, InterruptedError};
+use crate::job::lifecycle::acquire_up_invocation_lock;
 use crate::output;
 use crate::output::runtime::{
     PreemptionTestSummary, SmokePhase, SmokeServiceResult, SmokeTestMode, SmokeTestOutput,

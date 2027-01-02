@@ -655,6 +655,260 @@ fn metadata_is_executable(_metadata: &fs::Metadata) -> bool {
     true
 }
 
+/// Checks whether OS process `pid` currently exists (`kill(pid, 0)` on Unix).
+#[must_use]
+pub(crate) fn pid_is_running(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        if pid == 0 || pid > i32::MAX as u32 {
+            return false;
+        }
+        // SAFETY: `pid` is checked to be in `1..=i32::MAX`; signal 0 performs
+        // an existence/permission probe without delivering a signal.
+        let result = unsafe { libc::kill(pid as i32, 0) };
+        if result == 0 {
+            return true;
+        }
+        let error = io::Error::last_os_error();
+        matches!(error.raw_os_error(), Some(libc::EPERM))
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Returns `true` when Unix process `pid` is in zombie (`Z`) state, without
+/// calling `waitpid` (so owners of a `Child` handle keep their exit status).
+#[cfg(unix)]
+#[must_use]
+pub(crate) fn process_is_zombie(pid: u32) -> bool {
+    if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat"))
+        && let Some((_, rest)) = stat.rsplit_once(')')
+    {
+        return rest.trim_start().starts_with('Z');
+    }
+    let pid_arg = pid.to_string();
+    if let Ok(output) = capture("ps", &["-p", &pid_arg, "-o", "stat="], "ps")
+        && output.status.success()
+    {
+        return String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .starts_with('Z');
+    }
+    false
+}
+
+/// Returns whether `pid` is alive and not an unreaped zombie.
+#[must_use]
+pub(crate) fn process_is_alive_non_zombie(pid: u32) -> bool {
+    #[cfg(unix)]
+    if pid > 0 && pid <= i32::MAX as u32 && process_is_zombie(pid) {
+        return false;
+    }
+    pid_is_running(pid)
+}
+
+/// Returns the approximate Unix start timestamp (seconds) of `pid` from Linux
+/// procfs (`/proc/{pid}/stat` field 22 + `/proc/stat` `btime`), or `None` when
+/// procfs is unavailable.
+#[cfg(unix)]
+#[must_use]
+pub(crate) fn process_start_epoch(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, after_comm) = stat.rsplit_once(')')?;
+    let ticks = after_comm.split_whitespace().nth(19)?.parse::<u64>().ok()?;
+    let system = fs::read_to_string("/proc/stat").ok()?;
+    let boot = system
+        .lines()
+        .find_map(|line| line.strip_prefix("btime "))?
+        .parse::<u64>()
+        .ok()?;
+    // SAFETY: `sysconf(_SC_CLK_TCK)` takes a constant selector with no pointers.
+    let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+    boot.checked_add(ticks.checked_div(hz)?)
+}
+
+#[cfg(not(unix))]
+#[must_use]
+pub(crate) fn process_start_epoch(_pid: u32) -> Option<u64> {
+    None
+}
+
+/// Raw OS command line read for PID-reuse verification.
+pub(crate) enum ProcessCommandLine {
+    /// Process exited or could not be inspected.
+    Unavailable,
+    /// Raw bytes from `/proc/{pid}/cmdline` (NUL-separated) or `ps` output.
+    #[cfg(unix)]
+    Bytes(Vec<u8>),
+    /// UTF-8 command line on non-Unix platforms.
+    #[cfg(not(unix))]
+    Line(String),
+}
+
+/// Reads the command line of `pid` while preserving argv NUL boundaries from
+/// `/proc/{pid}/cmdline` when present, falling back to a bounded `ps` probe.
+#[must_use]
+pub(crate) fn read_process_command_line(pid: u32) -> ProcessCommandLine {
+    let pid_arg = pid.to_string();
+    #[cfg(unix)]
+    {
+        if let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) {
+            return if raw.is_empty() {
+                ProcessCommandLine::Unavailable
+            } else {
+                ProcessCommandLine::Bytes(raw)
+            };
+        }
+        match capture("ps", &["-p", &pid_arg, "-o", "command="], "ps") {
+            Ok(output) if output.status.success() => {
+                let mut raw = output.stdout;
+                while raw.last() == Some(&b'\n') {
+                    raw.pop();
+                }
+                if raw.iter().any(|b| !b.is_ascii_whitespace()) {
+                    ProcessCommandLine::Bytes(raw)
+                } else {
+                    ProcessCommandLine::Unavailable
+                }
+            }
+            _ => ProcessCommandLine::Unavailable,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) {
+            return match String::from_utf8(raw) {
+                Ok(line) if !line.is_empty() => ProcessCommandLine::Line(line),
+                _ => ProcessCommandLine::Unavailable,
+            };
+        }
+        match capture("ps", &["-p", &pid_arg, "-o", "command="], "ps") {
+            Ok(output) if output.status.success() => match String::from_utf8(output.stdout) {
+                Ok(line) if !line.trim().is_empty() => {
+                    ProcessCommandLine::Line(line.trim_end_matches('\n').to_owned())
+                }
+                _ => ProcessCommandLine::Unavailable,
+            },
+            _ => ProcessCommandLine::Unavailable,
+        }
+    }
+}
+
+/// Returns `true` when `command_line` invokes exactly `bash <script_path>`
+/// with an absolute `script_path`, matching raw OS bytes on Unix so non-UTF-8
+/// paths and argv entries are handled accurately.
+#[cfg(unix)]
+#[must_use]
+pub(crate) fn command_line_bytes_runs_script(command_line: &[u8], script_path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+
+    if !script_path.is_absolute() {
+        return false;
+    }
+    let script = script_path.as_os_str().as_bytes();
+    let invocation = if command_line.contains(&0) {
+        let trimmed = command_line.strip_suffix(b"\0").unwrap_or(command_line);
+        let mut parts = trimmed.split(|&b| b == 0);
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(program), Some(argument), None) => Some((program, argument)),
+            _ => None,
+        }
+    } else {
+        command_line
+            .iter()
+            .position(|&b| b == b' ')
+            .map(|idx| (&command_line[..idx], &command_line[idx + 1..]))
+    };
+    invocation.is_some_and(|(program, argument)| {
+        Path::new(OsStr::from_bytes(program))
+            .file_name()
+            .is_some_and(|name| name == OsStr::new("bash"))
+            && argument == script
+    })
+}
+
+/// String wrapper around [`command_line_bytes_runs_script`] on Unix, and the
+/// primary matcher on non-Unix platforms.
+#[cfg(any(not(unix), test))]
+#[must_use]
+pub(crate) fn command_line_runs_script(command_line: &str, script_path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        command_line_bytes_runs_script(command_line.as_bytes(), script_path)
+    }
+    #[cfg(not(unix))]
+    {
+        let Some(script) = script_path.to_str().filter(|_| script_path.is_absolute()) else {
+            return false;
+        };
+        let invocation = if command_line.contains('\0') {
+            command_line
+                .strip_suffix('\0')
+                .and_then(|line| line.split_once('\0'))
+        } else {
+            command_line.split_once(' ')
+        };
+        invocation.is_some_and(|(program, argument)| {
+            Path::new(program)
+                .file_name()
+                .is_some_and(|name| name == "bash")
+                && argument == script
+        })
+    }
+}
+
+/// Sends `SIGTERM` to `pid`, returning `Ok(true)` if delivered, `Ok(false)` if
+/// the process already exited (`ESRCH`), or an error message if signaling failed.
+pub(crate) fn send_sigterm_if_running(pid: u32) -> Result<bool, String> {
+    #[cfg(unix)]
+    {
+        if pid == 0 || pid > i32::MAX as u32 {
+            return Err(format!("failed to signal pid {pid}"));
+        }
+        // SAFETY: `pid` is validated in `1..=i32::MAX`; `libc::kill` delivers
+        // `SIGTERM` directly without invoking `/bin/kill`.
+        let status = unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        if status == 0 {
+            return Ok(true);
+        }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(false);
+        }
+        let detail = err.to_string();
+        if detail.is_empty() {
+            Err(format!("failed to signal pid {pid}"))
+        } else {
+            Err(format!("failed to signal pid {pid}: {detail}"))
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let pid_arg = pid.to_string();
+        let output = capture("kill", &["-TERM", &pid_arg], "kill")
+            .map_err(|err| format!("failed to execute 'kill': {err}"))?;
+        if output.status.success() {
+            return Ok(true);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        if detail.contains("No such process") {
+            return Ok(false);
+        }
+        if detail.is_empty() {
+            Err(format!("failed to signal pid {pid}"))
+        } else {
+            Err(format!("failed to signal pid {pid}: {detail}"))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1471,5 +1725,94 @@ mod tests {
         .expect_err("descendant holding pipe open must time out");
         assert!(matches!(err, ProbeError::TimedOut { .. }), "{err}");
         assert!(err.detail().contains("timed out"), "{}", err.detail());
+    }
+
+    #[test]
+    fn process_inspection_helpers_check_live_invalid_and_script_command_lines() {
+        assert!(pid_is_running(std::process::id()));
+        assert!(!pid_is_running(0));
+        assert!(!pid_is_running(u32::MAX));
+        assert!(process_is_alive_non_zombie(std::process::id()));
+        assert!(!process_is_alive_non_zombie(0));
+        assert!(send_sigterm_if_running(0).is_err());
+        assert!(send_sigterm_if_running(u32::MAX).is_err());
+        let _ = process_start_epoch(std::process::id());
+        assert!(matches!(
+            read_process_command_line(std::process::id()),
+            ProcessCommandLine::Bytes(_)
+        ));
+        assert!(matches!(
+            read_process_command_line(u32::MAX),
+            ProcessCommandLine::Unavailable
+        ));
+
+        let script = Path::new("/work/.hpc-compose/jobs/local-1.sbatch");
+        assert!(command_line_runs_script(
+            "/bin/bash /work/.hpc-compose/jobs/local-1.sbatch",
+            script
+        ));
+        assert!(!command_line_runs_script(
+            "bash .hpc-compose/jobs/local-1.sbatch",
+            script
+        ));
+        assert!(!command_line_runs_script(
+            "tail -f /work/.hpc-compose/jobs/local-1.sbatch",
+            script
+        ));
+        let spaced = Path::new("/work/with spaces/script.sh");
+        assert!(command_line_runs_script(
+            "bash\0/work/with spaces/script.sh\0",
+            spaced
+        ));
+        assert!(!command_line_runs_script(
+            "bash\0/work/with\0spaces/script.sh\0",
+            spaced
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_inspection_handles_zombie_non_utf8_and_sigterm() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::process::ExitStatusExt;
+
+        let non_utf8 = Path::new(OsStr::from_bytes(b"/work/dir-\xff/local-1.sbatch"));
+        assert!(command_line_bytes_runs_script(
+            b"/bin/bash\0/work/dir-\xff/local-1.sbatch\0",
+            non_utf8
+        ));
+        assert!(!command_line_bytes_runs_script(
+            b"/bin/bash\0/work/dir-\xfe/local-1.sbatch\0",
+            non_utf8
+        ));
+
+        let mut sleeper = Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleeper");
+        let pid = sleeper.id();
+        assert!(send_sigterm_if_running(pid).expect("send SIGTERM"));
+        let status = sleeper.wait().expect("reap sleeper");
+        assert_eq!(status.signal(), Some(libc::SIGTERM));
+        assert!(!send_sigterm_if_running(pid).expect("reaped pid returns false"));
+
+        let mut zombie = Command::new("sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn zombie");
+        let zpid = zombie.id();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !process_is_zombie(zpid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(process_is_zombie(zpid));
+        assert!(!process_is_alive_non_zombie(zpid));
+        let _ = zombie.wait();
     }
 }

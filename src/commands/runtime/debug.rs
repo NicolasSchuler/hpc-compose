@@ -419,101 +419,7 @@ fn failure_line<'a>(logs: &'a [DebugLogTail], service: &str) -> Option<&'a str> 
     let log = logs
         .iter()
         .find(|log| log.service_name.as_deref() == Some(service))?;
-    let last = |matches: fn(&str) -> bool| {
-        let line = log.lines.iter().rev().find(|line| matches(line))?;
-        Some(line.trim())
-    };
-    last(|line| line_looks_like_failure_cause(line) && !starts_traceback(line))
-        .or_else(|| last(starts_traceback))
-}
-
-fn starts_traceback(line: &str) -> bool {
-    contains_ascii_word(&line.to_ascii_lowercase(), "traceback")
-}
-
-/// Whether the line starts with an exception's name, as the last line of a
-/// Python traceback does: `torch.OutOfMemoryError: CUDA out of memory`.
-fn names_an_exception(line: &str) -> bool {
-    let name = line.trim().split(':').next().unwrap_or_default();
-    (name.ends_with("Error") || name.ends_with("Exception"))
-        && name
-            .bytes()
-            .all(|byte| is_ascii_word_byte(byte) || byte == b'.')
-}
-
-fn is_ascii_word_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-fn contains_ascii_word(lower: &str, needle: &str) -> bool {
-    let bytes = lower.as_bytes();
-    let nlen = needle.len();
-    let mut offset = 0;
-    while let Some(rel) = lower[offset..].find(needle) {
-        let start = offset + rel;
-        let end = start + nlen;
-        let left_ok = start == 0 || !is_ascii_word_byte(bytes[start - 1]);
-        let right_ok = end == bytes.len() || !is_ascii_word_byte(bytes[end]);
-        if left_ok && right_ok {
-            return true;
-        }
-        offset = start + 1;
-    }
-    false
-}
-
-fn is_zero_error_occurrence(lower: &str, start: usize, end: usize) -> bool {
-    let before = lower[..start].trim_end();
-    if let Some(prev_token) = before
-        .rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-        .next()
-        && matches!(prev_token, "0" | "no" | "zero")
-        && before.ends_with(prev_token)
-    {
-        return true;
-    }
-    let after = lower[end..].trim_start();
-    if let Some(rest) = after.strip_prefix(':').or_else(|| after.strip_prefix('='))
-        && let Some(after_zero) = rest.trim_start().strip_prefix('0')
-    {
-        let next_is_word_or_dot = after_zero
-            .as_bytes()
-            .first()
-            .is_some_and(|&b| is_ascii_word_byte(b) || b == b'.');
-        if !next_is_word_or_dot {
-            return true;
-        }
-    }
-    false
-}
-
-fn contains_non_zero_error_word(lower: &str) -> bool {
-    let bytes = lower.as_bytes();
-    let mut offset = 0;
-    while let Some(rel) = lower[offset..].find("error") {
-        let start = offset + rel;
-        let mut end = start + "error".len();
-        if bytes.get(end) == Some(&b's') {
-            end += 1;
-        }
-        let left_ok = start == 0 || !is_ascii_word_byte(bytes[start - 1]);
-        let right_ok = end == bytes.len() || !is_ascii_word_byte(bytes[end]);
-        if left_ok && right_ok && !is_zero_error_occurrence(lower, start, end) {
-            return true;
-        }
-        offset = start + 1;
-    }
-    false
-}
-
-fn line_looks_like_failure_cause(line: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
-    contains_ascii_word(&lower, "fatal")
-        || contains_ascii_word(&lower, "traceback")
-        || contains_ascii_word(&lower, "oom")
-        || contains_ascii_word(&lower, "killed")
-        || contains_non_zero_error_word(&lower)
-        || names_an_exception(line)
+    crate::insight::files::best_failure_log_line(&log.lines)
 }
 
 /// Concise top-line verdict for `debug` text output, answering whether anything
@@ -780,6 +686,7 @@ fn debug_guidance(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::insight::files::line_looks_like_failure_cause;
 
     #[test]
     fn debug_report_preserves_exact_pretty_json_bytes() {

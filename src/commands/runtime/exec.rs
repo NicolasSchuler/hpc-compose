@@ -1001,20 +1001,7 @@ fn default_notebook_script_path(cwd: &Path, local: bool) -> PathBuf {
 /// jump host in the Jupyter tunnel hint and `reach`. Returns `None` when it
 /// cannot be determined so the hint degrades to a placeholder.
 pub(crate) fn current_hostname() -> Option<String> {
-    if let Some(name) = env::var_os("HOSTNAME")
-        && !name.is_empty()
-        && name.to_string_lossy() != "127.0.0.1"
-    {
-        return Some(name.to_string_lossy().into_owned());
-    }
-    Command::new("hostname")
-        .arg("-f")
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .map(|name| name.trim().to_string())
-        .filter(|name| !name.is_empty())
+    crate::platform::current_fqdn_hostname()
 }
 
 /// Polls the notebook service log until *pattern* matches or *timeout* elapses.

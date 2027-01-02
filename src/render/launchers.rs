@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::shell_quote;
+use crate::spec::SlurmConfig;
 use crate::tracked_paths::{
     ALLOCATION_DIR_NAME, LEGACY_ACTIVE_ALLOCATION_NODELIST_FILE_NAME, METADATA_DIR_NAME,
 };
@@ -117,6 +118,103 @@ pub(crate) fn build_interactive_image_shell_args(
     base_srun_args
 }
 
+/// Appends common Slurm allocation/step flags for interactive `srun` shells,
+/// including `srun`-only `--cpu-bind`.
+pub(crate) fn push_slurm_srun_options(args: &mut Vec<String>, slurm: &SlurmConfig) {
+    push_common_slurm_options(args, slurm, "hpc-compose-shell", Some(1));
+    // srun-only: salloc and sbatch have no --cpu-bind.
+    if let Some(cpu_bind) = &slurm.cpu_bind {
+        args.push(format!("--cpu-bind={cpu_bind}"));
+    }
+}
+
+/// Appends Slurm allocation flags for interactive `salloc` allocations,
+/// including `--dependency` and extra `slurm.submit_args`.
+pub(crate) fn push_slurm_salloc_options(args: &mut Vec<String>, slurm: &SlurmConfig) {
+    push_common_slurm_options(args, slurm, "hpc-compose-alloc", None);
+    if let Some(dependency) = slurm.dependency_cli_value() {
+        args.push(format!("--dependency={dependency}"));
+    }
+    args.extend(slurm.submit_args.iter().cloned());
+}
+
+fn push_common_slurm_options(
+    args: &mut Vec<String>,
+    slurm: &SlurmConfig,
+    default_job_name: &str,
+    default_ntasks: Option<u32>,
+) {
+    args.push(format!(
+        "--job-name={}",
+        slurm.job_name.as_deref().unwrap_or(default_job_name)
+    ));
+    if let Some(nodes) = slurm.nodes {
+        args.push(format!("--nodes={nodes}"));
+    }
+    if let Some(ntasks) = slurm.ntasks.or(default_ntasks) {
+        args.push(format!("--ntasks={ntasks}"));
+    }
+    if let Some(ntasks_per_node) = slurm.ntasks_per_node {
+        args.push(format!("--ntasks-per-node={ntasks_per_node}"));
+    }
+    if let Some(partition) = &slurm.partition {
+        args.push(format!("--partition={partition}"));
+    }
+    if let Some(account) = &slurm.account {
+        args.push(format!("--account={account}"));
+    }
+    if let Some(qos) = &slurm.qos {
+        args.push(format!("--qos={qos}"));
+    }
+    if let Some(reservation) = &slurm.reservation {
+        args.push(format!("--reservation={reservation}"));
+    }
+    if let Some(licenses) = &slurm.licenses {
+        args.push(format!("--licenses={licenses}"));
+    }
+    if let Some(time) = &slurm.time {
+        args.push(format!("--time={time}"));
+    }
+    if let Some(cpus) = slurm.cpus_per_task {
+        args.push(format!("--cpus-per-task={cpus}"));
+    }
+    if let Some(mem) = &slurm.mem {
+        args.push(format!("--mem={mem}"));
+    }
+    if let Some(gres) = &slurm.gres {
+        args.push(format!("--gres={gres}"));
+    } else if let Some(gpus) = slurm.gpus {
+        args.push(format!("--gpus={gpus}"));
+    }
+    if let Some(gpus_per_node) = slurm.gpus_per_node {
+        args.push(format!("--gpus-per-node={gpus_per_node}"));
+    }
+    if let Some(gpus_per_task) = slurm.gpus_per_task {
+        args.push(format!("--gpus-per-task={gpus_per_task}"));
+    }
+    if let Some(cpus_per_gpu) = slurm.cpus_per_gpu {
+        args.push(format!("--cpus-per-gpu={cpus_per_gpu}"));
+    }
+    if let Some(mem_per_gpu) = &slurm.mem_per_gpu {
+        args.push(format!("--mem-per-gpu={mem_per_gpu}"));
+    }
+    if let Some(gpu_bind) = &slurm.gpu_bind {
+        args.push(format!("--gpu-bind={gpu_bind}"));
+    }
+    if let Some(mem_bind) = &slurm.mem_bind {
+        args.push(format!("--mem-bind={mem_bind}"));
+    }
+    if let Some(distribution) = &slurm.distribution {
+        args.push(format!("--distribution={distribution}"));
+    }
+    if let Some(hint) = &slurm.hint {
+        args.push(format!("--hint={hint}"));
+    }
+    if let Some(constraint) = &slurm.constraint {
+        args.push(format!("--constraint={constraint}"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +315,60 @@ mod tests {
                 "--flag",
             ]
         );
+    }
+
+    #[test]
+    fn slurm_srun_and_salloc_flag_builders_render_expected_options() {
+        let mut slurm = SlurmConfig {
+            partition: Some("debug".to_string()),
+            account: Some("acct".to_string()),
+            qos: Some("fast".to_string()),
+            reservation: Some("maint".to_string()),
+            licenses: Some("ansys:2".to_string()),
+            time: Some("00:05:00".to_string()),
+            nodes: Some(2),
+            ntasks_per_node: Some(2),
+            cpus_per_task: Some(4),
+            mem: Some("16G".to_string()),
+            gpus: Some(1),
+            gpus_per_node: Some(1),
+            gpus_per_task: Some(1),
+            cpus_per_gpu: Some(2),
+            mem_per_gpu: Some("8G".to_string()),
+            cpu_bind: Some("cores".to_string()),
+            gpu_bind: Some("closest".to_string()),
+            mem_bind: Some("local".to_string()),
+            distribution: Some("block".to_string()),
+            hint: Some("nomultithread".to_string()),
+            constraint: Some("h100".to_string()),
+            submit_args: vec!["--mail-type=END".to_string()],
+            ..SlurmConfig::default()
+        };
+
+        let mut srun_args = Vec::new();
+        push_slurm_srun_options(&mut srun_args, &slurm);
+        assert_eq!(srun_args[0], "--job-name=hpc-compose-shell");
+        assert!(srun_args.contains(&"--ntasks=1".to_string()));
+        assert!(srun_args.contains(&"--cpu-bind=cores".to_string()));
+        assert!(srun_args.contains(&"--gpu-bind=closest".to_string()));
+        assert!(srun_args.contains(&"--constraint=h100".to_string()));
+        assert!(!srun_args.contains(&"--mail-type=END".to_string()));
+
+        slurm.job_name = Some("alloc-job".to_string());
+        slurm.ntasks = Some(4);
+        slurm.gres = Some("gpu:h100:2".to_string());
+        slurm.dependency = Some(crate::spec::JobDependencySpec {
+            id: Some("100".to_string()),
+            condition: None,
+            singleton: false,
+        });
+        let mut salloc_args = Vec::new();
+        push_slurm_salloc_options(&mut salloc_args, &slurm);
+        assert_eq!(salloc_args[0], "--job-name=alloc-job");
+        assert!(salloc_args.contains(&"--ntasks=4".to_string()));
+        assert!(salloc_args.contains(&"--gres=gpu:h100:2".to_string()));
+        assert!(salloc_args.contains(&"--dependency=afterok:100".to_string()));
+        assert!(salloc_args.contains(&"--mail-type=END".to_string()));
+        assert!(!salloc_args.contains(&"--cpu-bind=cores".to_string()));
     }
 }

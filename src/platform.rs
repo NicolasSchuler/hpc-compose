@@ -33,6 +33,68 @@ pub(crate) fn is_macos() -> bool {
     cfg!(target_os = "macos")
 }
 
+/// Normalizes a hostname for local lock-ownership comparison, rejecting empty
+/// or loopback placeholders (`localhost`, `127.0.0.1`, `::1`).
+#[must_use]
+pub(crate) fn normalize_hostname(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('.');
+    if trimmed.is_empty()
+        || trimmed == "127.0.0.1"
+        || trimmed == "::1"
+        || trimmed.eq_ignore_ascii_case("localhost")
+    {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+/// Returns the current host's normalized non-loopback hostname using
+/// `gethostname(2)` on Unix with a `HOSTNAME` environment fallback.
+#[must_use]
+pub(crate) fn current_hostname_normalized() -> Option<String> {
+    #[cfg(unix)]
+    {
+        let mut buffer = [0u8; 256];
+        // SAFETY: `buffer` is a valid writable byte slice of `buffer.len()` bytes.
+        let rc =
+            unsafe { libc::gethostname(buffer.as_mut_ptr().cast::<libc::c_char>(), buffer.len()) };
+        if rc == 0 {
+            let len = buffer
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(buffer.len());
+            if let Ok(name) = std::str::from_utf8(&buffer[..len])
+                && let Some(host) = normalize_hostname(name)
+            {
+                return Some(host);
+            }
+        }
+    }
+
+    std::env::var("HOSTNAME")
+        .ok()
+        .and_then(|name| normalize_hostname(&name))
+}
+
+/// Best-effort fully-qualified hostname of the current host, used as the SSH
+/// jump host in tunnel hints and `reach`. Returns `None` when it cannot be
+/// determined so hints degrade to a placeholder.
+#[must_use]
+pub(crate) fn current_fqdn_hostname() -> Option<String> {
+    if let Some(name) = std::env::var_os("HOSTNAME")
+        && !name.is_empty()
+        && name.to_string_lossy() != "127.0.0.1"
+    {
+        return Some(name.to_string_lossy().into_owned());
+    }
+    crate::process_probe::capture("hostname", &["-f"], "hostname")
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+}
+
 /// Detects whether `path` resides on a known cluster shared filesystem using
 /// `/proc/mounts` on Linux.
 #[must_use]
@@ -114,6 +176,23 @@ mod mount_tests {
             detect_shared_fs_from_mounts(Path::new("/unmatched/path"), mounts),
             None
         );
+    }
+
+    #[test]
+    fn normalize_hostname_and_current_hostname_reject_loopback_and_empty() {
+        assert_eq!(normalize_hostname(""), None);
+        assert_eq!(normalize_hostname("   "), None);
+        assert_eq!(normalize_hostname("localhost"), None);
+        assert_eq!(normalize_hostname("LOCALHOST."), None);
+        assert_eq!(normalize_hostname("127.0.0.1"), None);
+        assert_eq!(normalize_hostname("::1"), None);
+        assert_eq!(
+            normalize_hostname("  Login01.Cluster.EDU. "),
+            Some("login01.cluster.edu".to_string())
+        );
+        // On real hosts both discovery helpers execute cleanly without panicking.
+        let _ = current_hostname_normalized();
+        let _ = current_fqdn_hostname();
     }
 }
 

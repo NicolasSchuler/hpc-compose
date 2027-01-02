@@ -1,18 +1,27 @@
+//! `O_CREAT|O_EXCL` invocation locking preventing concurrent `up` / `dev` /
+//! `test` submissions against the same Compose spec, with safe stale-lock
+//! reclamation gated by same-host PID liveness and a reclaim sidecar.
+
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use hpc_compose::job::{lifecycle::pid_is_running, repository::metadata_root_for};
 use sha2::{Digest, Sha256};
 
+use crate::platform::{current_hostname_normalized, normalize_hostname};
+use crate::process_probe::pid_is_running;
+
+use super::record::metadata_root_for;
+
+/// RAII guard for a per-spec `up` invocation lock file.
 #[derive(Debug)]
-pub(super) struct UpInvocationLock {
+pub(crate) struct UpInvocationLock {
     path: Option<PathBuf>,
 }
 
-pub(super) struct UpInvocationReclaimLock {
+struct UpInvocationReclaimLock {
     path: PathBuf,
 }
 
@@ -33,7 +42,8 @@ impl Drop for UpInvocationReclaimLock {
 /// Computes the deterministic lock-file path for a compose file's `up`
 /// invocation lock. The name is the SHA-256 of the canonical compose path so
 /// distinct specs never collide on the same lock.
-pub(super) fn up_invocation_lock_path(compose_file: &Path) -> PathBuf {
+#[must_use]
+pub(crate) fn up_invocation_lock_path(compose_file: &Path) -> PathBuf {
     let canonical = fs::canonicalize(compose_file).unwrap_or_else(|_| compose_file.to_path_buf());
     let mut digest = Sha256::new();
     digest.update(canonical.to_string_lossy().as_bytes());
@@ -43,48 +53,14 @@ pub(super) fn up_invocation_lock_path(compose_file: &Path) -> PathBuf {
         .join(format!("{hash}.up.lock"))
 }
 
-pub(super) fn up_invocation_reclaim_lock_path(lock_path: &Path) -> PathBuf {
+/// Companion sidecar path serializing stale-lock reclamation attempts.
+#[must_use]
+pub(crate) fn up_invocation_reclaim_lock_path(lock_path: &Path) -> PathBuf {
     let file_name = lock_path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "up.lock".to_string());
     lock_path.with_file_name(format!("{file_name}.reclaim"))
-}
-
-pub(super) fn normalize_up_invocation_host(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_end_matches('.');
-    if trimmed.is_empty()
-        || trimmed == "127.0.0.1"
-        || trimmed == "::1"
-        || trimmed.eq_ignore_ascii_case("localhost")
-    {
-        return None;
-    }
-    Some(trimmed.to_ascii_lowercase())
-}
-
-pub(super) fn current_up_invocation_host() -> Option<String> {
-    #[cfg(unix)]
-    {
-        let mut buffer = [0u8; 256];
-        let rc =
-            unsafe { libc::gethostname(buffer.as_mut_ptr().cast::<libc::c_char>(), buffer.len()) };
-        if rc == 0 {
-            let len = buffer
-                .iter()
-                .position(|byte| *byte == 0)
-                .unwrap_or(buffer.len());
-            if let Ok(name) = std::str::from_utf8(&buffer[..len])
-                && let Some(host) = normalize_up_invocation_host(name)
-            {
-                return Some(host);
-            }
-        }
-    }
-
-    env::var("HOSTNAME")
-        .ok()
-        .and_then(|name| normalize_up_invocation_host(&name))
 }
 
 /// Returns `true` when an existing lock file's recorded process is provably no
@@ -93,8 +69,9 @@ pub(super) fn current_up_invocation_host() -> Option<String> {
 /// the holder is alive, belongs to a different host, or liveness cannot be
 /// determined (missing/unparseable pid or host), so an undecidable lock is never
 /// reclaimed out from under a live process.
-pub(super) fn up_invocation_lock_is_stale(existing: &str) -> bool {
-    let Some(current_host) = current_up_invocation_host() else {
+#[must_use]
+pub(crate) fn up_invocation_lock_is_stale(existing: &str) -> bool {
+    let Some(current_host) = current_hostname_normalized() else {
         return false;
     };
     let Ok(value) = serde_json::from_str::<serde_json::Value>(existing) else {
@@ -103,7 +80,7 @@ pub(super) fn up_invocation_lock_is_stale(existing: &str) -> bool {
     let Some(lock_host) = value
         .get("host")
         .and_then(serde_json::Value::as_str)
-        .and_then(normalize_up_invocation_host)
+        .and_then(normalize_hostname)
     else {
         return false;
     };
@@ -117,7 +94,7 @@ pub(super) fn up_invocation_lock_is_stale(existing: &str) -> bool {
         .is_some_and(|pid| !pid_is_running(pid))
 }
 
-pub(super) fn try_acquire_up_invocation_reclaim_lock(
+fn try_acquire_up_invocation_reclaim_lock(
     lock_path: &Path,
 ) -> Result<Option<UpInvocationReclaimLock>> {
     let reclaim_path = up_invocation_reclaim_lock_path(lock_path);
@@ -135,7 +112,9 @@ pub(super) fn try_acquire_up_invocation_reclaim_lock(
     }
 }
 
-pub(super) fn reclaim_stale_up_invocation_lock(lock_path: &Path, expected: &str) -> Result<bool> {
+/// Atomically removes a stale lock file only after winning the reclaim sidecar
+/// and re-verifying that the file still matches `expected` and remains stale.
+pub(crate) fn reclaim_stale_up_invocation_lock(lock_path: &Path, expected: &str) -> Result<bool> {
     let Some(_guard) = try_acquire_up_invocation_reclaim_lock(lock_path)? else {
         return Ok(false);
     };
@@ -156,11 +135,13 @@ pub(super) fn reclaim_stale_up_invocation_lock(lock_path: &Path, expected: &str)
     Ok(true)
 }
 
-pub(super) fn acquire_up_invocation_lock(compose_file: &Path) -> Result<UpInvocationLock> {
+/// Acquires an exclusive invocation lock for `compose_file`, reclaiming a
+/// provably stale same-host lock at most once.
+pub(crate) fn acquire_up_invocation_lock(compose_file: &Path) -> Result<UpInvocationLock> {
     let canonical = fs::canonicalize(compose_file).unwrap_or_else(|_| compose_file.to_path_buf());
     let lock_dir = metadata_root_for(compose_file).join("locks");
     if let Err(err) = fs::create_dir_all(&lock_dir) {
-        hpc_compose::diagnostics::warn(format!(
+        crate::diagnostics::warn(format!(
             "concurrent up protection unavailable because {} could not be created: {err}",
             lock_dir.display()
         ));
@@ -173,7 +154,7 @@ pub(super) fn acquire_up_invocation_lock(compose_file: &Path) -> Result<UpInvoca
         .join(" ");
     let content = serde_json::json!({
         "pid": std::process::id(),
-        "host": current_up_invocation_host(),
+        "host": current_hostname_normalized(),
         "command": command,
         "compose_path": canonical,
         "created_at_unix": crate::time_util::unix_timestamp_now(),
@@ -187,7 +168,7 @@ pub(super) fn acquire_up_invocation_lock(compose_file: &Path) -> Result<UpInvoca
                 writeln!(
                     file,
                     "{}",
-                    crate::output::to_pretty_json(&content)
+                    serde_json::to_string_pretty(&content)
                         .context("failed to serialize lock file")?
                 )
                 .with_context(|| format!("failed to write {}", path.display()))?;
@@ -196,13 +177,11 @@ pub(super) fn acquire_up_invocation_lock(compose_file: &Path) -> Result<UpInvoca
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                 let existing =
                     fs::read_to_string(&path).unwrap_or_else(|_| "<unreadable>".to_string());
-                if attempt == 0 && up_invocation_lock_is_stale(&existing) {
-                    // Stale lock from a crashed/interrupted local `up`: remove
-                    // it only if we win the reclaim sidecar and the file still
-                    // contains the same owner record we inspected above.
-                    if reclaim_stale_up_invocation_lock(&path, &existing)? {
-                        continue;
-                    }
+                if attempt == 0
+                    && up_invocation_lock_is_stale(&existing)
+                    && reclaim_stale_up_invocation_lock(&path, &existing)?
+                {
+                    continue;
                 }
                 bail!(
                     "another hpc-compose up appears to be running for {}; lock file: {}; existing lock: {}; if this process is gone, remove the lock file and retry",
@@ -212,7 +191,7 @@ pub(super) fn acquire_up_invocation_lock(compose_file: &Path) -> Result<UpInvoca
                 );
             }
             Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
-                hpc_compose::diagnostics::warn(format!(
+                crate::diagnostics::warn(format!(
                     "concurrent up protection unavailable because {} could not be created: {err}",
                     path.display()
                 ));
@@ -224,4 +203,70 @@ pub(super) fn acquire_up_invocation_lock(compose_file: &Path) -> Result<UpInvoca
         }
     }
     unreachable!("up invocation lock acquisition retries at most once");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plant_lock(compose: &Path, pid: u32, host: Option<&str>) -> PathBuf {
+        let path = up_invocation_lock_path(compose);
+        fs::create_dir_all(path.parent().expect("lock parent")).expect("create lock dir");
+        let content = serde_json::json!({
+            "pid": pid,
+            "host": host,
+            "command": "hpc-compose up",
+            "compose_path": compose,
+            "created_at_unix": 0,
+        });
+        fs::write(
+            &path,
+            serde_json::to_string_pretty(&content).expect("serialize lock"),
+        )
+        .expect("write lock");
+        path
+    }
+
+    #[test]
+    fn invocation_lock_reclaims_stale_same_host_pid_and_blocks_live_holder() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let compose = tmp.path().join("compose.yaml");
+        fs::write(&compose, "name: lock-test\n").expect("compose");
+        let host = current_hostname_normalized().expect("test host");
+
+        assert!(up_invocation_lock_is_stale(
+            &serde_json::json!({ "pid": u32::MAX, "host": &host }).to_string()
+        ));
+        assert!(!up_invocation_lock_is_stale(
+            &serde_json::json!({ "pid": u32::MAX, "host": format!("{host}-foreign") }).to_string()
+        ));
+        assert!(!up_invocation_lock_is_stale(
+            &serde_json::json!({ "pid": std::process::id(), "host": &host }).to_string()
+        ));
+        assert!(!up_invocation_lock_is_stale("not json"));
+
+        let lock_path = plant_lock(&compose, u32::MAX, Some(&host));
+        let guard = acquire_up_invocation_lock(&compose).expect("reclaim stale lock");
+        assert!(lock_path.exists());
+        assert!(
+            acquire_up_invocation_lock(&compose)
+                .expect_err("live holder must block")
+                .to_string()
+                .contains("another hpc-compose up appears to be running")
+        );
+        drop(guard);
+        assert!(!lock_path.exists());
+
+        // Competitor replacing owner before reclaim prevents removing live owner.
+        let lock_path = plant_lock(&compose, u32::MAX, Some(&host));
+        let stale_body = fs::read_to_string(&lock_path).expect("stale body");
+        plant_lock(&compose, std::process::id(), Some(&host));
+        assert!(!reclaim_stale_up_invocation_lock(&lock_path, &stale_body).expect("reclaim"));
+        assert!(lock_path.exists());
+        assert!(!up_invocation_reclaim_lock_path(&lock_path).exists());
+
+        // Missing file during reclaim counts as already cleared.
+        let missing = tmp.path().join("missing.up.lock");
+        assert!(reclaim_stale_up_invocation_lock(&missing, &stale_body).expect("missing reclaim"));
+    }
 }

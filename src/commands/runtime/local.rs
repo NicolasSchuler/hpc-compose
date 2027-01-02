@@ -1,24 +1,13 @@
 use std::env;
-use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use hpc_compose::cli::OutputFormat;
 use hpc_compose::context::ResolvedContext;
-use hpc_compose::job::{
-    observations::{
-        FailurePolicyMode, LifecycleStage, ServiceRuntimeStateEntry, ServiceRuntimeStateFile,
-        runtime_state_is_terminal, try_load_runtime_state,
-    },
-    repository::{
-        SubmissionBackend, SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
-        build_submission_record_with_backend_and_options, remove_submission_record,
-        runtime_job_root_for_record, sha256_bytes, state_path_for_record,
-        write_submission_record_with_script_bytes,
-    },
+use hpc_compose::job::repository::{
+    SubmissionBackend, SubmissionKind, SubmissionRecord, SubmissionRecordBuildOptions,
+    build_submission_record_with_backend_and_options, sha256_bytes,
+    write_submission_record_with_script_bytes,
 };
 use hpc_compose::planner::ServicePlacementMode;
 use hpc_compose::prepare::prepare_runtime_plan_with_reporter;
@@ -31,15 +20,18 @@ use super::common::{
     resolve_submission_lineage, tracked_cached_artifacts,
 };
 use crate::commands::load;
-use crate::domain::service_step_name;
 use crate::output;
 use crate::progress::{PrepareProgress, ProgressReporter};
-use crate::tracked_paths::log_file_name_for_service;
 
-pub(super) fn generate_local_job_id() -> String {
-    let timestamp = crate::time_util::unix_timestamp_now();
-    format!("local-{timestamp}-{}", std::process::id())
-}
+#[cfg(test)]
+pub(super) use crate::job::lifecycle::{
+    LocalSupervisorProcess, active_local_supervisor, inspect_local_supervisor, kill_pid,
+    kill_pid_if_running, local_runtime_state_is_terminal, stop_inspected_supervisor,
+};
+pub(super) use crate::job::lifecycle::{
+    generate_local_job_id, rollback_local_tracking, spawn_local_supervisor, stop_local_supervisor,
+    write_local_runtime_state_stub,
+};
 
 pub(super) fn ensure_local_submit_supported(plan: &RuntimePlan) -> Result<()> {
     ensure_batch_submission_supported(plan, false, true)?;
@@ -135,386 +127,6 @@ pub(super) fn local_render_options(
     }
 }
 
-pub(super) fn write_local_runtime_state_stub(
-    record: &SubmissionRecord,
-    plan: &RuntimePlan,
-    supervisor_pid: u32,
-) -> Result<()> {
-    let job_root = runtime_job_root_for_record(record);
-    let log_dir = crate::tracked_paths::latest_logs_dir(&job_root);
-    fs::create_dir_all(&log_dir)
-        .with_context(|| format!("failed to create {}", log_dir.display()))?;
-    let state_path = state_path_for_record(record);
-    if let Some(parent) = state_path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-    if state_path.exists() {
-        return Ok(());
-    }
-
-    let now = crate::time_util::unix_timestamp_now();
-    let services = plan
-        .ordered_services
-        .iter()
-        .enumerate()
-        .map(|(index, service)| ServiceRuntimeStateEntry {
-            service_name: service.name.clone(),
-            step_name: Some(service_step_name(&service.name)),
-            log_path: Some(
-                record
-                    .service_logs
-                    .get(&service.name)
-                    .cloned()
-                    .unwrap_or_else(|| log_dir.join(log_file_name_for_service(&service.name))),
-            ),
-            launch_index: Some(index as u32),
-            launcher_pid: None,
-            healthy: Some(false),
-            completed_successfully: Some(false),
-            readiness_configured: Some(service.readiness.is_some()),
-            failure_policy_mode: Some(FailurePolicyMode::parse(
-                service.failure_policy.mode.label(),
-            )),
-            restart_count: Some(0),
-            failure_restart_count: Some(0),
-            max_restarts: Some(service.failure_policy.max_restarts),
-            window_seconds: Some(service.failure_policy.window_seconds),
-            max_restarts_in_window: Some(service.failure_policy.max_restarts_in_window),
-            last_exit_code: None,
-            placement_mode: Some(service.placement.mode.label().to_string()),
-            nodes: Some(service.placement.nodes),
-            ntasks: service.placement.ntasks,
-            ntasks_per_node: service.placement.ntasks_per_node,
-            nodelist: Some("127.0.0.1".to_string()),
-            ..ServiceRuntimeStateEntry::default()
-        })
-        .collect::<Vec<_>>();
-
-    let state = ServiceRuntimeStateFile {
-        state_schema_version: Some(1),
-        revision: Some(0),
-        updated_at_unix: Some(now),
-        backend: Some(SubmissionBackend::Local),
-        job_status: Some("RUNNING".to_string()),
-        lifecycle: Some(LifecycleStage::Bootstrapping),
-        job_exit_code: None,
-        supervisor_pid: Some(supervisor_pid),
-        job_started_at: Some(now),
-        job_finished_at: None,
-        attempt: None,
-        is_resume: None,
-        resume_dir: None,
-        services,
-    };
-    let serialized =
-        serde_json::to_vec_pretty(&state).context("failed to serialize local runtime state")?;
-    crate::secure_io::write_atomic(&state_path, &serialized, true)
-        .with_context(|| format!("failed to write {}", state_path.display()))
-}
-
-pub(super) fn kill_pid(pid: u32) -> Result<()> {
-    if kill_pid_if_running(pid)? {
-        Ok(())
-    } else {
-        bail!("failed to signal pid {pid}: No such process")
-    }
-}
-
-pub(super) fn kill_pid_if_running(pid: u32) -> Result<bool> {
-    #[cfg(unix)]
-    {
-        if pid == 0 || pid > i32::MAX as u32 {
-            bail!("failed to signal pid {pid}");
-        }
-
-        // Use libc directly so invalid test PIDs cannot be reinterpreted by `/bin/kill`.
-        let status = unsafe { libc::kill(pid as i32, libc::SIGTERM) };
-        if status == 0 {
-            return Ok(true);
-        }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::ESRCH) {
-            return Ok(false);
-        }
-
-        let detail = err.to_string();
-        if detail.is_empty() {
-            bail!("failed to signal pid {pid}");
-        }
-        bail!("failed to signal pid {pid}: {detail}");
-    }
-
-    #[cfg(not(unix))]
-    {
-        let output = Command::new("kill")
-            .arg("-TERM")
-            .arg(pid.to_string())
-            .output()
-            .context("failed to execute 'kill'")?;
-        if output.status.success() {
-            return Ok(true);
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let detail = if !stderr.is_empty() { stderr } else { stdout };
-        if detail.contains("No such process") {
-            return Ok(false);
-        }
-        if detail.is_empty() {
-            bail!("failed to signal pid {pid}");
-        }
-        bail!("failed to signal pid {pid}: {detail}");
-    }
-}
-
-/// A stale supervisor PID can name an unrelated process. Never include
-/// another process's argv in diagnostics, since it may contain credentials.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LocalSupervisorProcess {
-    NotRunning,
-    Ours,
-    Unrelated,
-    Unknown,
-}
-
-fn inspect_local_supervisor(
-    pid: u32,
-    record: &SubmissionRecord,
-    job_started_at: Option<u64>,
-) -> LocalSupervisorProcess {
-    if !local_supervisor_still_alive(pid) {
-        return LocalSupervisorProcess::NotRunning;
-    }
-    let command_line = match read_process_command_line(pid) {
-        ProcessCommandLine::Unavailable if !local_supervisor_still_alive(pid) => {
-            return LocalSupervisorProcess::NotRunning;
-        }
-        ProcessCommandLine::Unavailable => return LocalSupervisorProcess::Unknown,
-        #[cfg(unix)]
-        ProcessCommandLine::Bytes(bytes) => bytes,
-        #[cfg(not(unix))]
-        ProcessCommandLine::Line(line) => line,
-    };
-    let script = record
-        .archived_script_path
-        .as_deref()
-        .unwrap_or(&record.script_path);
-    #[cfg(unix)]
-    let runs_script = command_line_bytes_runs_script(&command_line, script);
-    #[cfg(not(unix))]
-    let runs_script = command_line_runs_script(&command_line, script);
-    // The launcher is spawned between submission and the first state write.
-    // Allow one second for rounding in the kernel boot-time clock.
-    if !runs_script
-        || process_start_epoch(pid).is_some_and(|start| {
-            start.saturating_add(1) < record.submitted_at
-                || job_started_at.is_some_and(|end| start > end.saturating_add(1))
-        })
-    {
-        LocalSupervisorProcess::Unrelated
-    } else {
-        LocalSupervisorProcess::Ours
-    }
-}
-
-/// Linux procfs records field 22 in ticks since boot. Older records and
-/// systems without procfs still require the exact command match.
-#[cfg(unix)]
-fn process_start_epoch(pid: u32) -> Option<u64> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let (_, after_comm) = stat.rsplit_once(')')?;
-    let ticks = after_comm.split_whitespace().nth(19)?.parse::<u64>().ok()?;
-    let system = fs::read_to_string("/proc/stat").ok()?;
-    let boot = system
-        .lines()
-        .find_map(|line| line.strip_prefix("btime "))?
-        .parse::<u64>()
-        .ok()?;
-    // SAFETY: sysconf receives a constant selector and uses no pointers.
-    let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
-    boot.checked_add(ticks.checked_div(hz)?)
-}
-
-#[cfg(not(unix))]
-fn process_start_epoch(_: u32) -> Option<u64> {
-    None
-}
-
-enum ProcessCommandLine {
-    Unavailable,
-    #[cfg(unix)]
-    Bytes(Vec<u8>),
-    #[cfg(not(unix))]
-    Line(String),
-}
-
-fn read_process_command_line(pid: u32) -> ProcessCommandLine {
-    // Preserve argv boundaries. Joining with spaces would allow a script
-    // followed by another argument to impersonate a path containing spaces.
-    #[cfg(unix)]
-    {
-        if let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) {
-            return if raw.is_empty() {
-                ProcessCommandLine::Unavailable
-            } else {
-                ProcessCommandLine::Bytes(raw)
-            };
-        }
-        match Command::new("ps")
-            .args(["-p", &pid.to_string(), "-o", "command="])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-        {
-            Ok(output) if output.status.success() => {
-                let mut raw = output.stdout;
-                while raw.last() == Some(&b'\n') {
-                    raw.pop();
-                }
-                if raw.iter().any(|b| !b.is_ascii_whitespace()) {
-                    ProcessCommandLine::Bytes(raw)
-                } else {
-                    ProcessCommandLine::Unavailable
-                }
-            }
-            _ => ProcessCommandLine::Unavailable,
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        if let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) {
-            return match String::from_utf8(raw) {
-                Ok(line) if !line.is_empty() => ProcessCommandLine::Line(line),
-                _ => ProcessCommandLine::Unavailable,
-            };
-        }
-        match Command::new("ps")
-            .args(["-p", &pid.to_string(), "-o", "command="])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-        {
-            Ok(output) if output.status.success() => match String::from_utf8(output.stdout) {
-                Ok(line) if !line.trim().is_empty() => {
-                    ProcessCommandLine::Line(line.trim_end_matches('\n').to_owned())
-                }
-                _ => ProcessCommandLine::Unavailable,
-            },
-            _ => ProcessCommandLine::Unavailable,
-        }
-    }
-}
-
-/// We launch exactly `bash <script>`. On Unix, match raw OS bytes directly so
-/// non-UTF-8 unrelated processes are never misclassified as `Unavailable` and
-/// non-UTF-8 `script_path` values are matched accurately.
-#[cfg(unix)]
-fn command_line_bytes_runs_script(command_line: &[u8], script_path: &Path) -> bool {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
-
-    if !script_path.is_absolute() {
-        return false;
-    }
-    let script = script_path.as_os_str().as_bytes();
-    let invocation = if command_line.contains(&0) {
-        let trimmed = command_line.strip_suffix(b"\0").unwrap_or(command_line);
-        let mut parts = trimmed.split(|&b| b == 0);
-        match (parts.next(), parts.next(), parts.next()) {
-            (Some(program), Some(argument), None) => Some((program, argument)),
-            _ => None,
-        }
-    } else {
-        command_line
-            .iter()
-            .position(|&b| b == b' ')
-            .map(|idx| (&command_line[..idx], &command_line[idx + 1..]))
-    };
-    invocation.is_some_and(|(program, argument)| {
-        Path::new(OsStr::from_bytes(program))
-            .file_name()
-            .is_some_and(|name| name == OsStr::new("bash"))
-            && argument == script
-    })
-}
-
-#[cfg(all(test, unix))]
-fn command_line_runs_script(command_line: &str, script_path: &Path) -> bool {
-    command_line_bytes_runs_script(command_line.as_bytes(), script_path)
-}
-
-/// We launch exactly `bash <script>`. The ps fallback supplies a flat string,
-/// so compare the entire remainder after the interpreter to the recorded path.
-#[cfg(not(unix))]
-fn command_line_runs_script(command_line: &str, script_path: &Path) -> bool {
-    let Some(script) = script_path.to_str().filter(|_| script_path.is_absolute()) else {
-        return false;
-    };
-    let invocation = if command_line.contains('\0') {
-        command_line
-            .strip_suffix('\0')
-            .and_then(|line| line.split_once('\0'))
-    } else {
-        command_line.split_once(' ')
-    };
-    invocation.is_some_and(|(program, argument)| {
-        Path::new(program)
-            .file_name()
-            .is_some_and(|name| name == "bash")
-            && argument == script
-    })
-}
-
-pub(super) fn rollback_local_tracking(record: &SubmissionRecord, supervisor_pid: Option<u32>) {
-    if let Some(pid) = supervisor_pid
-        && let Err(err) = kill_pid(pid)
-    {
-        hpc_compose::diagnostics::warn(format!(
-            "failed to stop local supervisor {pid} during rollback: {err}"
-        ));
-    }
-    if let Err(err) = remove_submission_record(record) {
-        hpc_compose::diagnostics::warn(format!(
-            "failed to roll back tracked metadata for local job {}: {err}",
-            record.job_id
-        ));
-    }
-}
-
-pub(super) fn spawn_local_supervisor(
-    submit_dir: &Path,
-    script_path: &Path,
-    batch_log: &Path,
-) -> Result<u32> {
-    if let Some(parent) = batch_log.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-    let batch_log_file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(batch_log)
-        .with_context(|| format!("failed to open {}", batch_log.display()))?;
-    let stderr_file = batch_log_file
-        .try_clone()
-        .with_context(|| format!("failed to clone {}", batch_log.display()))?;
-    let child = Command::new("bash")
-        .arg(script_path)
-        .current_dir(submit_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(batch_log_file))
-        .stderr(Stdio::from(stderr_file))
-        .spawn()
-        .with_context(|| {
-            format!(
-                "failed to launch local supervisor '{}'",
-                script_path.display()
-            )
-        })?;
-    Ok(child.id())
-}
-
 /// Prints the result block for a tracked submission (Slurm or local): one
 /// verdict line, aligned paths, and suggested next commands. Under `--quiet`
 /// only the job id is printed.
@@ -540,146 +152,6 @@ pub(super) fn print_tracked_submission(
         quiet,
     )
     .context("failed to write submission output")
-}
-
-pub(super) fn active_local_supervisor(
-    record: &SubmissionRecord,
-) -> Result<Option<(u32, Option<u64>)>> {
-    Ok(try_load_runtime_state(record)?
-        .filter(|state| !runtime_state_is_terminal(state))
-        .and_then(|state| Some((state.supervisor_pid?, state.job_started_at))))
-}
-
-/// Stops a recorded local supervisor, returning whether a signal was sent.
-/// A job whose runtime state is already terminal is never signaled, and a
-/// recorded PID that now runs a different program (PID reuse) is left alone.
-/// `json` suppresses the PID-reuse warning so JSON stdout stays clean.
-pub(super) fn stop_local_supervisor(record: &SubmissionRecord, json: bool) -> Result<bool> {
-    let Some((pid, started_at)) = active_local_supervisor(record)? else {
-        return Ok(false);
-    };
-    let identity = inspect_local_supervisor(pid, record, started_at);
-    stop_inspected_supervisor(record, pid, identity, json)
-}
-
-fn stop_inspected_supervisor(
-    record: &SubmissionRecord,
-    pid: u32,
-    identity: LocalSupervisorProcess,
-    json: bool,
-) -> Result<bool> {
-    match identity {
-        LocalSupervisorProcess::NotRunning => Ok(false),
-        LocalSupervisorProcess::Unrelated => {
-            if !json {
-                hpc_compose::diagnostics::warn(format!(
-                    "recorded supervisor pid {pid} for local job {} now runs an unrelated process, leaving it untouched",
-                    record.job_id
-                ));
-            }
-            Ok(false)
-        }
-        LocalSupervisorProcess::Unknown => bail!(
-            "cannot verify supervisor pid {pid} for local job {}, refusing to signal it or remove tracking. Check process inspection permissions and retry",
-            record.job_id
-        ),
-        LocalSupervisorProcess::Ours => {
-            let signalled = kill_pid_if_running(pid)
-                .with_context(|| format!("failed to cancel local job {}", record.job_id))?;
-            if signalled {
-                record_cancellation_if_supervisor_exited_silently(record, pid)?;
-            }
-            Ok(signalled)
-        }
-    }
-}
-
-/// How long a signalled supervisor is watched for an immediate exit.
-const SUPERVISOR_SETTLE_WINDOW: Duration = Duration::from_millis(500);
-
-/// Returns whether `pid` is still a live (non-zombie) process. Checks zombie
-/// state without calling `waitpid`, so callers holding a `Child` handle to
-/// `pid` never have its exit status stolen out from under them while exited
-/// direct children (zombies that `kill(pid, 0)` would still report as running)
-/// are still treated as exited.
-fn local_supervisor_still_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    if pid > 0 && pid <= i32::MAX as u32 && process_is_zombie(pid) {
-        return false;
-    }
-    crate::job::lifecycle::pid_is_running(pid)
-}
-
-#[cfg(unix)]
-fn process_is_zombie(pid: u32) -> bool {
-    if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat"))
-        && let Some((_, rest)) = stat.rsplit_once(')')
-    {
-        return rest.trim_start().starts_with('Z');
-    }
-    if let Ok(output) = Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "stat="])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        && output.status.success()
-    {
-        return String::from_utf8_lossy(&output.stdout)
-            .trim()
-            .starts_with('Z');
-    }
-    false
-}
-
-/// Records the cancellation when the signalled supervisor exits without
-/// recording an outcome of its own.
-///
-/// The supervisor script installs its signal traps only after it has loaded
-/// its helpers, while its PID is published as soon as it is spawned. SIGTERM
-/// in between ends it at once with the runtime state still `RUNNING`, which
-/// `status` would then report as a failed job. A supervisor that outlives the
-/// window is running its own teardown and records the outcome itself.
-fn record_cancellation_if_supervisor_exited_silently(
-    record: &SubmissionRecord,
-    pid: u32,
-) -> Result<()> {
-    let deadline = Instant::now() + SUPERVISOR_SETTLE_WINDOW;
-    while local_supervisor_still_alive(pid) {
-        if local_runtime_state_is_terminal(record)? || Instant::now() >= deadline {
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    // Checked after the exit: the supervisor may have recorded its outcome as
-    // its last action.
-    if local_runtime_state_is_terminal(record)? {
-        return Ok(());
-    }
-
-    let state_path = state_path_for_record(record);
-    let mut state = try_load_runtime_state(record)?
-        .with_context(|| format!("failed to read {}", state_path.display()))?;
-    let now = crate::time_util::unix_timestamp_now();
-    state.job_status = Some("CANCELLED".to_string());
-    state.lifecycle = Some(LifecycleStage::Terminal);
-    // 128 + SIGTERM, the exit code the supervisor's own TERM trap records.
-    state.job_exit_code = Some(143);
-    state.job_finished_at = Some(now);
-    state.updated_at_unix = Some(now);
-    state.revision = Some(state.revision.unwrap_or(0) + 1);
-    let serialized =
-        serde_json::to_vec_pretty(&state).context("failed to serialize local runtime state")?;
-    crate::secure_io::write_atomic(&state_path, &serialized, true)
-        .with_context(|| format!("failed to write {}", state_path.display()))
-}
-
-/// Whether the local runtime state already records a terminal outcome (a
-/// terminal `job_status` or a `job_exit_code`), in which case the supervisor
-/// has finished and its recorded PID must not be signaled.
-pub(super) fn local_runtime_state_is_terminal(record: &SubmissionRecord) -> Result<bool> {
-    Ok(try_load_runtime_state(record)?
-        .as_ref()
-        .is_some_and(runtime_state_is_terminal))
 }
 
 pub(super) struct PreparedLocalLaunch {
@@ -918,7 +390,20 @@ pub(super) fn print_local_launch_outcome(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    #[cfg(unix)]
+    use std::process::{Command, Stdio};
+    #[cfg(unix)]
+    use std::thread;
+    #[cfg(unix)]
+    use std::time::{Duration, Instant};
+
     use super::*;
+    use crate::job::observations::try_load_runtime_state;
+    use crate::job::repository::state_path_for_record;
+    use crate::process_probe::command_line_runs_script;
+    #[cfg(unix)]
+    use crate::process_probe::{command_line_bytes_runs_script, process_is_zombie};
 
     #[test]
     fn supervisor_matches_only_the_exact_recorded_launcher() {

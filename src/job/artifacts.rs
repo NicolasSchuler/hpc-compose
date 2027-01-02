@@ -1644,6 +1644,99 @@ fn copy_symlink(source: &Path, _destination: &Path) -> Result<()> {
     );
 }
 
+/// Walks `root` recursively (without following symlinks) and returns
+/// `(non_directory_entries, total_bytes)`. Missing or unreadable directories
+/// yield `(0, 0)`.
+#[must_use]
+pub(crate) fn count_directory_files_and_bytes(root: &Path) -> (usize, u64) {
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_dir() {
+                stack.push(path);
+            } else {
+                files += 1;
+                bytes = bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    (files, bytes)
+}
+
+/// Ensures `export_dir` contains published bundle provenance belonging strictly
+/// to `expected_job_id` before suggesting an exported-artifacts transfer.
+pub(crate) fn verify_exported_provenance_for_job(
+    export_dir: &Path,
+    expected_job_id: &str,
+) -> Result<()> {
+    let bundles_dir = export_dir.join("_hpc-compose").join("bundles");
+    let entries = match fs::read_dir(&bundles_dir) {
+        Ok(entries) => entries,
+        Err(_) => {
+            bail!(
+                "exported artifact directory {} has not been populated yet for job {}; run `hpc-compose artifacts --job-id {}` first (or omit --exported to pull the raw payload)",
+                export_dir.display(),
+                expected_job_id,
+                expected_job_id
+            );
+        }
+    };
+    let mut found_matching = false;
+    let mut found_other_jobs: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        if let Some(job_id) = val.get("job_id").and_then(|v| v.as_str()) {
+            if job_id == expected_job_id {
+                found_matching = true;
+            } else {
+                found_other_jobs.insert(job_id.to_string());
+            }
+        }
+    }
+    if found_matching && !found_other_jobs.is_empty() {
+        let others = found_other_jobs.into_iter().collect::<Vec<_>>().join(", ");
+        bail!(
+            "exported artifact directory {} contains mixed provenance from other job(s) ({others}) alongside job {expected_job_id}; use a per-job export_dir (e.g. results/${{SLURM_JOB_ID}}) or re-export cleanly",
+            export_dir.display()
+        );
+    }
+    if !found_matching {
+        if !found_other_jobs.is_empty() {
+            let others = found_other_jobs.into_iter().collect::<Vec<_>>().join(", ");
+            bail!(
+                "exported artifact directory {} currently holds exports from job(s) {others}, not job {expected_job_id}; run `hpc-compose artifacts --job-id {expected_job_id}` first (or omit --exported to pull the raw payload)",
+                export_dir.display()
+            );
+        }
+        bail!(
+            "exported artifact directory {} has not been populated yet for job {}; run `hpc-compose artifacts --job-id {}` first (or omit --exported to pull the raw payload)",
+            export_dir.display(),
+            expected_job_id,
+            expected_job_id
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::SUBMISSION_SCHEMA_VERSION;
@@ -3104,5 +3197,33 @@ mod tests {
                 validate_destination_parent(&export_dir, &escape_dir.join("sub/file.bin")).is_err()
             );
         }
+    }
+
+    #[test]
+    fn count_directory_files_and_verify_exported_provenance_cover_all_states() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        assert_eq!(
+            count_directory_files_and_bytes(&tmp.path().join("nope")),
+            (0, 0)
+        );
+        let tree = tmp.path().join("tree");
+        fs::create_dir_all(tree.join("sub")).expect("mkdir");
+        fs::write(tree.join("a.bin"), b"12345").expect("a");
+        fs::write(tree.join("sub/b.bin"), b"xy").expect("b");
+        assert_eq!(count_directory_files_and_bytes(&tree), (2, 7));
+
+        let export_dir = tmp.path().join("exports");
+        assert!(verify_exported_provenance_for_job(&export_dir, "42").is_err());
+        let bundles_dir = export_dir.join("_hpc-compose/bundles");
+        fs::create_dir_all(&bundles_dir).expect("mkdir bundles");
+        fs::write(bundles_dir.join("note.txt"), "skip").expect("txt");
+        fs::write(bundles_dir.join("bad.json"), "{bad").expect("bad");
+        assert!(verify_exported_provenance_for_job(&export_dir, "42").is_err());
+        fs::write(bundles_dir.join("other.json"), r#"{"job_id":"99"}"#).expect("other");
+        assert!(verify_exported_provenance_for_job(&export_dir, "42").is_err());
+        fs::write(bundles_dir.join("mine.json"), r#"{"job_id":"42"}"#).expect("mine");
+        assert!(verify_exported_provenance_for_job(&export_dir, "42").is_err());
+        fs::remove_file(bundles_dir.join("other.json")).expect("rm other");
+        verify_exported_provenance_for_job(&export_dir, "42").expect("matching ok");
     }
 }

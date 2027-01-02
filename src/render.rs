@@ -34,7 +34,7 @@ pub use distributed::{
 };
 pub(crate) use launchers::{
     AllocationBootstrapOptions, RSTUDIO_LAUNCH_SCRIPT, build_interactive_image_shell_args,
-    render_allocation_bootstrap_script,
+    push_slurm_salloc_options, push_slurm_srun_options, render_allocation_bootstrap_script,
 };
 pub use local::{LocalRenderOptions, render_local_script_with_options};
 pub use options::{RenderOptions, RenderTarget};

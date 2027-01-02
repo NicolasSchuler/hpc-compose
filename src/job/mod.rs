@@ -24,6 +24,9 @@ mod diff;
 mod events;
 mod file_digest;
 mod history;
+mod inventory_brief;
+mod invocation_lock;
+mod local_supervisor;
 mod logs;
 mod measurement;
 mod metadata_io;
@@ -41,6 +44,7 @@ mod scheduler;
 mod scheduler_command;
 mod stats;
 mod status;
+mod submission_provenance;
 mod telemetry;
 mod telemetry_summary;
 mod trends;
@@ -100,6 +104,16 @@ pub mod repository {
         find_submission_record_by_id, load_latest_submission_record, no_tracked_job_message,
         protected_image_paths, scan_project_records,
     };
+    pub(crate) use super::submission_provenance::{
+        attach_resolved_artifact_provenance, collect_submit_provenance, diff_lines,
+        previous_resume_main_submission, requested_walltime, resolve_submission_lineage,
+        tracked_cached_artifacts,
+    };
+    #[cfg(test)]
+    pub(crate) use super::submission_provenance::{
+        attach_submit_source_snapshot, compare_submission_recency, image_refs_from_plan,
+        legacy_snapshot_has_resume,
+    };
 }
 
 /// Observe live or recorded job state, scheduler evidence, events and logs.
@@ -107,6 +121,16 @@ pub mod observations {
     pub use super::accounting::{AccountingRow, AccountingSnapshot, AccountingSummary};
     pub use super::events::{
         JobEvent, JobEventsQuery, JobEventsReport, KNOWN_EVENT_KINDS, load_job_events_bounded,
+    };
+    #[cfg(test)]
+    pub(crate) use super::inventory_brief::{
+        BRIEF_CACHE_FILE_NAME, BRIEF_CACHE_SCHEMA_VERSION, CachedInventoryBrief, brief_cache_path,
+        snapshot_enables_requeue,
+    };
+    pub(crate) use super::inventory_brief::{
+        apply_cached_brief, entry_is_locally_known_terminal, entry_is_terminal_after_enrichment,
+        format_event_link, try_load_cached_terminal_brief, try_write_cached_terminal_brief,
+        wall_elapsed_seconds,
     };
     #[cfg(test)]
     pub(crate) use super::logs::PlainLogSink;
@@ -252,6 +276,21 @@ pub mod lifecycle {
         build_cleanup_report, build_deep_cleanup_report, run_cleanup_report,
         run_deep_cleanup_report,
     };
+    pub(crate) use super::invocation_lock::{UpInvocationLock, acquire_up_invocation_lock};
+    #[cfg(test)]
+    pub(crate) use super::invocation_lock::{
+        reclaim_stale_up_invocation_lock, up_invocation_lock_is_stale, up_invocation_lock_path,
+        up_invocation_reclaim_lock_path,
+    };
+    #[cfg(test)]
+    pub(crate) use super::local_supervisor::{
+        LocalSupervisorProcess, active_local_supervisor, inspect_local_supervisor, kill_pid,
+        kill_pid_if_running, local_runtime_state_is_terminal, stop_inspected_supervisor,
+    };
+    pub(crate) use super::local_supervisor::{
+        generate_local_job_id, rollback_local_tracking, spawn_local_supervisor,
+        stop_local_supervisor, write_local_runtime_state_stub,
+    };
     pub(crate) use super::scheduler::pid_is_running;
     pub(crate) use super::scheduler::{
         ScancelFailure, WithdrawOutcome, cancel_job, withdraw_queued_job,
@@ -266,13 +305,16 @@ pub mod archives {
         JobAnnotationRecord, ProvenanceClass, append_annotation_jsonl, load_annotations_jsonl,
         verify_annotation_numbers_by_reference,
     };
-    pub(crate) use super::artifacts::sign_exported_artifact_bundles;
     pub use super::artifacts::{
         ArtifactBundleManifest, ArtifactBundleVerifyEntry, ArtifactEntryMetadata,
         ArtifactExportOptions, ArtifactExportReport, ArtifactManifest, ArtifactVerifyReport,
         BundleExportReport, artifact_manifest_path_for_record, artifact_payload_dir_for_record,
         artifacts_dir_for_record, export_artifacts, resolve_export_dir,
         verify_exported_artifacts_with_trust,
+    };
+    pub(crate) use super::artifacts::{
+        count_directory_files_and_bytes, sign_exported_artifact_bundles,
+        verify_exported_provenance_for_job,
     };
     pub(crate) use super::bundle::export_run_bundle_with_signing;
     pub use super::bundle::{

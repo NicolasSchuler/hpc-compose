@@ -1790,7 +1790,6 @@ fn runtime_submodules_form_strict_acyclic_dag() {
 
     for leaf in [
         "common",
-        "lock",
         "notebook_promote",
         "prompt",
         "resources",

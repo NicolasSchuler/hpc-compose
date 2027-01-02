@@ -1605,25 +1605,7 @@ pub(crate) fn build_archive_scheduler_status(
 }
 
 pub(crate) fn pid_is_running(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        if pid == 0 || pid > i32::MAX as u32 {
-            return false;
-        }
-        // Signal 0 checks for process existence without sending a real signal.
-        let result = unsafe { libc::kill(pid as i32, 0) };
-        if result == 0 {
-            return true;
-        }
-        let error = std::io::Error::last_os_error();
-        matches!(error.raw_os_error(), Some(libc::EPERM))
-    }
-
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        false
-    }
+    crate::process_probe::pid_is_running(pid)
 }
 
 fn normalize_scheduler_state_field(raw: &str) -> Option<String> {

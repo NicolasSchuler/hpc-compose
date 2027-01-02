@@ -21,7 +21,7 @@ use super::local::{
     prepare_local_launch, print_local_launch_outcome, start_prepared_local_launch,
     stop_local_supervisor,
 };
-use super::lock::acquire_up_invocation_lock;
+use crate::job::lifecycle::acquire_up_invocation_lock;
 use crate::term::StyleContext;
 use crate::watch_ui;
 

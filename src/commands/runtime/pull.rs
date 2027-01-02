@@ -14,7 +14,7 @@ use hpc_compose::context::ResolvedContext;
 use hpc_compose::job::{
     archives::{
         ArtifactManifest, artifact_manifest_path_for_record, artifact_payload_dir_for_record,
-        resolve_export_dir,
+        count_directory_files_and_bytes, resolve_export_dir, verify_exported_provenance_for_job,
     },
     repository::load_submission_record,
 };
@@ -56,30 +56,6 @@ fn pull_rsync_command_with_opts(
     let ssh_transport = crate::shell_quote::quote(&format!("ssh {ssh_opts}"));
     let suggested_command = format!("rsync -avz -e {ssh_transport} -- {source} {destination}");
     (cluster_path, suggested_command)
-}
-
-fn count_directory_files_and_bytes(root: &Path) -> (usize, u64) {
-    let mut files = 0usize;
-    let mut bytes = 0u64;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if meta.file_type().is_dir() {
-                stack.push(path);
-            } else {
-                files += 1;
-                bytes = bytes.saturating_add(meta.len());
-            }
-        }
-    }
-    (files, bytes)
 }
 
 pub(crate) fn pull(
@@ -226,68 +202,6 @@ pub(crate) fn pull(
                 );
             }
         }
-    }
-    Ok(())
-}
-
-/// Ensures `export_dir` contains published bundle provenance belonging to
-/// `expected_job_id` before `pull --exported` suggests transferring it.
-fn verify_exported_provenance_for_job(export_dir: &Path, expected_job_id: &str) -> Result<()> {
-    let bundles_dir = export_dir.join("_hpc-compose").join("bundles");
-    let entries = match std::fs::read_dir(&bundles_dir) {
-        Ok(entries) => entries,
-        Err(_) => {
-            bail!(
-                "exported artifact directory {} has not been populated yet for job {}; run `hpc-compose artifacts --job-id {}` first (or omit --exported to pull the raw payload)",
-                export_dir.display(),
-                expected_job_id,
-                expected_job_id
-            );
-        }
-    };
-    let mut found_matching = false;
-    let mut found_other_jobs: std::collections::BTreeSet<String> =
-        std::collections::BTreeSet::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-            continue;
-        }
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            continue;
-        };
-        if let Some(job_id) = val.get("job_id").and_then(|v| v.as_str()) {
-            if job_id == expected_job_id {
-                found_matching = true;
-            } else {
-                found_other_jobs.insert(job_id.to_string());
-            }
-        }
-    }
-    if found_matching && !found_other_jobs.is_empty() {
-        let others = found_other_jobs.into_iter().collect::<Vec<_>>().join(", ");
-        bail!(
-            "exported artifact directory {} contains mixed provenance from other job(s) ({others}) alongside job {expected_job_id}; use a per-job export_dir (e.g. results/${{SLURM_JOB_ID}}) or re-export cleanly",
-            export_dir.display()
-        );
-    }
-    if !found_matching {
-        if !found_other_jobs.is_empty() {
-            let others = found_other_jobs.into_iter().collect::<Vec<_>>().join(", ");
-            bail!(
-                "exported artifact directory {} currently holds exports from job(s) {others}, not job {expected_job_id}; run `hpc-compose artifacts --job-id {expected_job_id}` first (or omit --exported to pull the raw payload)",
-                export_dir.display()
-            );
-        }
-        bail!(
-            "exported artifact directory {} has not been populated yet for job {}; run `hpc-compose artifacts --job-id {}` first (or omit --exported to pull the raw payload)",
-            export_dir.display(),
-            expected_job_id,
-            expected_job_id
-        );
     }
     Ok(())
 }

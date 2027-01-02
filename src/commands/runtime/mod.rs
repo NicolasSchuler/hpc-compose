@@ -26,6 +26,7 @@ use hpc_compose::runtime_plan::RuntimePlan;
 
 use crate::commands::load::{self, load_discovered_cluster_profile};
 use crate::interrupt::{InterruptGuard, InterruptedError};
+use crate::job::lifecycle::{UpInvocationLock, acquire_up_invocation_lock};
 use crate::output;
 use crate::progress::{
     PipelineStepper, PrepareProgress, ProgressReporter, QueueWaitProgress, StepIndex,
@@ -42,7 +43,6 @@ use local::{
     print_tracked_submission, rollback_local_tracking, spawn_local_supervisor,
     warn_local_ignored_scheduler_settings, write_local_runtime_state_stub,
 };
-use lock::{UpInvocationLock, acquire_up_invocation_lock};
 use submission::{PreparedSlurmSubmission, SlurmSubmitOutcome, submit_prepared_slurm_submission};
 
 mod common;
@@ -59,7 +59,6 @@ pub(crate) mod exec;
 mod inspect;
 mod lifecycle;
 mod local;
-mod lock;
 pub(crate) mod prompt;
 pub(crate) mod pull;
 pub(crate) mod reach;
