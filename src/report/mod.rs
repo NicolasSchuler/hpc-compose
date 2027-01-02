@@ -22,13 +22,6 @@ pub(crate) mod svg;
 pub(crate) use badge::render_bundle_badge_svg;
 pub(crate) use receipt::{ReceiptBackdrop, ReceiptCharset, ReceiptLayout, ReceiptOptions};
 
-#[cfg(test)]
-thread_local! {
-    static DATASET_TRAVERSALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static RUN_MODELS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static COMPARISON_MODELS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 static EPHEMERAL_STAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Candidate names tried before giving up on creating a staging directory.
@@ -698,24 +691,23 @@ mod tests {
     fn all_services_ready_anchor_is_withheld_while_a_probed_service_never_became_ready() {
         let tmp = tempfile::tempdir().expect("tempdir");
         write_tracked_job(tmp.path(), &FixtureRun::new("77110"));
-        let mut model = crate::report::series::load_single_run_model_from_archive_with_options(
+        let mut model = super::series::load_single_run_model_from_archive_with_options(
             tmp.path(),
             Some("77110"),
             "bundle",
             false,
         )
         .expect("fixture model");
-        let lane =
-            |service: &str, ready_rel_s: Option<f64>| crate::report::series::ReportServiceLane {
-                service: service.to_string(),
-                status: "running".to_string(),
-                start_rel_s: 0.0,
-                ready_rel_s,
-                end_rel_s: 60.0,
-                exit_code: None,
-                restart_count: 0,
-                readiness_probe: Some(true),
-            };
+        let lane = |service: &str, ready_rel_s: Option<f64>| super::series::ReportServiceLane {
+            service: service.to_string(),
+            status: "running".to_string(),
+            start_rel_s: 0.0,
+            ready_rel_s,
+            end_rel_s: 60.0,
+            exit_code: None,
+            restart_count: 0,
+            readiness_probe: Some(true),
+        };
         model.service_lanes = vec![lane("cache", Some(10.0)), lane("inference", Some(25.0))];
         assert_eq!(
             super::comparison::resolve_anchor_unix(&model, "all_services_ready"),

@@ -14,7 +14,7 @@ use crate::design_tokens::design_tokens;
 use crate::insight::run_telemetry::RunHealthTone;
 use crate::job::format_uptime_pct_floor;
 
-use super::comparison::ComparisonReportModel;
+use super::comparison::{ComparisonReportModel, load_comparison_model_from_archive};
 use super::series::{
     ReportSource, SingleRunReportModel, format_duration_short,
     load_single_run_model_from_archive_with_options, major_gpu_waste_reason, run_health_for_model,
@@ -290,7 +290,7 @@ pub(crate) fn render_comparison_badge_svg(model: &ComparisonReportModel) -> Stri
 /// before `SHA256SUMS` sealing.
 pub(crate) fn render_bundle_badge_svg(bundle_dir: &Path, job_ids: &[String]) -> Result<Vec<u8>> {
     if job_ids.len() >= 2 {
-        let model = super::comparison::load_comparison_model_from_archive(
+        let model = load_comparison_model_from_archive(
             bundle_dir,
             job_ids,
             None,
@@ -306,8 +306,8 @@ pub(crate) fn render_bundle_badge_svg(bundle_dir: &Path, job_ids: &[String]) -> 
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_fixtures::{FixtureRun, write_tracked_job};
     use super::*;
-    use crate::report::test_fixtures::{FixtureRun, write_tracked_job};
 
     #[test]
     fn run_badge_renders_offline_svg_with_semantic_token_and_never_truncates_job_id() {

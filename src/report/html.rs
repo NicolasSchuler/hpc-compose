@@ -771,10 +771,10 @@ pub(crate) const APP_JS: &str = concat!(
 mod tests {
     use std::path::Path;
 
+    use super::super::comparison::load_comparison_model_from_archive;
+    use super::super::series::load_single_run_model_from_archive_with_options;
+    use super::super::test_fixtures::{FixtureRun, write_tracked_job};
     use super::*;
-    use crate::report::comparison::load_comparison_model_from_archive;
-    use crate::report::series::load_single_run_model_from_archive_with_options;
-    use crate::report::test_fixtures::{FixtureRun, write_tracked_job};
 
     fn single_run_archive() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -812,7 +812,7 @@ mod tests {
             archive,
             &ids,
             None,
-            crate::report::series::ReportSource::Archive("."),
+            super::super::series::ReportSource::Archive("."),
         )
         .expect("comparison model");
         render_comparison_html(
@@ -1063,7 +1063,7 @@ mod tests {
         // directory and says what it stands for.
         assert!(APP_JS.contains(&format!(
             "const ARCHIVE_ROOT_PLACEHOLDER = \"{}\";",
-            crate::report::series::ARCHIVE_ROOT_PLACEHOLDER
+            super::super::series::ARCHIVE_ROOT_PLACEHOLDER
         )));
         assert!(APP_JS.contains(" in these commands stands for the directory of this archive."));
         // Every "not observed" hatch leans the same way.
@@ -1255,17 +1255,17 @@ mod tests {
     #[test]
     fn chain_of_custody_panel_is_non_circular_and_csp_clean() {
         let tmp = tempfile::tempdir().expect("tmpdir");
-        let mut run = crate::report::test_fixtures::FixtureRun::new("94001");
+        let mut run = super::super::test_fixtures::FixtureRun::new("94001");
         run.gpus = 2;
-        crate::report::test_fixtures::write_tracked_job(tmp.path(), &run);
-        let mut model = crate::report::series::load_single_run_model_from_archive_with_options(
+        super::super::test_fixtures::write_tracked_job(tmp.path(), &run);
+        let mut model = super::super::series::load_single_run_model_from_archive_with_options(
             tmp.path(),
             Some("94001"),
             "bundle-94001",
             false,
         )
         .expect("load model");
-        model.chain_of_custody = Some(crate::report::series::ReportChainOfCustody {
+        model.chain_of_custody = Some(super::super::series::ReportChainOfCustody {
             git_sha: Some("abcdef1234567890abcdef1234567890abcdef12".to_string()),
             git_dirty: true,
             git_branch: Some("main".to_string()),
@@ -1273,7 +1273,7 @@ mod tests {
             script_sha256: Some("22".repeat(32)),
             effective_config_sha256: Some("33".repeat(32)),
             services: vec![
-                crate::report::series::ReportServiceCustody {
+                super::super::series::ReportServiceCustody {
                     service: "trainer".to_string(),
                     image_ref: Some(
                         "docker://nvcr.io/nvidia/pytorch:24.09-py3@sha256:4444444444444444444444444444444444444444444444444444444444444444"
@@ -1300,7 +1300,7 @@ mod tests {
                     wrap_label: Some("nsys".to_string()),
                     wrap_argv_sha256: Some("99".repeat(32)),
                 },
-                crate::report::series::ReportServiceCustody {
+                super::super::series::ReportServiceCustody {
                     service: "helper".to_string(),
                     image_ref: Some("docker://alpine:3.20".to_string()),
                     registry_digest: None,
@@ -1363,7 +1363,7 @@ mod tests {
             archive.path(),
             &ids,
             None,
-            crate::report::series::ReportSource::Archive("."),
+            super::super::series::ReportSource::Archive("."),
         )
         .expect("comparison model");
         let plain = render_comparison_html(
@@ -1735,7 +1735,7 @@ mod tests {
             archive.path(),
             &ids,
             None,
-            crate::report::series::ReportSource::Archive("."),
+            super::super::series::ReportSource::Archive("."),
         )
         .expect("comparison model");
         let html = render_bundle_comparison_html(

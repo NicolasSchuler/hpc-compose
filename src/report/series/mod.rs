@@ -48,6 +48,12 @@ mod redact;
 use self::redact::scrub_json_value_strings;
 use self::redact::{collect_raw_hosts_and_uuids_from_samples, redact_live_single_run_model};
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static DATASET_TRAVERSALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static RUN_MODELS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What a report calls the directory its run was read from. Every embedded
 /// path under that directory is stated relative to this placeholder, so a
 /// report names no path of the machine that rendered it and is the same bytes
@@ -795,7 +801,7 @@ pub(super) fn single_run_from_measurement(
         }
     );
     #[cfg(test)]
-    super::RUN_MODELS.set(super::RUN_MODELS.get() + 1);
+    RUN_MODELS.set(RUN_MODELS.get() + 1);
     let canonical_root = dataset.canonical_root.as_path();
     let source = dataset.source;
     let live = source.is_live();
@@ -3124,7 +3130,7 @@ fn compute_live_job_digests(
 /// rejecting symlinks (including a symlinked `.hpc-compose` root).
 fn compute_dataset_digests(archive_root: &Path) -> (String, BTreeMap<PathBuf, String>) {
     #[cfg(test)]
-    super::DATASET_TRAVERSALS.set(super::DATASET_TRAVERSALS.get() + 1);
+    DATASET_TRAVERSALS.set(DATASET_TRAVERSALS.get() + 1);
     let meta_root = archive_root.join(tracked_paths::METADATA_DIR_NAME);
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     match fs::symlink_metadata(&meta_root) {
@@ -3395,7 +3401,7 @@ mod tests {
         );
     }
 
-    use crate::report::test_fixtures::{FIXTURE_T0, FixtureRun, write_tracked_job};
+    use super::super::test_fixtures::{FIXTURE_T0, FixtureRun, write_tracked_job};
 
     #[test]
     fn damaged_telemetry_rows_preserve_valid_neighbours_in_every_recorded_view() {
@@ -3571,8 +3577,8 @@ mod tests {
             assert_eq!(eval.duration_seconds, 75.0);
             let command = "hpc-compose stats --archive-root '<archive-root>' --job-id 77997";
             (
-                crate::report::html::render_single_run_html(&model, command),
-                crate::report::svg::render_single_run_svg(&model, command),
+                super::super::html::render_single_run_html(&model, command),
+                super::super::svg::render_single_run_svg(&model, command),
             )
         };
         let first = render(&original);
@@ -4368,7 +4374,7 @@ mod tests {
         );
         assert_eq!(model.run_time_basis, RunTimeBasis::Job);
         // The figure caption carries the same label.
-        let svg = crate::report::svg::render_single_run_svg(&model, "cmd");
+        let svg = super::super::svg::render_single_run_svg(&model, "cmd");
         assert!(
             svg.contains(">2025-12-07 · 09:33:23–09:34:18 UTC · 55s · "),
             "{svg}"
@@ -5978,7 +5984,7 @@ mod tests {
                 .is_some_and(|g| g.processes.is_empty()),
             "live redaction must clear gpu.processes so host OS PIDs cannot leak"
         );
-        let html = crate::report::html::render_single_run_html(&model, "hpc-compose stats");
+        let html = super::super::html::render_single_run_html(&model, "hpc-compose stats");
         for forbidden in ["secret-fail-node-09", "419827", "secret_trainer", canary] {
             assert!(
                 !html.contains(forbidden),
@@ -6034,7 +6040,7 @@ mod tests {
             model.integrator.gpu_samples.is_empty(),
             "test requires > MAX_EMBEDDED_INTEGRATOR_GPU_SAMPLES so model.integrator is dropped"
         );
-        let html = crate::report::html::render_single_run_html(&model, "hpc-compose stats");
+        let html = super::super::html::render_single_run_html(&model, "hpc-compose stats");
         for forbidden in [
             "secret-dropped-node-77",
             "secret-surviving-node-88",

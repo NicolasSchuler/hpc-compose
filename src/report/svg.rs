@@ -11,8 +11,8 @@ use crate::insight::run_telemetry::{
 use crate::job::{AllocationEvidence, format_uptime_pct_floor};
 
 use super::comparison::{
-    CROWDED_RUN_COUNT, ComparisonReportModel, GroupMeanSeries, MetricAggregate, RunInclusionStatus,
-    fixed,
+    CROWDED_RUN_COUNT, ComparisonReportModel, GroupMeanSeries, MIN_RUNS_PER_LEVEL_FOR_CI,
+    MetricAggregate, RunInclusionStatus, fixed,
 };
 use super::series::{
     LANE_NOT_STARTED, ReportPhaseBand, ReportServiceLane, SingleRunReportModel, TotalsEvidence,
@@ -2857,7 +2857,7 @@ fn level_panel_caption_lines(
     target_intervals: usize,
 ) -> Vec<String> {
     let (count_lines, rule_lines) = lines;
-    let min_runs = crate::report::comparison::MIN_RUNS_PER_LEVEL_FOR_CI;
+    let min_runs = MIN_RUNS_PER_LEVEL_FOR_CI;
     let factor = model.factor_name.as_deref();
     let counts: Vec<String> = groups
         .iter()
@@ -3790,8 +3790,8 @@ pub(crate) fn xml_escape(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::series::PartialTelemetrySpan;
     use super::*;
-    use crate::report::series::PartialTelemetrySpan;
 
     #[test]
     fn level_panel_axis_follows_the_data_so_a_narrow_interval_stays_visible() {
@@ -4024,7 +4024,7 @@ mod tests {
         assert_eq!(level_value_label(3.456, true), "≥ 3.46");
     }
 
-    use crate::report::test_fixtures::{FIXTURE_T0, FixtureRun, write_tracked_job};
+    use super::super::test_fixtures::{FIXTURE_T0, FixtureRun, write_tracked_job};
 
     /// The two-GPU fixture run as a report model.
     fn fixture_model(job_id: &str, with_outage: bool) -> SingleRunReportModel {
@@ -4033,7 +4033,7 @@ mod tests {
         run.gpus = 2;
         run.with_outage = with_outage;
         write_tracked_job(tmp.path(), &run);
-        crate::report::series::load_single_run_model_from_archive_with_options(
+        super::super::series::load_single_run_model_from_archive_with_options(
             tmp.path(),
             Some(job_id),
             "bundle",
@@ -4294,11 +4294,11 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let model = crate::report::comparison::load_comparison_model_from_archive(
+        let model = super::super::comparison::load_comparison_model_from_archive(
             tmp.path(),
             &ids,
             Some("services.app.environment.TP_SIZE"),
-            crate::report::series::ReportSource::Archive("bundle"),
+            super::super::series::ReportSource::Archive("bundle"),
         )
         .unwrap();
         let svg = render_comparison_svg(&model, "hpc-compose diff --svg");
@@ -4353,11 +4353,11 @@ mod tests {
         write_tracked_job(tmp.path(), &third);
         let mut five = ids.clone();
         five.push("92005".to_string());
-        let with_ci = crate::report::comparison::load_comparison_model_from_archive(
+        let with_ci = super::super::comparison::load_comparison_model_from_archive(
             tmp.path(),
             &five,
             Some("services.app.environment.TP_SIZE"),
-            crate::report::series::ReportSource::Archive("bundle"),
+            super::super::series::ReportSource::Archive("bundle"),
         )
         .unwrap();
         let svg = render_comparison_svg(&with_ci, "hpc-compose diff --svg");
@@ -4372,11 +4372,11 @@ mod tests {
         // Without a factor (a requested path that does not differ selects
         // none) the panels show one column of all runs and the legend lists
         // the runs.
-        let unfactored = crate::report::comparison::load_comparison_model_from_archive(
+        let unfactored = super::super::comparison::load_comparison_model_from_archive(
             tmp.path(),
             &ids,
             Some("services.app.image"),
-            crate::report::series::ReportSource::Archive("bundle"),
+            super::super::series::ReportSource::Archive("bundle"),
         )
         .unwrap();
         assert!(unfactored.selected_factor.is_none());
@@ -4414,11 +4414,11 @@ mod tests {
             write_tracked_job(tmp.path(), &run);
         }
         let ids: Vec<String> = (93001..=93006).map(|id| id.to_string()).collect();
-        let mut model = crate::report::comparison::load_comparison_model_from_archive(
+        let mut model = super::super::comparison::load_comparison_model_from_archive(
             tmp.path(),
             &ids,
             Some("services.app.environment.TP_SIZE"),
-            crate::report::series::ReportSource::Archive("bundle"),
+            super::super::series::ReportSource::Archive("bundle"),
         )
         .unwrap();
         let full = render_comparison_svg(&model, "hpc-compose diff --svg");
@@ -4829,11 +4829,11 @@ mod tests {
             write_tracked_job(tmp.path(), &run);
         }
         let ids: Vec<String> = (94201..=94206).map(|id| id.to_string()).collect();
-        let mut model = crate::report::comparison::load_comparison_model_from_archive(
+        let mut model = super::super::comparison::load_comparison_model_from_archive(
             tmp.path(),
             &ids,
             Some("services.app.environment.TP_SIZE"),
-            crate::report::series::ReportSource::Archive("bundle"),
+            super::super::series::ReportSource::Archive("bundle"),
         )
         .unwrap();
         // Scale wall time and GPU energy to large multi-day values (>= 125,000)
@@ -5119,18 +5119,18 @@ mod tests {
             }
             ids.push(id);
         }
-        let mut model = crate::report::comparison::load_comparison_model_from_archive(
+        let mut model = super::super::comparison::load_comparison_model_from_archive(
             tmp.path(),
             &ids,
             None,
-            crate::report::series::ReportSource::Archive("bundle"),
+            super::super::series::ReportSource::Archive("bundle"),
         )
         .expect("comparison");
         for metric in ["gpu_util_pct", "vram_used_gib"] {
             model
                 .overlay
                 .overlap_notes
-                .push(crate::report::comparison::OverlapNote {
+                .push(super::super::comparison::OverlapNote {
                     metric,
                     text: format!("note about {metric}"),
                 });
@@ -5148,7 +5148,7 @@ mod tests {
     fn long_health_pill_label_is_truncated_to_fit_pill_width() {
         let tmp = tempfile::tempdir().expect("tempdir");
         write_tracked_job(tmp.path(), &FixtureRun::new("96101"));
-        let mut model = crate::report::series::load_single_run_model_from_archive_with_options(
+        let mut model = super::super::series::load_single_run_model_from_archive_with_options(
             tmp.path(),
             Some("96101"),
             "bundle",

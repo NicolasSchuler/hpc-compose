@@ -25,8 +25,9 @@ use crate::insight::run_telemetry::{RunHealthTone, SamplingAdequacyTier, format_
 use crate::job::{AllocationEvidence, JobState, PhaseSourceKind, format_uptime_pct_floor};
 
 use super::series::{
-    LANE_NOT_STARTED, ReportServiceLane, SingleRunReportModel, WINDOW_LABEL_SEPARATOR,
-    format_duration_short, format_energy_wh, run_health_for_model, sampling_adequacy_for_model,
+    ARCHIVE_ROOT_PLACEHOLDER, LANE_NOT_STARTED, ReportServiceLane, SingleRunReportModel,
+    WINDOW_LABEL_SEPARATOR, format_duration_short, format_energy_wh, run_health_for_model,
+    sampling_adequacy_for_model,
 };
 use crate::time_util::format_gpu_time;
 
@@ -1299,7 +1300,7 @@ pub(crate) fn render_receipt_text_in(
 
 fn format_replay_target(model: &SingleRunReportModel) -> String {
     if model.live
-        || model.archive_label == crate::report::series::ARCHIVE_ROOT_PLACEHOLDER
+        || model.archive_label == ARCHIVE_ROOT_PLACEHOLDER
         || model.archive_label.trim().is_empty()
     {
         "<dir>".to_string()
@@ -2370,10 +2371,10 @@ pub(crate) fn render_receipt_markdown(
 
 #[cfg(test)]
 mod tests {
+    use super::super::series::load_single_run_model_from_archive_with_options;
+    use super::super::test_fixtures::{FixtureRun, write_tracked_job};
     use super::*;
     use crate::insight::patterns::PatternFinding;
-    use crate::report::series::load_single_run_model_from_archive_with_options;
-    use crate::report::test_fixtures::{FixtureRun, write_tracked_job};
 
     const SUMMARY: ReceiptOptions = ReceiptOptions {
         co2_g_per_kwh: None,
@@ -3507,7 +3508,7 @@ mod tests {
         // 1. Placeholder archive label maps cleanly to `<dir>` in text and Markdown receipts.
         let mut placeholder = fixture_model("98130", 1);
         placeholder.live = false;
-        placeholder.archive_label = crate::report::series::ARCHIVE_ROOT_PLACEHOLDER.to_string();
+        placeholder.archive_label = super::super::series::ARCHIVE_ROOT_PLACEHOLDER.to_string();
         let placeholder_text =
             render_receipt_text_in(&placeholder, &SUMMARY, ReceiptCharset::Unicode);
         assert!(
@@ -3515,7 +3516,7 @@ mod tests {
             "{placeholder_text}"
         );
         assert!(
-            !placeholder_text.contains(crate::report::series::ARCHIVE_ROOT_PLACEHOLDER),
+            !placeholder_text.contains(super::super::series::ARCHIVE_ROOT_PLACEHOLDER),
             "{placeholder_text}"
         );
         let placeholder_md = render_receipt_markdown(&placeholder, SUMMARY);
@@ -3802,7 +3803,7 @@ mod tests {
         md_model.analysis_window_unix = Some((1000, 1060));
         md_model.run_time_label = format!(
             "2025-12-07 · 09:33–09:34 UTC{}00:10–00:50",
-            crate::report::series::WINDOW_LABEL_SEPARATOR
+            super::super::series::WINDOW_LABEL_SEPARATOR
         );
         md_model.bundle_sha256sums_digest = Some("1234567890abcdef".repeat(4));
         md_model.requested_walltime_s = Some(600);

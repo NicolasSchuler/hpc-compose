@@ -8,11 +8,10 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::comparison::COMPARISON_MODELS;
+use super::series::{DATASET_TRAVERSALS, RUN_MODELS};
 use super::test_fixtures::{FIXTURE_T0, FixtureRun, write_tracked_job_for_duration};
-use super::{
-    COMPARISON_MODELS, DATASET_TRAVERSALS, RUN_MODELS, ReportOutputs, write_comparison,
-    write_single_run,
-};
+use super::{ReportOutputs, write_comparison, write_single_run};
 use crate::job::{
     load_submission_records_from_archive_root, sha256_bytes, take_hash_reads, telemetry_io,
 };

@@ -34,6 +34,11 @@ use super::series::{
     single_run_from_measurement, utc_date_and_clock,
 };
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static COMPARISON_MODELS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Smallest telemetry uptime (share of the run the sampler observed) a run
 /// needs to be counted by default.
 pub(crate) const DEFAULT_INCLUSION_MIN_COVERAGE: f64 = 0.95;
@@ -619,7 +624,7 @@ pub(super) fn comparison_from_records(
     source: ReportSource<'_>,
 ) -> Result<ComparisonReportModel> {
     #[cfg(test)]
-    super::COMPARISON_MODELS.set(super::COMPARISON_MODELS.get() + 1);
+    COMPARISON_MODELS.set(COMPARISON_MODELS.get() + 1);
     let (live, archive_label) = match source {
         ReportSource::Live => (true, ARCHIVE_ROOT_PLACEHOLDER),
         ReportSource::Archive(label) => (false, label),
@@ -4252,8 +4257,8 @@ pub(super) fn resolve_anchor_unix(run: &SingleRunReportModel, anchor: &str) -> O
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_fixtures::{FIXTURE_T0, FixtureRun, write_tracked_job};
     use super::*;
-    use crate::report::test_fixtures::{FIXTURE_T0, FixtureRun, write_tracked_job};
 
     /// Measurement evidence of a cleanly observed single-node run: 1000 s of
     /// wall time sampled every 5 s.
@@ -6206,7 +6211,7 @@ mod tests {
 
         let tmp = tempfile::tempdir().unwrap();
         write_tracked_job(tmp.path(), &FixtureRun::new("93999"));
-        let mut run = crate::report::series::load_single_run_model_from_archive_with_options(
+        let mut run = super::super::series::load_single_run_model_from_archive_with_options(
             tmp.path(),
             Some("93999"),
             "bundle",
@@ -6312,7 +6317,7 @@ mod tests {
             write_tracked_job(tmp.path(), &FixtureRun::new(id));
         }
         let load = |id: &str| {
-            let mut run = crate::report::series::load_single_run_model_from_archive_with_options(
+            let mut run = super::super::series::load_single_run_model_from_archive_with_options(
                 tmp.path(),
                 Some(id),
                 "bundle",
@@ -6373,14 +6378,14 @@ mod tests {
         let r2 = FixtureRun::new("93002");
         write_tracked_job(tmp.path(), &r1);
         write_tracked_job(tmp.path(), &r2);
-        let mut m1 = crate::report::series::load_single_run_model_from_archive_with_options(
+        let mut m1 = super::super::series::load_single_run_model_from_archive_with_options(
             tmp.path(),
             Some("93001"),
             "bundle",
             false,
         )
         .unwrap();
-        let mut m2 = crate::report::series::load_single_run_model_from_archive_with_options(
+        let mut m2 = super::super::series::load_single_run_model_from_archive_with_options(
             tmp.path(),
             Some("93002"),
             "bundle",
@@ -6390,7 +6395,7 @@ mod tests {
 
         // Secondary track band with same name must not match `phase:eval`.
         m2.phase_bands.retain(|b| b.name != "eval");
-        m2.phase_bands.push(crate::report::series::ReportPhaseBand {
+        m2.phase_bands.push(super::super::series::ReportPhaseBand {
             name: "eval".to_string(),
             track: "background".to_string(),
             start_unix: m2.t0_unix + 10,
@@ -6410,7 +6415,7 @@ mod tests {
         m1.t_end_unix = m1.t0_unix + 40_000;
         let r3 = FixtureRun::new("93003");
         write_tracked_job(tmp.path(), &r3);
-        let m3 = crate::report::series::load_single_run_model_from_archive_with_options(
+        let m3 = super::super::series::load_single_run_model_from_archive_with_options(
             tmp.path(),
             Some("93003"),
             "bundle",
@@ -6445,7 +6450,7 @@ mod tests {
 
         let tmp = tempfile::tempdir().unwrap();
         write_tracked_job(tmp.path(), &FixtureRun::new("93998"));
-        let mut run = crate::report::series::load_single_run_model_from_archive_with_options(
+        let mut run = super::super::series::load_single_run_model_from_archive_with_options(
             tmp.path(),
             Some("93998"),
             "bundle",
@@ -7186,7 +7191,7 @@ mod tests {
             write_tracked_job(tmp.path(), &run);
         }
         let load = |id: &str| {
-            crate::report::series::load_single_run_model_from_archive_with_options(
+            super::super::series::load_single_run_model_from_archive_with_options(
                 tmp.path(),
                 Some(id),
                 "bundle",
