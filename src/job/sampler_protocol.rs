@@ -14,9 +14,10 @@ use super::model::SubmissionRecord;
 use super::record::is_regular_file_within_boundary;
 use super::telemetry::{
     CollectorCoverage, CollectorCoverageScope, CollectorCoverageSummary, CollectorStatus,
-    CoverageEvent, StepStats, append_telemetry_row, collector_coverage_summaries,
-    coverage_event_is_incomplete, load_coverage_events_bounded, metrics_dir_for_record_bounded,
-    read_telemetry_jsonl, reconcile_coverage_with_events,
+    CoverageEvent, MAX_BOUNDED_TELEMETRY_BYTES, MAX_BOUNDED_TELEMETRY_LINES, StepStats,
+    append_telemetry_row, collector_coverage_summaries, coverage_event_is_incomplete,
+    load_coverage_events_bounded, metrics_dir_for_record_bounded, read_telemetry_jsonl,
+    reconcile_coverage_with_events, visit_telemetry_jsonl_bounded,
 };
 
 /// Current sampler wire-protocol version written to `meta.json` and the first
@@ -1599,6 +1600,14 @@ impl RecordedTelemetry {
         (!by_node.is_empty()).then(|| by_node.values().sum())
     }
 
+    /// Highest concurrent per-tick sum of Slurm step RSS peaks from already-loaded
+    /// `slurm.jsonl` rows (optionally restricted to `window`).
+    #[must_use]
+    pub(crate) fn slurm_peak_rss(&self, window: Option<(u64, u64)>) -> Option<SlurmPeakRss> {
+        let slurm = self.slurm.as_ref()?;
+        peak_rss_from_slurm_rows(&slurm.rows, window)
+    }
+
     /// Total Slurm step CPU seconds recorded in `slurm.jsonl` (optionally
     /// clipped to `window`) (`ANA-10`).
     #[must_use]
@@ -1713,6 +1722,201 @@ pub(super) struct SlurmSampleRow {
     pub(super) max_rss: Option<String>,
     pub(super) alloc_tres: Option<String>,
     pub(super) tres_usage_in_ave: Option<String>,
+}
+
+/// Highest concurrent per-tick sum of Slurm step RSS peaks observed in `slurm.jsonl`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlurmPeakRss {
+    /// Highest summed concurrent step RSS in bytes across observed ticks.
+    pub bytes: u64,
+    /// Number of concurrent distinct steps contributing to the peak tick.
+    pub step_count: usize,
+    /// `true` when scanning stopped early at the bounded byte or line limit.
+    pub truncated: bool,
+}
+
+/// Estimates one Slurm step's resident memory in bytes as
+/// `max(MaxRSS, AveRSS * ntasks)`, returning `None` when neither value is
+/// positive.
+#[must_use]
+pub fn estimated_step_rss_bytes(
+    max_rss: Option<&str>,
+    ave_rss: Option<&str>,
+    ntasks: Option<&str>,
+) -> Option<u64> {
+    let max_bytes = max_rss.and_then(crate::memory::parse_memory_bytes);
+    let ave_total = ave_rss
+        .and_then(crate::memory::parse_memory_bytes)
+        .map(|bytes| {
+            let tasks = ntasks
+                .and_then(|raw| raw.trim().parse::<u64>().ok())
+                .unwrap_or(1)
+                .max(1);
+            bytes.saturating_mul(tasks)
+        });
+    match (max_bytes, ave_total) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(v), None) | (None, Some(v)) => Some(v),
+        (None, None) => None,
+    }
+    .filter(|&bytes| bytes > 0)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum RssTickKey {
+    Unix(u64),
+    Raw(String),
+    Row(usize),
+}
+
+#[derive(Default)]
+struct SlurmPeakRssAccumulator {
+    per_tick: BTreeMap<RssTickKey, BTreeMap<String, u64>>,
+    row_index: usize,
+}
+
+impl SlurmPeakRssAccumulator {
+    fn push(
+        &mut self,
+        sampled_at: Option<&str>,
+        step_id: Option<&str>,
+        max_rss: Option<&str>,
+        ave_rss: Option<&str>,
+        ntasks: Option<&str>,
+        window: Option<(u64, u64)>,
+    ) {
+        let trimmed_ts = sampled_at.map(str::trim).filter(|s| !s.is_empty());
+        let parsed_ts = trimmed_ts.and_then(parse_rfc3339_utc_unix);
+        if let Some((w_start, w_end)) = window {
+            let Some(ts) = parsed_ts else {
+                return;
+            };
+            if ts < w_start || ts > w_end {
+                return;
+            }
+        }
+        let Some(bytes) = estimated_step_rss_bytes(max_rss, ave_rss, ntasks) else {
+            return;
+        };
+        let tick_key = match (parsed_ts, trimmed_ts) {
+            (Some(ts), _) => RssTickKey::Unix(ts),
+            (None, Some(raw)) => RssTickKey::Raw(raw.to_string()),
+            (None, None) => RssTickKey::Row(self.row_index),
+        };
+        let step_key = step_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("step-{}", self.row_index));
+        self.row_index += 1;
+        self.per_tick
+            .entry(tick_key)
+            .or_default()
+            .entry(step_key)
+            .and_modify(|existing| *existing = (*existing).max(bytes))
+            .or_insert(bytes);
+    }
+
+    fn finish(self, truncated: bool) -> Option<SlurmPeakRss> {
+        self.per_tick
+            .values()
+            .map(|steps| {
+                let sum = steps.values().copied().fold(0u64, u64::saturating_add);
+                (sum, steps.len())
+            })
+            .filter(|&(sum, _)| sum > 0)
+            .max_by_key(|&(sum, _)| sum)
+            .map(|(bytes, step_count)| SlurmPeakRss {
+                bytes,
+                step_count,
+                truncated,
+            })
+    }
+}
+
+/// Computes the highest concurrent per-tick sum of Slurm step RSS peaks from
+/// already-loaded [`SlurmSampleRow`] records (optionally restricted to `window`).
+#[must_use]
+pub(crate) fn peak_rss_from_slurm_rows(
+    rows: &[SlurmSampleRow],
+    window: Option<(u64, u64)>,
+) -> Option<SlurmPeakRss> {
+    let mut acc = SlurmPeakRssAccumulator::default();
+    for row in rows {
+        acc.push(
+            Some(row.sampled_at.as_str()),
+            row.step_id.as_deref(),
+            row.max_rss.as_deref(),
+            row.ave_rss.as_deref(),
+            row.ntasks.as_deref(),
+            window,
+        );
+    }
+    acc.finish(false)
+}
+
+/// Streams `slurm.jsonl` with strict symlink rejection (`symlink_metadata`),
+/// optional canonical `archive_boundary` confinement, and hard byte/line caps
+/// to compute the highest concurrent per-tick sum of step RSS peaks.
+///
+/// Within each sampler tick (normalized by Unix second so `:00Z` and `:00.000Z`
+/// coalesce), distinct steps present simultaneously are summed using
+/// [`estimated_step_rss_bytes`], while strictly sequential steps are never
+/// added together.
+#[must_use]
+pub fn scan_slurm_jsonl_peak_rss_bounded(
+    path: &Path,
+    archive_boundary: Option<&Path>,
+    window: Option<(u64, u64)>,
+) -> Option<SlurmPeakRss> {
+    scan_slurm_jsonl_peak_rss_with_limits(
+        path,
+        archive_boundary,
+        window,
+        MAX_BOUNDED_TELEMETRY_BYTES,
+        MAX_BOUNDED_TELEMETRY_LINES,
+    )
+}
+
+fn scan_slurm_jsonl_peak_rss_with_limits(
+    path: &Path,
+    archive_boundary: Option<&Path>,
+    window: Option<(u64, u64)>,
+    max_bytes: u64,
+    max_lines: usize,
+) -> Option<SlurmPeakRss> {
+    #[derive(Deserialize)]
+    struct SlurmRssWireRow {
+        #[serde(default)]
+        sampled_at: Option<String>,
+        #[serde(default)]
+        step_id: Option<String>,
+        #[serde(default)]
+        ntasks: Option<String>,
+        #[serde(default)]
+        ave_rss: Option<String>,
+        #[serde(default)]
+        max_rss: Option<String>,
+    }
+
+    let mut acc = SlurmPeakRssAccumulator::default();
+    let (_, _, truncated) = visit_telemetry_jsonl_bounded::<SlurmRssWireRow, _>(
+        path,
+        archive_boundary,
+        max_bytes,
+        max_lines,
+        |row| {
+            acc.push(
+                row.sampled_at.as_deref(),
+                row.step_id.as_deref(),
+                row.max_rss.as_deref(),
+                row.ave_rss.as_deref(),
+                row.ntasks.as_deref(),
+                window,
+            );
+        },
+    )?;
+    acc.finish(truncated)
 }
 
 /// Reads only sampler metadata to summarize coverage for a tracked job.
@@ -2722,5 +2926,91 @@ services:
             count_observed_compute_gpus(&rows_mixed),
             count_observed_compute_gpus(&rows_uniform)
         );
+    }
+
+    #[test]
+    fn scan_slurm_jsonl_peak_rss_bounded_sums_concurrent_steps_coalesces_timestamps_and_enforces_safety()
+     {
+        use super::{
+            SlurmPeakRss, estimated_step_rss_bytes, peak_rss_from_slurm_rows,
+            scan_slurm_jsonl_peak_rss_bounded, scan_slurm_jsonl_peak_rss_with_limits,
+        };
+
+        assert_eq!(
+            estimated_step_rss_bytes(Some("512M"), Some("400M"), Some("2")),
+            Some(800 * 1024 * 1024)
+        );
+        assert_eq!(estimated_step_rss_bytes(None, None, None), None);
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("archive");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let slurm_path = root.join("slurm.jsonl");
+        // Tick 10:00:00 has two concurrent steps written with `:00Z` and `:00.000Z`
+        // (1 GiB + 512 MiB = 1.5 GiB across 2 steps).
+        // Tick 10:00:10 has one sequential step (1.25 GiB) -> must NOT be summed with tick 1.
+        let lines = concat!(
+            "{\"sampled_at\":\"2026-12-01T10:00:00Z\",\"step_id\":\"42.0\",\"ntasks\":\"2\",\"ave_rss\":\"512M\",\"max_rss\":\"800M\"}\n",
+            "{\"sampled_at\":\"2026-12-01T10:00:00.000Z\",\"step_id\":\"42.1\",\"ntasks\":\"1\",\"ave_rss\":\"256M\",\"max_rss\":\"512M\"}\n",
+            "{\"sampled_at\":\"2026-12-01T10:00:10Z\",\"step_id\":\"42.2\",\"ntasks\":\"1\",\"ave_rss\":\"1G\",\"max_rss\":\"1280M\"}\n",
+        );
+        std::fs::write(&slurm_path, lines).unwrap();
+
+        let t0 = crate::time_util::parse_rfc3339_utc_unix("2026-12-01T10:00:00Z").unwrap();
+        let expected_full = SlurmPeakRss {
+            bytes: (1024 + 512) * 1024 * 1024,
+            step_count: 2,
+            truncated: false,
+        };
+        assert_eq!(
+            scan_slurm_jsonl_peak_rss_bounded(&slurm_path, Some(&root), None),
+            Some(expected_full)
+        );
+        // Window restricted to tick 2 sees only the 1280 MiB step.
+        assert_eq!(
+            scan_slurm_jsonl_peak_rss_bounded(&slurm_path, Some(&root), Some((t0 + 5, t0 + 15))),
+            Some(SlurmPeakRss {
+                bytes: 1280 * 1024 * 1024,
+                step_count: 1,
+                truncated: false,
+            })
+        );
+        // In-memory `peak_rss_from_slurm_rows` agrees identically.
+        let parsed: Vec<SlurmSampleRow> = lines
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(peak_rss_from_slurm_rows(&parsed, None), Some(expected_full));
+
+        // Line cap truncates cleanly.
+        let capped =
+            scan_slurm_jsonl_peak_rss_with_limits(&slurm_path, Some(&root), None, 4096, 1).unwrap();
+        assert!(capped.truncated);
+        assert_eq!(capped.bytes, 1024 * 1024 * 1024);
+        assert_eq!(capped.step_count, 1);
+
+        // Rejects directories and outside-boundary paths.
+        assert_eq!(scan_slurm_jsonl_peak_rss_bounded(&root, None, None), None);
+        let ext = outside.join("slurm.jsonl");
+        std::fs::write(&ext, lines).unwrap();
+        assert_eq!(
+            scan_slurm_jsonl_peak_rss_bounded(&ext, Some(&root), None),
+            None
+        );
+
+        // Rejects symlinks in both live and archive modes.
+        #[cfg(unix)]
+        {
+            let link = root.join("slurm-link.jsonl");
+            std::os::unix::fs::symlink(&slurm_path, &link).unwrap();
+            assert_eq!(scan_slurm_jsonl_peak_rss_bounded(&link, None, None), None);
+            assert_eq!(
+                scan_slurm_jsonl_peak_rss_bounded(&link, Some(&root), None),
+                None
+            );
+        }
     }
 }

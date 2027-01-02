@@ -175,10 +175,13 @@ pub mod measurements {
         build_phase_telemetry_report_bounded_in_window,
     };
     pub(crate) use super::phases::{load_declared_phases_for_record, reconstruct_phase_strip};
-    pub use super::sampler_protocol::load_collector_coverage_summaries;
     pub(crate) use super::sampler_protocol::{
-        CURRENT_SAMPLER_PROTOCOL, CpuSampleRow, GpuDeviceSampleRow, MigCoveredParents,
+        CURRENT_SAMPLER_PROTOCOL, CpuSampleRow, DeviceKind, GpuDeviceSampleRow, MigCoveredParents,
         RecordedTelemetry, dedup_tick_gpu_rows, fleet_gpu_util_mean,
+    };
+    pub use super::sampler_protocol::{
+        SlurmPeakRss, estimated_step_rss_bytes, load_collector_coverage_summaries,
+        scan_slurm_jsonl_peak_rss_bounded,
     };
     pub use super::stats::{
         CpuNodeSample, CpuSnapshot, CpuSummary, GpuDeviceSample, GpuNodeSummary, GpuProcessSample,

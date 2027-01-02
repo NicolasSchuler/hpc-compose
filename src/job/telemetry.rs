@@ -383,6 +383,16 @@ pub(crate) fn load_coverage_events_with_skips_bounded(
     read_telemetry_jsonl(&path, archive_boundary)
 }
 
+/// Maximum bytes streamed from a single telemetry JSONL file by bounded
+/// readers such as `slurm.jsonl` peak-RSS scanning.
+pub(crate) const MAX_BOUNDED_TELEMETRY_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Maximum JSONL lines streamed from a single telemetry file by bounded readers.
+pub(crate) const MAX_BOUNDED_TELEMETRY_LINES: usize = 500_000;
+
+/// Maximum bytes buffered for a single JSONL line before that line is skipped.
+const MAX_BOUNDED_TELEMETRY_LINE_BYTES: usize = 1024 * 1024;
+
 /// Read recorded telemetry one row at a time. A malformed JSON or UTF-8 line
 /// contributes one skip and does not invalidate observations on either side.
 pub(crate) fn read_telemetry_jsonl<T: serde::de::DeserializeOwned>(
@@ -417,6 +427,121 @@ pub(crate) fn read_telemetry_jsonl<T: serde::de::DeserializeOwned>(
         }
     }
     (rows, skipped)
+}
+
+/// Reads one newline-terminated line into `out`, capping buffered memory at
+/// `max_line_bytes` while draining any overflow bytes through the next `\n`.
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    max_line_bytes: usize,
+) -> std::io::Result<(usize, bool)> {
+    out.clear();
+    let mut consumed = 0usize;
+    let mut exceeded = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok((consumed, exceeded));
+        }
+        let (take, found_newline) = match available.iter().position(|&b| b == b'\n') {
+            Some(pos) => (pos + 1, true),
+            None => (available.len(), false),
+        };
+        if !exceeded {
+            if out.len().saturating_add(take) <= max_line_bytes {
+                out.extend_from_slice(&available[..take]);
+            } else {
+                out.clear();
+                exceeded = true;
+            }
+        }
+        reader.consume(take);
+        consumed = consumed.saturating_add(take);
+        if found_newline {
+            return Ok((consumed, exceeded));
+        }
+    }
+}
+
+/// Streams JSONL records from `path` with strict symlink rejection
+/// (`symlink_metadata`), optional canonical `archive_boundary` confinement,
+/// and hard byte/line caps.
+///
+/// Returns `Some((visited_rows, skipped_lines, truncated))` or `None` when
+/// `path` is missing, a symlink, not a regular file, or escapes
+/// `archive_boundary`.
+pub(crate) fn visit_telemetry_jsonl_bounded<T, F>(
+    path: &Path,
+    archive_boundary: Option<&Path>,
+    max_bytes: u64,
+    max_lines: usize,
+    mut on_row: F,
+) -> Option<(usize, usize, bool)>
+where
+    T: serde::de::DeserializeOwned,
+    F: FnMut(T),
+{
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return None;
+    }
+    if archive_boundary.is_some() && !is_regular_file_within_boundary(path, archive_boundary) {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    #[cfg(test)]
+    telemetry_io::opened(path);
+    let mut reader = BufReader::new(std::io::Read::take(file, max_bytes));
+    let mut buffer = Vec::new();
+    let mut visited = 0usize;
+    let mut skipped = 0usize;
+    let mut lines_read = 0usize;
+    let mut bytes_read = 0u64;
+    let mut truncated = meta.len() > max_bytes;
+    loop {
+        if lines_read >= max_lines {
+            if reader.fill_buf().is_ok_and(|buf| !buf.is_empty()) {
+                truncated = true;
+            }
+            break;
+        }
+        match read_bounded_line(&mut reader, &mut buffer, MAX_BOUNDED_TELEMETRY_LINE_BYTES) {
+            Ok((0, _)) => break,
+            Ok((consumed, exceeded_line_cap)) => {
+                #[cfg(test)]
+                telemetry_io::read(consumed);
+                bytes_read = bytes_read.saturating_add(consumed as u64);
+                lines_read += 1;
+                if exceeded_line_cap {
+                    skipped += 1;
+                    continue;
+                }
+                if bytes_read >= max_bytes && !buffer.ends_with(b"\n") && meta.len() > max_bytes {
+                    // Drop the torn trailing line cut off by the byte cap.
+                    truncated = true;
+                    break;
+                }
+                match std::str::from_utf8(&buffer) {
+                    Ok(line) => {
+                        let trimmed = line.trim();
+                        if !trimmed.is_empty() {
+                            match serde_json::from_str::<T>(trimmed) {
+                                Ok(row) => {
+                                    on_row(row);
+                                    visited += 1;
+                                }
+                                Err(_) => skipped += 1,
+                            }
+                        }
+                    }
+                    Err(_) => skipped += 1,
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    Some((visited, skipped, truncated))
 }
 
 pub(super) fn append_telemetry_row<T: serde::de::DeserializeOwned>(
@@ -1156,5 +1281,82 @@ mod tests {
             coverage_complete_in_range(&events, "gpu", 125, 145, 2),
             None
         );
+    }
+
+    #[test]
+    fn visit_telemetry_jsonl_bounded_enforces_symlinks_boundaries_and_caps() {
+        #[derive(Debug, Deserialize, PartialEq, Eq)]
+        struct Row {
+            n: u64,
+        }
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("archive");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let file = root.join("rows.jsonl");
+        let content = "{\"n\":1}\nnot-json\n{\"n\":2}\n{\"n\":3}\n";
+        std::fs::write(&file, content).unwrap();
+
+        // Full bounded read counts visited rows, skips malformed lines, and records telemetry_io.
+        let _ = telemetry_io::take();
+        let mut seen = Vec::new();
+        let res = visit_telemetry_jsonl_bounded::<Row, _>(
+            &file,
+            Some(&root),
+            MAX_BOUNDED_TELEMETRY_BYTES,
+            MAX_BOUNDED_TELEMETRY_LINES,
+            |row| seen.push(row.n),
+        );
+        assert_eq!(res, Some((3, 1, false)));
+        assert_eq!(seen, vec![1, 2, 3]);
+        let reads = telemetry_io::take();
+        assert_eq!(reads.opened, vec![file.clone()]);
+        assert_eq!(reads.bytes, content.len());
+
+        // Line cap stops cleanly and marks truncated.
+        let mut capped_lines = Vec::new();
+        let res = visit_telemetry_jsonl_bounded::<Row, _>(&file, Some(&root), 4096, 2, |row| {
+            capped_lines.push(row.n)
+        });
+        assert_eq!(res, Some((1, 1, true)));
+        assert_eq!(capped_lines, vec![1]);
+
+        // Byte cap drops torn trailing line and marks truncated.
+        let mut capped_bytes = Vec::new();
+        let res = visit_telemetry_jsonl_bounded::<Row, _>(&file, Some(&root), 12, 100, |row| {
+            capped_bytes.push(row.n)
+        });
+        assert_eq!(res, Some((1, 0, true)));
+        assert_eq!(capped_bytes, vec![1]);
+
+        // Rejects directories and outside-archive files.
+        assert_eq!(
+            visit_telemetry_jsonl_bounded::<Row, _>(&root, None, 4096, 100, |_| {}),
+            None
+        );
+        let ext = outside.join("ext.jsonl");
+        std::fs::write(&ext, "{\"n\":9}\n").unwrap();
+        assert_eq!(
+            visit_telemetry_jsonl_bounded::<Row, _>(&ext, Some(&root), 4096, 100, |_| {}),
+            None
+        );
+
+        // Rejects symlinks even in live mode (`archive_boundary == None`).
+        #[cfg(unix)]
+        {
+            let link = root.join("link.jsonl");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert_eq!(
+                visit_telemetry_jsonl_bounded::<Row, _>(&link, None, 4096, 100, |_| {}),
+                None
+            );
+            assert_eq!(
+                visit_telemetry_jsonl_bounded::<Row, _>(&link, Some(&root), 4096, 100, |_| {}),
+                None
+            );
+        }
     }
 }
