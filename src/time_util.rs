@@ -184,10 +184,10 @@ pub(crate) fn parse_rfc3339_utc_unix(input: &str) -> Option<u64> {
     Some(seconds)
 }
 
-/// Formats Unix epoch seconds as a UTC RFC 3339 timestamp
-/// (`YYYY-MM-DDTHH:MM:SSZ`) without external date crates.
+/// Formats Unix epoch seconds into UTC `("YYYY-MM-DD", "HH:MM:SS")` strings
+/// without external date crates.
 #[must_use]
-pub(crate) fn format_unix_rfc3339_utc(unix_secs: u64) -> String {
+pub(crate) fn utc_date_and_clock(unix_secs: u64) -> (String, String) {
     let days = (unix_secs / SECONDS_PER_DAY) as i64;
     let rem = unix_secs % SECONDS_PER_DAY;
     let hour = rem / SECONDS_PER_HOUR;
@@ -198,7 +198,7 @@ pub(crate) fn format_unix_rfc3339_utc(unix_secs: u64) -> String {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
     let y = (yoe as i64) + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
@@ -206,7 +206,18 @@ pub(crate) fn format_unix_rfc3339_utc(unix_secs: u64) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = y + i64::from(month <= 2);
 
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+    (
+        format!("{year:04}-{month:02}-{day:02}"),
+        format!("{hour:02}:{minute:02}:{second:02}"),
+    )
+}
+
+/// Formats Unix epoch seconds as a UTC RFC 3339 timestamp
+/// (`YYYY-MM-DDTHH:MM:SSZ`) without external date crates.
+#[must_use]
+pub(crate) fn format_unix_rfc3339_utc(unix_secs: u64) -> String {
+    let (date, clock) = utc_date_and_clock(unix_secs);
+    format!("{date}T{clock}Z")
 }
 
 #[cfg(test)]
@@ -333,5 +344,21 @@ mod tests {
             assert_eq!(formatted, expected);
             assert_eq!(parse_rfc3339_utc_unix(&formatted), Some(unix));
         }
+    }
+
+    #[test]
+    fn utc_date_and_clock_formats_date_and_hms_components() {
+        assert_eq!(
+            utc_date_and_clock(0),
+            ("1970-01-01".to_string(), "00:00:00".to_string())
+        );
+        assert_eq!(
+            utc_date_and_clock(1_765_100_000),
+            ("2025-12-07".to_string(), "09:33:20".to_string())
+        );
+        assert_eq!(
+            utc_date_and_clock(1_709_251_199),
+            ("2024-02-29".to_string(), "23:59:59".to_string())
+        );
     }
 }

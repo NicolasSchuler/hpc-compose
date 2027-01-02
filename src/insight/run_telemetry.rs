@@ -122,6 +122,37 @@ impl AlignedTick {
     }
 }
 
+/// Evidence classes for the two allocation-wide totals (integrated GPU energy
+/// and idle GPU time): complete, lower bound, or partial node scope.
+#[allow(dead_code)] // Consumed by report::series once wired in the follow-up batch.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub(crate) struct TotalsEvidence {
+    /// Evidence for the integrated GPU energy.
+    pub(crate) gpu_energy: AllocationEvidence,
+    /// Evidence for the idle GPU time.
+    pub(crate) idle_gpu: AllocationEvidence,
+}
+
+impl TotalsEvidence {
+    /// Reduces the energy and idle-GPU evidence classes conservatively:
+    /// partial node scope dominates lower bound, which dominates complete.
+    #[allow(dead_code)] // Consumed by report::series once wired in the follow-up batch.
+    #[must_use]
+    pub(crate) const fn overall(self) -> AllocationEvidence {
+        if matches!(self.gpu_energy, AllocationEvidence::PartialNodeScope)
+            || matches!(self.idle_gpu, AllocationEvidence::PartialNodeScope)
+        {
+            AllocationEvidence::PartialNodeScope
+        } else if matches!(self.gpu_energy, AllocationEvidence::LowerBound)
+            || matches!(self.idle_gpu, AllocationEvidence::LowerBound)
+        {
+            AllocationEvidence::LowerBound
+        } else {
+            AllocationEvidence::Complete
+        }
+    }
+}
+
 /// One coverage window `[start_unix, end_unix]` with observed node fraction
 /// `0.0..=1.0`.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -6147,5 +6178,84 @@ mod tests {
             std::os::unix::fs::symlink(&target, &state_path).unwrap();
             assert_eq!(work_end_unix(&synth, None, Some(&root)), None);
         }
+    }
+
+    #[test]
+    fn totals_evidence_overall_and_coverage_at_follow_strict_ordering() {
+        let complete = AllocationEvidence::Complete;
+        let lower = AllocationEvidence::LowerBound;
+        let partial = AllocationEvidence::PartialNodeScope;
+
+        assert_eq!(
+            TotalsEvidence {
+                gpu_energy: complete,
+                idle_gpu: complete,
+            }
+            .overall(),
+            complete
+        );
+        assert_eq!(
+            TotalsEvidence {
+                gpu_energy: lower,
+                idle_gpu: complete,
+            }
+            .overall(),
+            lower
+        );
+        assert_eq!(
+            TotalsEvidence {
+                gpu_energy: complete,
+                idle_gpu: lower,
+            }
+            .overall(),
+            lower
+        );
+        assert_eq!(
+            TotalsEvidence {
+                gpu_energy: lower,
+                idle_gpu: partial,
+            }
+            .overall(),
+            partial
+        );
+        assert_eq!(
+            TotalsEvidence {
+                gpu_energy: partial,
+                idle_gpu: complete,
+            }
+            .overall(),
+            partial
+        );
+
+        let windows = vec![
+            CoverageWindow {
+                start_unix: 100,
+                end_unix: 120,
+                start_rel_s: 0.0,
+                end_rel_s: 20.0,
+                observed_fraction: 1.0,
+                collector: "gpu".to_string(),
+                scope: "allocation".to_string(),
+                degraded: false,
+                reason: None,
+            },
+            CoverageWindow {
+                start_unix: 140,
+                end_unix: 160,
+                start_rel_s: 40.0,
+                end_rel_s: 60.0,
+                observed_fraction: 0.5,
+                collector: "gpu".to_string(),
+                scope: "allocation".to_string(),
+                degraded: true,
+                reason: Some("partial".to_string()),
+            },
+        ];
+        assert!(coverage_at(&windows, 99).is_none());
+        assert_eq!(coverage_at(&windows, 100).map(|w| w.start_unix), Some(100));
+        assert_eq!(coverage_at(&windows, 120).map(|w| w.start_unix), Some(100));
+        assert!(coverage_at(&windows, 121).is_none());
+        assert_eq!(coverage_at(&windows, 150).map(|w| w.start_unix), Some(140));
+        assert!(coverage_at(&windows, 161).is_none());
     }
 }

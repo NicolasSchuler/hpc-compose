@@ -880,6 +880,26 @@ impl SlurmConfig {
         self.allocation_nodes() > 1
     }
 
+    /// Returns the value of a raw `slurm.submit_args` option supplied as
+    /// `--name=value` or `--name value` (the last occurrence wins, matching
+    /// `sbatch`).
+    #[must_use]
+    pub fn raw_submit_arg_value(&self, name: &str) -> Option<&str> {
+        let mut value = None;
+        let mut args = self.submit_args.iter();
+        while let Some(arg) = args.next() {
+            if arg == name {
+                value = args.next().map(String::as_str).or(value);
+            } else if let Some(inline) = arg
+                .strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix('='))
+            {
+                value = Some(inline);
+            }
+        }
+        value
+    }
+
     /// Returns whether runtime metrics sampling is enabled.
     #[must_use]
     pub fn metrics_enabled(&self) -> bool {
@@ -1691,5 +1711,32 @@ mod tests {
             cfg.effective_metrics_collectors(false),
             vec![MetricsCollector::Gpu, MetricsCollector::Cpu]
         );
+    }
+
+    #[test]
+    fn raw_submit_arg_value_handles_separate_inline_and_last_override_forms() {
+        let cfg = SlurmConfig {
+            submit_args: vec![
+                "--cpus-per-task".into(),
+                "4".into(),
+                "--mem-per-cpu=2G".into(),
+                "--cpus-per-task=8".into(),
+                "-c".into(),
+                "16".into(),
+                "--cpus-per-task-extra=99".into(),
+            ],
+            ..SlurmConfig::default()
+        };
+        assert_eq!(cfg.raw_submit_arg_value("--cpus-per-task"), Some("8"));
+        assert_eq!(cfg.raw_submit_arg_value("--mem-per-cpu"), Some("2G"));
+        assert_eq!(cfg.raw_submit_arg_value("-c"), Some("16"));
+        assert_eq!(cfg.raw_submit_arg_value("--partition"), None);
+
+        // A dangling flag at the end keeps any previously parsed value.
+        let dangling = SlurmConfig {
+            submit_args: vec!["--mem-per-cpu=4G".into(), "--mem-per-cpu".into()],
+            ..SlurmConfig::default()
+        };
+        assert_eq!(dangling.raw_submit_arg_value("--mem-per-cpu"), Some("4G"));
     }
 }

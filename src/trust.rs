@@ -369,11 +369,18 @@ fn split_first_ws(input: &str) -> Option<(&str, &str)> {
     }
 }
 
-fn looks_like_ssh_key_type(token: &str) -> bool {
-    token.starts_with("ssh-")
-        || token.starts_with("ecdsa-sha2-")
-        || token.starts_with("sk-ssh-")
-        || token.starts_with("sk-ecdsa-sha2-")
+/// Canonical OpenSSH public-key algorithm prefixes recognized for inline
+/// public keys and `allowed_signers` lines.
+pub(crate) const OPENSSH_PUBLIC_KEY_PREFIXES: &[&str] =
+    &["ssh-", "ecdsa-sha2-", "sk-ssh-", "sk-ecdsa-sha2-"];
+
+/// Returns `true` when `token` begins with a recognized OpenSSH public-key
+/// algorithm prefix.
+#[must_use]
+pub(crate) fn has_openssh_pubkey_prefix(token: &str) -> bool {
+    OPENSSH_PUBLIC_KEY_PREFIXES
+        .iter()
+        .any(|prefix| token.starts_with(prefix))
 }
 
 fn split_options_and_key(rest: &str, line_no: usize) -> Result<(Option<&str>, &str)> {
@@ -396,7 +403,7 @@ fn split_options_and_key(rest: &str, line_no: usize) -> Result<(Option<&str>, &s
         bail!("allowed_signers:{line_no}: unclosed quote in options");
     }
     let first = &trimmed[..end];
-    if looks_like_ssh_key_type(first) {
+    if has_openssh_pubkey_prefix(first) {
         return Ok((None, trimmed));
     }
     let after = trimmed[end..].trim_start();
@@ -1155,5 +1162,34 @@ mod tests {
             canonicalize_oci_ref_for_cosign("ghcr.io/org/app@sha256:abc").unwrap(),
             "ghcr.io/org/app@sha256:abc"
         );
+    }
+
+    #[test]
+    fn openssh_public_key_prefixes_classify_key_tokens_and_reject_paths() {
+        for token in [
+            "ssh-ed25519",
+            "ssh-rsa",
+            "ecdsa-sha2-nistp256",
+            "sk-ssh-ed25519@openssh.com",
+            "sk-ecdsa-sha2-nistp256@openssh.com",
+        ] {
+            assert!(
+                has_openssh_pubkey_prefix(token),
+                "expected OpenSSH key prefix for {token:?}"
+            );
+        }
+        for non_key in [
+            "",
+            "auto",
+            "/etc/ssh/id.pub",
+            "namespaces=\"a\"",
+            "rsa-sha2",
+        ] {
+            assert!(
+                !has_openssh_pubkey_prefix(non_key),
+                "unexpected OpenSSH key prefix for {non_key:?}"
+            );
+        }
+        assert_eq!(OPENSSH_PUBLIC_KEY_PREFIXES.len(), 4);
     }
 }

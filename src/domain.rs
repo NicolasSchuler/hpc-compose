@@ -4,8 +4,8 @@
 //! Houses sensitive environment-name heuristics, staged-input kinds and
 //! HuggingFace identifier validation, bind-mount and node-index range parsers,
 //! content-addressed cache key/prefix helpers, ASCII identifier predicates,
-//! `sbatch` acknowledgement parsing, registry host extraction, and service
-//! step-name encoding.
+//! `sbatch` acknowledgement parsing, registry host extraction, service
+//! step-name encoding, and shared pure formatting/encoding primitives.
 
 use std::collections::BTreeSet;
 
@@ -385,6 +385,76 @@ pub(crate) fn service_step_name(value: &str) -> String {
     format!("hpc-compose:{}", service_token(value))
 }
 
+/// Formats energy in Watt-hours using magnitude-adapted precision:
+/// `< 10.0 Wh` -> two decimals (`5.25 Wh`), `10.0..1000.0 Wh` -> one decimal
+/// (`42.5 Wh`), and `>= 1000.0 Wh` -> two-decimal kilowatt-hours (`1.23 kWh`).
+/// Non-finite and negative values render as `"—"`.
+#[allow(dead_code)] // Consumed by presentation surfaces once wired in the follow-up batch.
+#[must_use]
+pub(crate) fn format_energy_wh(wh: f64) -> String {
+    if !wh.is_finite() || wh < 0.0 {
+        return "—".to_string();
+    }
+    // Clear negative zero so `-0.0` never formats as `-0.00 Wh`.
+    let wh = wh.abs();
+    if wh >= 1000.0 {
+        format!("{:.2} kWh", wh / 1000.0)
+    } else if wh >= 10.0 {
+        format!("{wh:.1} Wh")
+    } else {
+        format!("{wh:.2} Wh")
+    }
+}
+
+/// Truncates `text` to at most `max_chars` Unicode scalar values by replacing
+/// its middle with `'…'` so both ends remain readable.
+#[allow(dead_code)] // Consumed by presentation surfaces once wired in the follow-up batch.
+#[must_use]
+pub(crate) fn middle_ellipsis(text: &str, max_chars: usize) -> String {
+    let len = text.chars().count();
+    if len <= max_chars {
+        return text.to_string();
+    }
+    if max_chars == 0 {
+        return String::new();
+    }
+    let kept = max_chars - 1;
+    let head = kept.div_ceil(2);
+    let tail = kept - head;
+    text.chars()
+        .take(head)
+        .chain(std::iter::once('…'))
+        .chain(text.chars().skip(len - tail))
+        .collect()
+}
+
+/// Encodes `input` using standard RFC 4648 base64 with `=` padding.
+#[allow(dead_code)] // Consumed by presentation surfaces once wired in the follow-up batch.
+#[must_use]
+pub(crate) fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 pub(crate) const ARTIFACT_FILENAME_TOKEN_CASES: &[(&str, &str)] = &[
     ("", ""),
@@ -689,5 +759,48 @@ mod tests {
             service_step_name("api.worker-1"),
             "hpc-compose:api_x2e_worker_x2d_1"
         );
+    }
+
+    #[test]
+    fn format_energy_wh_applies_magnitude_precision_and_handles_invalid_inputs() {
+        assert_eq!(format_energy_wh(0.0), "0.00 Wh");
+        assert_eq!(format_energy_wh(-0.0), "0.00 Wh");
+        assert_eq!(format_energy_wh(5.25), "5.25 Wh");
+        assert_eq!(format_energy_wh(9.99), "9.99 Wh");
+        assert_eq!(format_energy_wh(10.0), "10.0 Wh");
+        assert_eq!(format_energy_wh(42.5), "42.5 Wh");
+        assert_eq!(format_energy_wh(340.24), "340.2 Wh");
+        assert_eq!(format_energy_wh(999.94), "999.9 Wh");
+        assert_eq!(format_energy_wh(1000.0), "1.00 kWh");
+        assert_eq!(format_energy_wh(1234.0), "1.23 kWh");
+        assert_eq!(format_energy_wh(1250.0), "1.25 kWh");
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.01, -100.0] {
+            assert_eq!(format_energy_wh(invalid), "—", "input {invalid:?}");
+        }
+    }
+
+    #[test]
+    fn middle_ellipsis_preserves_both_ends_and_unicode_boundaries() {
+        assert_eq!(middle_ellipsis("abcdefghij", 10), "abcdefghij");
+        assert_eq!(middle_ellipsis("short", 16), "short");
+        assert_eq!(middle_ellipsis("abcdefghij", 6), "abc…ij");
+        assert_eq!(middle_ellipsis("abcdefghij", 5), "ab…ij");
+        assert_eq!(middle_ellipsis("inference-gateway", 16), "inferenc…gateway");
+        assert_eq!(middle_ellipsis("abcdefghij", 2), "a…");
+        assert_eq!(middle_ellipsis("abcdefghij", 1), "…");
+        assert_eq!(middle_ellipsis("abcdefghij", 0), "");
+        assert_eq!(middle_ellipsis("knoten-äöü-07", 8), "knot…-07");
+    }
+
+    #[test]
+    fn base64_encode_matches_rfc4648_test_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64_encode(&[0xff, 0xef, 0x00]), "/+8A");
     }
 }
