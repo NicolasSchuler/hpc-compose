@@ -11,6 +11,7 @@ use hpc_compose::job::{
 use hpc_compose::term::StyleContext;
 use serde::Serialize;
 
+use crate::domain::format_energy_wh;
 use crate::insight::run_telemetry::{
     CpuUtilizationBreakdown, RequestedVsUsedOptions, SamplingAdequacy, derive_requested_vs_used,
     device_display_name, format_mib_as_gib, metrics_explicitly_off, node_cpu_label, work_end_unix,
@@ -19,10 +20,10 @@ use crate::memory::{format_binary_bytes, parse_memory_bytes};
 use crate::time_util::{format_duration_human, format_gpu_time};
 
 use super::common::{OUTPUT_SCHEMA_VERSION, yes_no};
-use super::jobs::{csv_field, format_wh_human, write_report_notes};
+use super::jobs::write_report_notes;
 use super::layout::{
-    PLACEHOLDER, format_decimal, format_human_timestamp, value_or_placeholder, write_empty_state,
-    write_kv_block, write_section, write_verdict_line,
+    PLACEHOLDER, csv_field_quoted as csv_field, format_decimal, format_human_timestamp,
+    value_or_placeholder, write_empty_state, write_kv_block, write_section, write_verdict_line,
 };
 use super::status::scheduler_source_text;
 use super::status::{write_telemetry_coverage_warnings, write_watchdog_snapshot};
@@ -560,20 +561,23 @@ fn format_seconds_human(seconds: f64) -> String {
     format_duration_human(seconds.max(0.0).round() as u64)
 }
 
+/// Allocation-wide total paired with its evidence classification and supporting
+/// phrasing context.
+struct EvidenceTotal<'a> {
+    class: AllocationEvidence,
+    value: &'a str,
+    detail: &'a str,
+    observed_verb: &'a str,
+    telemetry_uptime: Option<&'a str>,
+}
+
 /// States an allocation-wide total by its evidence class, the way the tiles
 /// of the report do: the value itself when the evidence is complete; `≥`
 /// and the words "lower bound" when stretches without telemetry are left
 /// out; and no total at all when the allocation was never observed as a
 /// whole, in which case the line says what the observed GPUs showed
 /// (`observed_verb` joins "the observed GPUs" and the value).
-fn total_by_evidence(
-    style: &StyleContext,
-    class: AllocationEvidence,
-    value: &str,
-    detail: &str,
-    observed_verb: &str,
-    telemetry_uptime: Option<&str>,
-) -> String {
+fn total_by_evidence(style: &StyleContext, total: &EvidenceTotal<'_>) -> String {
     let parenthesized = |parts: &[&str]| {
         let parts: Vec<&str> = parts
             .iter()
@@ -586,21 +590,27 @@ fn total_by_evidence(
             format!(" ({})", parts.join("; "))
         }
     };
-    match class {
-        AllocationEvidence::Complete => format!("{value}{}", parenthesized(&[detail])),
+    match total.class {
+        AllocationEvidence::Complete => {
+            format!("{}{}", total.value, parenthesized(&[total.detail]))
+        }
         AllocationEvidence::LowerBound => {
             let at_least = if style.unicode() { "≥" } else { ">=" };
-            let reason = telemetry_uptime.map_or_else(
+            let reason = total.telemetry_uptime.map_or_else(
                 || "lower bound, gaps excluded".to_string(),
                 |uptime| format!("lower bound, telemetry uptime {uptime}"),
             );
-            format!("{at_least} {value}{}", parenthesized(&[&reason, detail]))
+            format!(
+                "{at_least} {}{}",
+                total.value,
+                parenthesized(&[&reason, total.detail])
+            )
         }
         AllocationEvidence::PartialNodeScope => {
-            let observed = format!("the observed GPUs {observed_verb} {value}");
+            let observed = format!("the observed GPUs {} {}", total.observed_verb, total.value);
             format!(
                 "not stated{}",
-                parenthesized(&["allocation only partly observed", &observed, detail])
+                parenthesized(&["allocation only partly observed", &observed, total.detail])
             )
         }
     }
@@ -751,13 +761,17 @@ fn write_telemetry_rollup_summary(
                 None => "unknown (partially measured)".to_string(),
             }
         } else {
+            let gpu_idle_value = format_gpu_time(idle_s);
+            let idle_detail = format_idle_threshold_detail(summary.idle_gpu_threshold_pct);
             total_by_evidence(
                 style,
-                idle_evidence,
-                &format_gpu_time(idle_s),
-                &format_idle_threshold_detail(summary.idle_gpu_threshold_pct),
-                "were idle for",
-                telemetry_uptime.as_deref(),
+                &EvidenceTotal {
+                    class: idle_evidence,
+                    value: &gpu_idle_value,
+                    detail: &idle_detail,
+                    observed_verb: "were idle for",
+                    telemetry_uptime: telemetry_uptime.as_deref(),
+                },
             )
         };
         pairs.push(("GPU idle".to_string(), idle_line));
@@ -766,6 +780,7 @@ fn write_telemetry_rollup_summary(
         .gpu_energy_wh
         .or_else(|| summary.gpu_energy_joules.map(|j| j / 3_600.0));
     if let Some(wh) = energy_wh {
+        let energy_value = format_energy_wh(wh);
         let detail = summary
             .gpu_power_mean_w
             .map(|watts| format!("average {watts:.0} W"))
@@ -774,11 +789,13 @@ fn write_telemetry_rollup_summary(
             "GPU energy".to_string(),
             total_by_evidence(
                 style,
-                energy_evidence,
-                &format_wh_human(wh),
-                &detail,
-                "used",
-                telemetry_uptime.as_deref(),
+                &EvidenceTotal {
+                    class: energy_evidence,
+                    value: &energy_value,
+                    detail: &detail,
+                    observed_verb: "used",
+                    telemetry_uptime: telemetry_uptime.as_deref(),
+                },
             ),
         ));
     }
@@ -1010,11 +1027,11 @@ fn write_phase_telemetry_report(
 
     let c = &report.conservation;
     let lead = match (c.conserved_within_tolerance, c.gpu_energy_wh_total) {
-        (true, Some(wh)) => format!("phases add up to the run total ({})", format_wh_human(wh)),
+        (true, Some(wh)) => format!("phases add up to the run total ({})", format_energy_wh(wh)),
         (true, None) => "phases add up to the run total".to_string(),
         (false, Some(wh)) => format!(
             "phase energy residual against run total ({})",
-            format_wh_human(wh)
+            format_energy_wh(wh)
         ),
         (false, None) => "phase energy residual against run total".to_string(),
     };

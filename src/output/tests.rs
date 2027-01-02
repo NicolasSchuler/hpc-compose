@@ -176,21 +176,7 @@ fn write_script(path: &Path, body: &str) {
 }
 
 fn strip_ansi(text: &str) -> String {
-    let mut output = String::new();
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for code in chars.by_ref() {
-                if code.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-            continue;
-        }
-        output.push(ch);
-    }
-    output
+    super::layout::strip_ansi_escapes(text).into_owned()
 }
 
 fn write_fake_enroot(tmpdir: &Path) -> PathBuf {
@@ -2592,9 +2578,12 @@ fn stdout_entrypoints_cover_public_output_wrappers() {
     write_job_inventory_scan(
         &mut inventory_text,
         &StyleContext::plain(),
-        &scan,
-        true,
-        false,
+        &InventoryView {
+            report: &scan,
+            disk_usage: true,
+            lineage: false,
+            total_jobs: scan.jobs.len(),
+        },
     )
     .expect("write inventory text");
     let inventory_text = String::from_utf8(inventory_text).expect("inventory UTF-8");
@@ -4082,11 +4071,13 @@ fn dry_run_result_names_the_skipped_step() {
         write_dry_run_result(
             &mut out,
             &StyleContext::plain(),
-            &plan,
-            &script,
-            Some(42),
-            local,
-            false,
+            &DryRunView {
+                plan: &plan,
+                script_path: &script,
+                script_line_count: Some(42),
+                local,
+                details: false,
+            },
         )
         .expect("dry run");
         let brief = String::from_utf8(std::mem::take(&mut out)).expect("utf8");
@@ -4096,11 +4087,13 @@ fn dry_run_result_names_the_skipped_step() {
         write_dry_run_result(
             &mut out,
             &StyleContext::plain(),
-            &plan,
-            &script,
-            Some(42),
-            local,
-            true,
+            &DryRunView {
+                plan: &plan,
+                script_path: &script,
+                script_line_count: Some(42),
+                local,
+                details: true,
+            },
         )
         .expect("dry run");
         let text = String::from_utf8(out).expect("utf8");
@@ -4420,13 +4413,15 @@ fn write_job_inventory_scan_with_total_renders_compact_columns_and_truncation_fo
         }],
     };
     let mut rendered = Vec::new();
-    write_job_inventory_scan_with_total(
+    write_job_inventory_scan(
         &mut rendered,
         &StyleContext::plain(),
-        &scan,
-        false,
-        false,
-        25,
+        &InventoryView {
+            report: &scan,
+            disk_usage: false,
+            lineage: false,
+            total_jobs: 25,
+        },
     )
     .expect("render inventory");
     let text = String::from_utf8(rendered).expect("utf8");
@@ -4559,7 +4554,7 @@ fn pairwise_diff_text_renders_exit_status_and_metrics_with_bounds_and_notes() {
     );
     assert!(
         text.contains("≥ 14.3 Wh")
-            && text.contains("6.2 Wh")
+            && text.contains("6.20 Wh")
             && text.contains("not comparable: measured with different sampling (5s vs 30s)"),
         "{text}"
     );
@@ -5739,18 +5734,43 @@ fn inspect_graph_tree_spaced_report_vars_and_verbose_cover_all_branches() {
     use hpc_compose::planner::{Plan, PlannedService};
     use hpc_compose::spec::SpecDuration;
 
-    // format_spaced_report & strip_ansi_sequences
-    assert_eq!(super::inspect::format_spaced_report(""), "");
-    let ansi_report = "\u{1b}[1mPreflight\u{1b}[0m\n\u{1b}[31mBlockers:\u{1b}[0m\n- x\n\nWarnings to review:\n- w\nExpected on this node:\n- e\nPassed checks:\n- p\nPassed:\n- p2\nLimitations:\n- l";
-    let spaced = super::inspect::format_spaced_report(ansi_report);
-    assert!(
-        spaced.contains("\n\n\u{1b}[31mBlockers:\u{1b}[0m"),
-        "{spaced}"
+    // Diagnostic report spacing is built directly into render_report_with_style.
+    let mut spaced_report = hpc_compose::diagnostics::Report::default();
+    spaced_report
+        .items
+        .push(hpc_compose::diagnostics::Item::error("x", "fix"));
+    spaced_report
+        .items
+        .push(hpc_compose::diagnostics::Item::warn("w", "fix"));
+    spaced_report
+        .items
+        .push(hpc_compose::diagnostics::Item::contextual("e", "fix"));
+    spaced_report
+        .items
+        .push(hpc_compose::diagnostics::Item::ok("p"));
+    spaced_report.limitations.push("l".to_string());
+    let spaced = super::diagnostics::render_report_with_style(
+        "Preflight",
+        &spaced_report,
+        true,
+        &StyleContext::for_test(true, false),
     );
-    assert!(spaced.contains("\n\nExpected on this node:"), "{spaced}");
-    assert!(spaced.contains("\n\nPassed checks:"), "{spaced}");
-    assert!(spaced.contains("\n\nPassed:"), "{spaced}");
-    assert!(spaced.contains("\n\nLimitations:"), "{spaced}");
+    assert!(
+        spaced.contains("\n\n\u{1b}[1mBlockers:\u{1b}[0m"),
+        "{spaced:?}"
+    );
+    assert!(
+        spaced.contains("\n\n\u{1b}[1mExpected on this node:\u{1b}[0m"),
+        "{spaced:?}"
+    );
+    assert!(
+        spaced.contains("\n\n\u{1b}[1mPassed checks:\u{1b}[0m"),
+        "{spaced:?}"
+    );
+    assert!(
+        spaced.contains("\n\n\u{1b}[1mLimitations:\u{1b}[0m"),
+        "{spaced:?}"
+    );
 
     // Dependency graph with all 4 ReadinessSpec variants + None + empty graph
     let tmpdir = tempfile::tempdir().expect("tmpdir");

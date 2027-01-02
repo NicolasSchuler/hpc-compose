@@ -16,7 +16,7 @@ use super::hints::{
     diagnosis_next_command, format_job_target, job_id_hint_for_record, print_next_steps,
     submit_next_commands_for_record,
 };
-use super::layout::{write_kv_block, write_section};
+use super::layout::{format_resource_hours, write_kv_block, write_section};
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(crate) struct SubmitOutput {
@@ -225,6 +225,16 @@ pub(super) fn write_submit_result(
     write_kv_block(writer, style, 2, &pairs)
 }
 
+/// Typed parameters for rendering an `up --dry-run` summary.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DryRunView<'a> {
+    pub(crate) plan: &'a RuntimePlan,
+    pub(crate) script_path: &'a Path,
+    pub(crate) script_line_count: Option<usize>,
+    pub(crate) local: bool,
+    pub(crate) details: bool,
+}
+
 /// Prints the `up --dry-run` result: the rendered script is the product, so
 /// `--quiet` prints only its path.
 pub(crate) fn print_dry_run_result(
@@ -242,29 +252,27 @@ pub(crate) fn print_dry_run_result(
     write_dry_run_result(
         &mut stdout,
         &StyleContext::stdout(),
-        plan,
-        script_path,
-        script_line_count,
-        local,
-        details,
+        &DryRunView {
+            plan,
+            script_path,
+            script_line_count,
+            local,
+            details,
+        },
     )
 }
 
 pub(super) fn write_dry_run_result(
     writer: &mut impl Write,
     style: &StyleContext,
-    plan: &RuntimePlan,
-    script_path: &Path,
-    script_line_count: Option<usize>,
-    local: bool,
-    details: bool,
+    view: &DryRunView<'_>,
 ) -> io::Result<()> {
-    let skipped = if local {
+    let skipped = if view.local {
         "local launch"
     } else {
         "sbatch submission"
     };
-    let service_count = plan.ordered_services.len();
+    let service_count = view.plan.ordered_services.len();
     let noun = if service_count == 1 {
         "service"
     } else {
@@ -276,24 +284,25 @@ pub(super) fn write_dry_run_result(
         style.info(style.glyph_ok()),
         style.muted(&format!("({service_count} {noun})"))
     )?;
-    let mut paths = vec![("script", script_path.display().to_string())];
-    if details {
-        paths.push(("cache", plan.cache_dir.display().to_string()));
+    let mut paths = vec![("script", view.script_path.display().to_string())];
+    if view.details {
+        paths.push(("cache", view.plan.cache_dir.display().to_string()));
     }
     write_kv_block(writer, style, 2, &paths)?;
-    if local {
+    if view.local {
         return Ok(());
     }
     write_section(writer, style, "Allocation")?;
-    let mut rows = allocation_summary_rows(plan);
-    if !details {
+    let mut rows = allocation_summary_rows(view.plan);
+    if !view.details {
         rows.retain(|(key, value)| *key != "backend" && !(*key == "gpus" && value == "none"));
     }
     write_kv_block(writer, style, 2, &rows)?;
-    if !details {
+    if !view.details {
         return Ok(());
     }
-    let line_note = script_line_count
+    let line_note = view
+        .script_line_count
         .filter(|&count| count > 0)
         .map(|total| {
             format!(
@@ -322,8 +331,9 @@ pub(crate) fn allocation_summary_rows(plan: &RuntimePlan) -> Vec<(&'static str, 
         } else {
             per_task.to_string()
         }
-    } else if let Some(raw_cpus) = raw_submit_arg_value(&slurm.submit_args, "--cpus-per-task")
-        .or_else(|| raw_submit_arg_value(&slurm.submit_args, "-c"))
+    } else if let Some(raw_cpus) = slurm
+        .raw_submit_arg_value("--cpus-per-task")
+        .or_else(|| slurm.raw_submit_arg_value("-c"))
     {
         raw_cpus.to_string()
     } else if let Some(ntasks) = slurm.ntasks {
@@ -361,7 +371,7 @@ pub(crate) fn allocation_summary_rows(plan: &RuntimePlan) -> Vec<(&'static str, 
     if let Some(per_gpu) = &slurm.mem_per_gpu {
         mem.push(format!("{per_gpu} per GPU"));
     }
-    if let Some(per_cpu) = raw_submit_arg_value(&slurm.submit_args, "--mem-per-cpu") {
+    if let Some(per_cpu) = slurm.raw_submit_arg_value("--mem-per-cpu") {
         mem.push(format!("{per_cpu} per CPU"));
     }
     let mem = if mem.is_empty() {
@@ -410,34 +420,6 @@ fn format_allocation_ceiling(ceiling: &AllocationCeiling) -> String {
         parts.push(format_resource_hours(cpu_hours, "CPU-h"));
     }
     format!("at most {} (if it runs to the limit)", parts.join(", "))
-}
-
-fn format_resource_hours(hours: f64, unit: &str) -> String {
-    if hours < 0.01 {
-        format!("<0.01 {unit}")
-    } else if hours < 0.1 {
-        format!("{hours:.2} {unit}")
-    } else {
-        format!("{hours:.1} {unit}")
-    }
-}
-
-/// The value of a raw `slurm.submit_args` option given as `--name=value` or
-/// `--name value` (the last occurrence wins, as with sbatch).
-fn raw_submit_arg_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-    let mut value = None;
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        if arg == name {
-            value = args.next().map(String::as_str).or(value);
-        } else if let Some(inline) = arg
-            .strip_prefix(name)
-            .and_then(|rest| rest.strip_prefix('='))
-        {
-            value = Some(inline);
-        }
-    }
-    value
 }
 
 /// Prints the `Allocation:` summary on stderr just before `sbatch`, so the
@@ -763,11 +745,13 @@ mod tests {
         write_dry_run_result(
             &mut out,
             &StyleContext::plain(),
-            &gpu_and_cpu,
-            Path::new("/project/job.sbatch"),
-            None,
-            false,
-            false,
+            &DryRunView {
+                plan: &gpu_and_cpu,
+                script_path: Path::new("/project/job.sbatch"),
+                script_line_count: None,
+                local: false,
+                details: false,
+            },
         )
         .expect("write dry run");
         let rendered = String::from_utf8(out).expect("utf8");

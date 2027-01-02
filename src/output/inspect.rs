@@ -95,57 +95,15 @@ pub(crate) fn build_validate_output(plan: &Plan, cluster_warnings: Vec<String>) 
     }
 }
 
-/// Inserts a blank line before major diagnostic section headings so `preflight`
-/// and `doctor` reports match the vertical rhythm of other commands (`CLI-27`).
-pub(crate) fn format_spaced_report(text: &str) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
-    let mut out = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        let plain = strip_ansi_sequences(line);
-        let is_section_heading = plain.starts_with("Blockers:")
-            || plain.starts_with("Warnings to review:")
-            || plain.starts_with("Expected on this node:")
-            || plain.starts_with("Passed checks:")
-            || plain.starts_with("Passed:")
-            || plain.starts_with("Limitations:");
-        if index > 0 && is_section_heading && out.last().is_some_and(|prev: &&str| !prev.is_empty())
-        {
-            out.push("");
-        }
-        out.push(line);
-    }
-    out.join("\n")
-}
-
-fn strip_ansi_sequences(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' && chars.peek() == Some(&'[') {
-            chars.next();
-            for next in chars.by_ref() {
-                if ('@'..='~').contains(&next) {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
 /// Writes a grouped report to stderr, where inline gates (the preflight run
 /// by `up`, `run`, `alloc`, ...) report without disturbing command output.
 pub(crate) fn print_report(title: &str, report: &Report, verbose: bool) {
-    let text = format_spaced_report(&super::diagnostics::render_report_with_style(
+    let text = super::diagnostics::render_report_with_style(
         title,
         report,
         verbose,
         &StyleContext::stderr(),
-    ));
+    );
     if text.is_empty() {
         return;
     }
@@ -157,12 +115,12 @@ pub(crate) fn print_report(title: &str, report: &Report, verbose: bool) {
 /// Writes a grouped report to stdout: the result of a standalone `preflight`
 /// or `doctor` run.
 pub(crate) fn print_report_stdout(title: &str, report: &Report, verbose: bool) {
-    let text = format_spaced_report(&super::diagnostics::render_report_with_style(
+    let text = super::diagnostics::render_report_with_style(
         title,
         report,
         verbose,
         &StyleContext::stdout(),
-    ));
+    );
     if text.is_empty() {
         return;
     }
@@ -342,137 +300,142 @@ pub(super) fn write_plan_inspect_tree(
     }
 
     let roots: Vec<usize> = (0..services.len()).filter(|&i| !has_parent[i]).collect();
+    let mut renderer = TreeRenderer {
+        writer,
+        style,
+        services: &services,
+        children: &children,
+        inspection,
+    };
 
     for (root_i, &root_idx) in roots.iter().enumerate() {
         let is_last_root = root_i == roots.len() - 1;
-        write_tree_node(
-            writer,
-            style,
-            root_idx,
-            &services,
-            &children,
-            inspection,
-            "",
-            is_last_root,
-        )?;
+        renderer.write_node(root_idx, "", is_last_root)?;
         if !is_last_root {
-            writeln!(writer)?;
+            writeln!(renderer.writer)?;
         }
     }
 
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn write_tree_node(
-    writer: &mut impl Write,
-    style: &StyleContext,
-    idx: usize,
-    services: &[&hpc_compose::planner::PlannedService],
-    children: &[Vec<usize>],
-    inspection: &PlanInspection,
-    prefix: &str,
-    is_last: bool,
-) -> io::Result<()> {
-    // Connectors are four columns wide in both glyph sets ("├── " / "|-- ")
-    // so nested levels line up identically under UTF-8 and ASCII.
-    let branch = format!("{}{} ", style.glyph_tree_branch(), style.glyph_rule());
-    let last = format!("{}{} ", style.glyph_tree_last(), style.glyph_rule());
-    let connector = if is_last { &last } else { &branch };
-    let svc = services[idx];
-    let state = inspection.reuse.get(&svc.name).copied();
+struct TreeRenderer<'a, W: Write> {
+    writer: &'a mut W,
+    style: &'a StyleContext,
+    services: &'a [&'a hpc_compose::planner::PlannedService],
+    children: &'a [Vec<usize>],
+    inspection: &'a PlanInspection,
+}
 
-    let state_colored = match state {
-        Some(expectation @ (ReuseExpectation::CacheHit | ReuseExpectation::LocalImagePresent)) => {
-            style.success(expectation.label())
-        }
-        Some(
-            expectation @ (ReuseExpectation::RebuildOnPrepare
-            | ReuseExpectation::CacheMiss
-            | ReuseExpectation::LocalImageMissing),
-        ) => style.warning(expectation.label()),
-        Some(expectation) => expectation.label().to_string(),
-        None => "unknown".to_string(),
-    };
+impl<W: Write> TreeRenderer<'_, W> {
+    fn write_node(&mut self, idx: usize, prefix: &str, is_last: bool) -> io::Result<()> {
+        // Connectors are four columns wide in both glyph sets ("├── " / "|-- ")
+        // so nested levels line up identically under UTF-8 and ASCII.
+        let branch = format!(
+            "{}{} ",
+            self.style.glyph_tree_branch(),
+            self.style.glyph_rule()
+        );
+        let last = format!(
+            "{}{} ",
+            self.style.glyph_tree_last(),
+            self.style.glyph_rule()
+        );
+        let connector = if is_last { &last } else { &branch };
+        let svc = self.services[idx];
+        let state = self.inspection.reuse.get(&svc.name).copied();
 
-    if prefix.is_empty() {
-        writeln!(writer, "{} {}", style.heading(&svc.name), state_colored)?;
-    } else {
-        writeln!(
-            writer,
-            "{}{}{} {}",
-            prefix,
-            style.muted(connector),
-            style.heading(&svc.name),
-            state_colored,
-        )?;
-    }
-
-    let child_prefix = if prefix.is_empty() {
-        "    ".to_string()
-    } else if is_last {
-        format!("{prefix}    ")
-    } else {
-        format!("{prefix}{}   ", style.muted(style.glyph_tree_pipe()))
-    };
-
-    let deps: Vec<String> = svc
-        .depends_on
-        .iter()
-        .map(|d| {
-            format!(
-                "{} [{}]",
-                d.name.as_str(),
-                style.muted(d.condition.as_str())
-            )
-        })
-        .collect();
-
-    let mut details = Vec::new();
-    if !deps.is_empty() {
-        details.push(format!("depends_on: {}", deps.join(", ")));
-    }
-    if let Some(ref readiness) = svc.readiness {
-        details.push(format!(
-            "readiness: {}",
-            readiness_description(Some(readiness))
-        ));
-    }
-    if !svc.volumes.is_empty() {
-        details.push(format!("mounts: {}", svc.volumes.len()));
-    }
-
-    let detail_count = details.len() + children[idx].len();
-    for (di, detail) in details.iter().enumerate() {
-        let detail_connector = if di == detail_count - 1 {
-            &last
-        } else {
-            &branch
+        let state_colored = match state {
+            Some(
+                expectation @ (ReuseExpectation::CacheHit | ReuseExpectation::LocalImagePresent),
+            ) => self.style.success(expectation.label()),
+            Some(
+                expectation @ (ReuseExpectation::RebuildOnPrepare
+                | ReuseExpectation::CacheMiss
+                | ReuseExpectation::LocalImageMissing),
+            ) => self.style.warning(expectation.label()),
+            Some(expectation) => expectation.label().to_string(),
+            None => "unknown".to_string(),
         };
-        writeln!(
-            writer,
-            "{}{}{}",
-            child_prefix,
-            style.muted(detail_connector),
-            detail
-        )?;
-    }
 
-    for (ci, &child_idx) in children[idx].iter().enumerate() {
-        let child_is_last = ci == children[idx].len() - 1;
-        write_tree_node(
-            writer,
-            style,
-            child_idx,
-            services,
-            children,
-            inspection,
-            &child_prefix,
-            child_is_last,
-        )?;
-    }
+        if prefix.is_empty() {
+            writeln!(
+                self.writer,
+                "{} {}",
+                self.style.heading(&svc.name),
+                state_colored
+            )?;
+        } else {
+            writeln!(
+                self.writer,
+                "{}{}{} {}",
+                prefix,
+                self.style.muted(connector),
+                self.style.heading(&svc.name),
+                state_colored,
+            )?;
+        }
 
-    Ok(())
+        let child_prefix = if prefix.is_empty() {
+            "    ".to_string()
+        } else if is_last {
+            format!("{prefix}    ")
+        } else {
+            format!(
+                "{prefix}{}   ",
+                self.style.muted(self.style.glyph_tree_pipe())
+            )
+        };
+
+        let deps: Vec<String> = svc
+            .depends_on
+            .iter()
+            .map(|d| {
+                format!(
+                    "{} [{}]",
+                    d.name.as_str(),
+                    self.style.muted(d.condition.as_str())
+                )
+            })
+            .collect();
+
+        let mut details = Vec::new();
+        if !deps.is_empty() {
+            details.push(format!("depends_on: {}", deps.join(", ")));
+        }
+        if let Some(ref readiness) = svc.readiness {
+            details.push(format!(
+                "readiness: {}",
+                readiness_description(Some(readiness))
+            ));
+        }
+        if !svc.volumes.is_empty() {
+            details.push(format!("mounts: {}", svc.volumes.len()));
+        }
+
+        let detail_count = details.len() + self.children[idx].len();
+        for (di, detail) in details.iter().enumerate() {
+            let detail_connector = if di == detail_count - 1 {
+                &last
+            } else {
+                &branch
+            };
+            writeln!(
+                self.writer,
+                "{}{}{}",
+                child_prefix,
+                self.style.muted(detail_connector),
+                detail
+            )?;
+        }
+
+        for (ci, &child_idx) in self.children[idx].iter().enumerate() {
+            let child_is_last = ci == self.children[idx].len() - 1;
+            self.write_node(child_idx, &child_prefix, child_is_last)?;
+        }
+
+        Ok(())
+    }
 }
 
 pub(crate) fn build_dependency_graph(plan: &Plan) -> DependencyGraphOutput {
@@ -877,8 +840,9 @@ pub(crate) fn format_plan_allocation_summary(plan: &RuntimePlan, style: &StyleCo
     }];
 
     if let Some(cpus) = slurm.cpus_per_task.map(|c| c.to_string()).or_else(|| {
-        raw_submit_arg_value(&slurm.submit_args, "--cpus-per-task")
-            .or_else(|| raw_submit_arg_value(&slurm.submit_args, "-c"))
+        slurm
+            .raw_submit_arg_value("--cpus-per-task")
+            .or_else(|| slurm.raw_submit_arg_value("-c"))
             .map(str::to_string)
     }) {
         if cpus == "1" {
@@ -932,7 +896,7 @@ pub(crate) fn format_plan_allocation_summary(plan: &RuntimePlan, style: &StyleCo
         parts.push(mem.clone());
     } else if let Some(per_gpu) = &slurm.mem_per_gpu {
         parts.push(format!("{per_gpu}/GPU"));
-    } else if let Some(per_cpu) = raw_submit_arg_value(&slurm.submit_args, "--mem-per-cpu") {
+    } else if let Some(per_cpu) = slurm.raw_submit_arg_value("--mem-per-cpu") {
         parts.push(format!("{per_cpu}/CPU"));
     }
 
@@ -950,22 +914,6 @@ pub(crate) fn format_plan_allocation_summary(plan: &RuntimePlan, style: &StyleCo
 
     let sep = if style.unicode() { " · " } else { " | " };
     parts.join(sep)
-}
-
-fn raw_submit_arg_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-    let mut value = None;
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        if arg == name {
-            value = args.next().map(String::as_str).or(value);
-        } else if let Some(inline) = arg
-            .strip_prefix(name)
-            .and_then(|rest| rest.strip_prefix('='))
-        {
-            value = Some(inline);
-        }
-    }
-    value
 }
 
 fn inspect_time_limit_warnings(plan: &RuntimePlan) -> Vec<String> {

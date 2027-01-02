@@ -10,11 +10,12 @@
 //! line: line breaks render as visible `\n`/`\r` escapes, tabs as one space,
 //! and terminal control sequences other than SGR colors are dropped.
 
-use std::borrow::Cow;
 use std::io::{self, Write};
 
 use hpc_compose::term::StyleContext;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use super::layout::strip_ansi_escapes;
 
 /// Gap between adjacent columns.
 const COLUMN_GAP: &str = "  ";
@@ -337,7 +338,7 @@ pub(crate) fn truncate(text: &str, width: usize, shrink: Shrink, ellipsis: &str)
     if width < ellipsis.width() {
         return take_columns(ellipsis.chars(), width);
     }
-    let text = strip_sgr(text);
+    let text = strip_ansi_escapes(text);
     let budget = width - ellipsis.width();
     match shrink {
         Shrink::None => text.to_string(),
@@ -458,26 +459,9 @@ fn keep_sgr_or_skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
     }
 }
 
-/// `text` without its SGR sequences. Only valid on sanitized text, where every
-/// remaining `ESC` starts an SGR sequence ending in `m`.
-fn strip_sgr(text: &str) -> Cow<'_, str> {
-    if !text.contains('\x1b') {
-        return Cow::Borrowed(text);
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find('\x1b') {
-        out.push_str(&rest[..start]);
-        let sequence = &rest[start..];
-        rest = sequence.find('m').map_or("", |end| &sequence[end + 1..]);
-    }
-    out.push_str(rest);
-    Cow::Owned(out)
-}
-
-/// Display columns of sanitized text; SGR sequences occupy none.
+/// Display columns of sanitized text; ANSI CSI sequences occupy none.
 fn display_width(text: &str) -> usize {
-    strip_sgr(text).width()
+    strip_ansi_escapes(text).width()
 }
 
 /// Caller-supplied SGR colors survive only on color streams, and are closed
@@ -488,31 +472,13 @@ fn close_caller_colors(style: &StyleContext, text: String) -> String {
     } else if style.color() {
         format!("{text}{SGR_RESET}")
     } else {
-        strip_sgr(&text).into_owned()
+        strip_ansi_escapes(&text).into_owned()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn strip_ansi(text: &str) -> String {
-        let mut output = String::new();
-        let mut chars = text.chars().peekable();
-        while let Some(ch) = chars.next() {
-            if ch == '\x1b' && chars.peek() == Some(&'[') {
-                chars.next();
-                for code in chars.by_ref() {
-                    if code.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-                continue;
-            }
-            output.push(ch);
-        }
-        output
-    }
 
     fn status_table() -> Table {
         let mut table = Table::new(vec![
@@ -552,7 +518,7 @@ mod tests {
         let plain = table.render(&StyleContext::for_test(false, true), None);
         assert!(colored.contains('\x1b'), "colored render must carry ANSI");
         assert!(!plain.contains('\x1b'));
-        assert_eq!(strip_ansi(&colored), plain);
+        assert_eq!(strip_ansi_escapes(&colored), plain);
 
         // Every row starts each column at the same display offset as the header.
         let lines: Vec<&str> = plain.lines().collect();
@@ -768,7 +734,7 @@ mod tests {
         assert_eq!(plain, expected);
         let colored = table.render(&StyleContext::for_test(true, true), None);
         assert_eq!(colored.lines().count(), 4, "{colored:?}");
-        assert_eq!(strip_ansi(&colored), expected);
+        assert_eq!(strip_ansi_escapes(&colored), expected);
         for forbidden in ["\x1b[2J", "\x1b]", "\x07", "\x7f", "\u{9b}", "\x1b("] {
             assert!(
                 !colored.contains(forbidden),
@@ -791,6 +757,6 @@ mod tests {
             colored.contains("\x1b[31mred\x1b[0m    ok\n"),
             "caller color is kept and closed before the padding: {colored:?}"
         );
-        assert_eq!(strip_ansi(&colored), plain);
+        assert_eq!(strip_ansi_escapes(&colored), plain);
     }
 }

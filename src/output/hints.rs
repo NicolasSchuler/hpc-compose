@@ -151,30 +151,61 @@ pub(crate) fn inspect_next_commands_for_state(
     commands
 }
 
+/// Snapshot properties that determine which offline archive follow-up commands
+/// are actionable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ArchiveHintState {
+    pub(crate) logs_present: bool,
+    pub(crate) completed: bool,
+}
+
 /// Read-only follow-up commands for an archived run inspected with
 /// `--archive-root`: omits live/mutating suggestions (`logs --follow`, `down`).
 pub(crate) fn archive_inspect_next_commands(
     job_id: Option<&str>,
     archive_root: &Path,
 ) -> Vec<String> {
-    archive_inspect_next_commands_for_snapshot(job_id, archive_root, true, false)
+    archive_inspect_next_commands_for_state(
+        job_id,
+        archive_root,
+        ArchiveHintState {
+            logs_present: true,
+            completed: false,
+        },
+    )
 }
 
 /// Archive follow-up commands aware of whether logs were bundled in the export
-/// and whether the run completed (`ANA-17`).
+/// and whether the run completed.
 pub(crate) fn archive_inspect_next_commands_for_snapshot(
     job_id: Option<&str>,
     archive_root: &Path,
     logs_present: bool,
     completed: bool,
 ) -> Vec<String> {
+    archive_inspect_next_commands_for_state(
+        job_id,
+        archive_root,
+        ArchiveHintState {
+            logs_present,
+            completed,
+        },
+    )
+}
+
+/// Archive follow-up commands parameterized by typed [`ArchiveHintState`].
+pub(crate) fn archive_inspect_next_commands_for_state(
+    job_id: Option<&str>,
+    archive_root: &Path,
+    state: ArchiveHintState,
+) -> Vec<String> {
     let archive = quote_if_needed_for_display(&archive_root.display().to_string());
     let job_flag = job_id.map_or(String::new(), |id| {
         format!(" --job-id {}", quote_if_needed_for_display(id))
     });
-    if !logs_present {
+    if !state.logs_present {
         let mut cmds = Vec::new();
-        if completed {
+        if state.completed {
             cmds.push(format!(
                 "hpc-compose stats --archive-root {archive}{job_flag} --receipt"
             ));

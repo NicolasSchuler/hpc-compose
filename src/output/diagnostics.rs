@@ -156,6 +156,7 @@ pub(crate) fn render_report_with_style(
             &style.success(style.glyph_ok()),
         );
     } else {
+        lines.push(String::new());
         lines.push(format!(
             "{} {}",
             style.heading("Passed:"),
@@ -165,6 +166,7 @@ pub(crate) fn render_report_with_style(
 
     if verbose && !grouped.limitations.is_empty() {
         let categories = grouped.limitations.len();
+        lines.push(String::new());
         lines.push(format!(
             "{} {} of undetermined comparisons, not counted as passed.",
             style.heading("Limitations:"),
@@ -275,6 +277,9 @@ fn render_section(
         return;
     }
 
+    if !lines.is_empty() {
+        lines.push(String::new());
+    }
     lines.push(style.heading(&format!("{title}:")));
     for item in items {
         lines.push(format!("{mark} {}", item.message));
@@ -594,15 +599,15 @@ mod tests {
         let ascii = StyleContext::plain();
         let verdict =
             "Preflight: blocked (1 blocker, 1 warning, 1 expected on this node, 1 passed)";
-        let body = "Blockers:\nx boom\n  fix: repair\nWarnings to review:\n! warn\n  fix: fix\nExpected on this node:\n- metrics collector 'gpu' requires nvidia-smi\n  fix: Install nvidia-smi on compute nodes";
+        let body = "Blockers:\nx boom\n  fix: repair\n\nWarnings to review:\n! warn\n  fix: fix\n\nExpected on this node:\n- metrics collector 'gpu' requires nvidia-smi\n  fix: Install nvidia-smi on compute nodes";
         assert_eq!(
             render_report_with_style("Preflight", &report, false, &ascii),
-            format!("{verdict}{macos_note}\n{body}\nPassed: 1 check")
+            format!("{verdict}{macos_note}\n\n{body}\n\nPassed: 1 check")
         );
         // Verbose lists passed checks and repeats the verdict at the bottom.
         assert_eq!(
             render_report_with_style("Preflight", &report, true, &ascii),
-            format!("{verdict}{macos_note}\n{body}\nPassed checks:\n+ fine\n{verdict}")
+            format!("{verdict}{macos_note}\n\n{body}\n\nPassed checks:\n+ fine\n{verdict}")
         );
         assert!(!render_report_with_style("Preflight", &report, false, &ascii).ends_with('\n'));
         assert_eq!(
@@ -651,7 +656,7 @@ mod tests {
         };
         assert_eq!(
             render_report_with_style("Doctor", &ready, false, &ascii),
-            "Doctor: ready (2 passed)\nPassed: 2 checks"
+            "Doctor: ready (2 passed)\n\nPassed: 2 checks"
         );
         let warnings = Report {
             items: vec![

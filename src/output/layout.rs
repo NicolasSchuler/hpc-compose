@@ -5,6 +5,7 @@
 //! aligned `key:  value` blocks, borderless tables (see [`super::table`]), and
 //! a single placeholder for missing values.
 
+use std::borrow::Cow;
 use std::fmt::Display;
 use std::io::{self, Write};
 
@@ -13,6 +14,105 @@ use unicode_width::UnicodeWidthStr;
 
 /// Display placeholder for an absent value.
 pub(crate) const PLACEHOLDER: &str = "-";
+
+/// Strips ANSI CSI escape sequences (`ESC [ ... final-byte`) from `text`.
+///
+/// Borrows `text` without allocating when it contains no escape bytes.
+pub(crate) fn strip_ansi_escapes(text: &str) -> Cow<'_, str> {
+    if !text.contains('\x1b') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for next in chars.by_ref() {
+                if ('@'..='~').contains(&next) {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Normalizes inline text to a single safe line by stripping ANSI CSI escape
+/// sequences, collapsing newlines and tabs to spaces, and dropping other
+/// control characters.
+pub(crate) fn sanitize_inline(text: &str) -> String {
+    let stripped = strip_ansi_escapes(text);
+    let mut out = String::with_capacity(stripped.len());
+    for ch in stripped.chars() {
+        if matches!(ch, '\n' | '\r' | '\t') {
+            out.push(' ');
+        } else if !ch.is_control() {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Magnitude-adapted decimal formatting for metrics: `>= 100` uses one decimal,
+/// `>= 10` or exact zero uses two decimals, and smaller non-zero values use
+/// three decimals.
+pub(crate) fn format_compact_number(value: f64) -> String {
+    let abs = value.abs();
+    if abs >= 100.0 {
+        format!("{value:.1}")
+    } else if abs >= 10.0 || abs == 0.0 {
+        format!("{value:.2}")
+    } else {
+        format!("{value:.3}")
+    }
+}
+
+/// Formats resource-hour totals or ceilings (e.g. `GPU-h`, `CPU-h`) with
+/// consistent magnitude-adapted precision and non-finite/negative guards.
+pub(crate) fn format_resource_hours(hours: f64, unit: &str) -> String {
+    if !hours.is_finite() || hours < 0.0 {
+        return PLACEHOLDER.to_string();
+    }
+    let abs = hours.abs();
+    if abs == 0.0 {
+        format!("0.0 {unit}")
+    } else if abs < 0.01 {
+        format!("<0.01 {unit}")
+    } else if abs < 0.1 {
+        format!("{abs:.2} {unit}")
+    } else if abs < 100.0 {
+        format!("{abs:.1} {unit}")
+    } else {
+        format!("{abs:.0} {unit}")
+    }
+}
+
+/// Formats a single CSV cell wrapped in RFC-4180 double quotes.
+pub(crate) fn csv_field_quoted(value: &str) -> String {
+    let escaped = value.replace('"', "\"\"");
+    format!("\"{escaped}\"")
+}
+
+/// Formats a single CSV cell using minimal RFC-4180 quoting (quotes only when
+/// commas, double quotes, or line breaks are present).
+pub(crate) fn csv_field_minimal(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        csv_field_quoted(value)
+    } else {
+        value.to_string()
+    }
+}
+
+/// Joins CSV cells using minimal RFC-4180 quoting.
+pub(crate) fn csv_row_minimal(fields: &[String]) -> String {
+    fields
+        .iter()
+        .map(|field| csv_field_minimal(field))
+        .collect::<Vec<_>>()
+        .join(",")
+}
 
 /// Sanitizes and escapes text for safe embedding inside a GitHub-Flavored
 /// Markdown table cell: normalizes whitespace/newlines, drops control chars,
@@ -303,5 +403,28 @@ mod tests {
         assert_eq!(value_or_placeholder::<u32>(None), "-");
         assert_eq!(format_decimal(0.133_333), "0.13");
         assert_eq!(format_decimal(2.0), "2.00");
+        assert_eq!(format_compact_number(120.44), "120.4");
+        assert_eq!(format_compact_number(42.0), "42.00");
+        assert_eq!(format_compact_number(0.0), "0.00");
+        assert_eq!(format_compact_number(0.688), "0.688");
+        assert_eq!(sanitize_inline("a\tb\nc\r\x07d"), "a b c d");
+        assert_eq!(format_resource_hours(f64::NAN, "GPU-h"), "-");
+        assert_eq!(format_resource_hours(-1.0, "GPU-h"), "-");
+        assert_eq!(format_resource_hours(0.005, "GPU-h"), "<0.01 GPU-h");
+        assert_eq!(format_resource_hours(0.05, "GPU-h"), "0.05 GPU-h");
+        assert_eq!(format_resource_hours(1.0, "GPU-h"), "1.0 GPU-h");
+        assert_eq!(format_resource_hours(92.25, "GPU-h"), "92.2 GPU-h");
+        assert_eq!(format_resource_hours(120.4, "GPU-h"), "120 GPU-h");
+        assert_eq!(csv_field_quoted("a\"b"), "\"a\"\"b\"");
+        assert_eq!(csv_field_minimal("plain"), "plain");
+        assert_eq!(csv_field_minimal("a,b"), "\"a,b\"");
+        assert_eq!(
+            strip_ansi_escapes("\x1b[31mred\x1b[0m \x1b[2Kplain"),
+            "red plain"
+        );
+        assert!(matches!(
+            strip_ansi_escapes("plain"),
+            Cow::Borrowed("plain")
+        ));
     }
 }

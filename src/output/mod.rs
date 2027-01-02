@@ -83,12 +83,11 @@ use inspect::{
 };
 #[cfg(test)]
 use jobs::{
-    csv_field, print_job_inventory_scan, runtime_presence_label, write_cleanup_report,
-    write_job_diff_report, write_job_inventory_scan, write_job_inventory_scan_with_total,
-    write_job_matrix_report,
+    InventoryView, print_job_inventory_scan, runtime_presence_label, write_cleanup_report,
+    write_job_diff_report, write_job_inventory_scan, write_job_matrix_report,
 };
 #[cfg(test)]
-use layout::{format_age_seconds, format_decimal};
+use layout::{csv_field_quoted as csv_field, format_age_seconds, format_decimal};
 #[cfg(test)]
 use remote::{write_remote_logout_output, write_remote_status_output};
 #[cfg(test)]
@@ -104,8 +103,8 @@ use status::{
 };
 #[cfg(test)]
 use submit::{
-    allocation_summary_rows, detach_summary_lines, failed_service_hint, write_dry_run_result,
-    write_submit_result,
+    DryRunView, allocation_summary_rows, detach_summary_lines, failed_service_hint,
+    write_dry_run_result, write_submit_result,
 };
 
 #[cfg(test)]

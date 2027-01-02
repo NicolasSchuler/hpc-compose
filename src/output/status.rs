@@ -239,6 +239,20 @@ pub(super) fn write_status_view(
     Ok(())
 }
 
+/// Context explaining why a log file or directory is absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LogAbsenceState {
+    archive: bool,
+    job_ended: bool,
+}
+
+/// Observation of a single log file's presence and last-modified age.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LogFilePresence {
+    present: bool,
+    updated_age_seconds: Option<u64>,
+}
+
 /// Lists the batch log and the service logs, or says once that there are none.
 fn write_log_files(
     writer: &mut impl Write,
@@ -246,12 +260,16 @@ fn write_log_files(
     snapshot: &StatusSnapshot,
     view: StatusView<'_>,
 ) -> io::Result<()> {
+    let absence = LogAbsenceState {
+        archive: view.archive,
+        job_ended: snapshot.scheduler.terminal,
+    };
     let batch = &snapshot.batch_log;
     if !batch.present
         && !snapshot.services.iter().any(|service| service.present)
         && (!view.details || view.archive)
     {
-        return write_no_logs(writer, style, view.archive, snapshot.scheduler.terminal);
+        return write_no_logs_for_state(writer, style, absence);
     }
     write_section(writer, style, "Logs")?;
     let mut logs = Table::new(vec![
@@ -260,7 +278,7 @@ fn write_log_files(
         Column::new(""),
     ])
     .indent(2);
-    let mut push = |name: Cell, path: &Path, present: bool, age: Option<u64>| {
+    let mut push = |name: Cell, path: &Path, presence: LogFilePresence| {
         let path = view.cwd.map_or_else(
             || path.display().to_string(),
             |cwd| crate::path_util::relative_display_path(path, cwd),
@@ -268,26 +286,25 @@ fn write_log_files(
         logs.push_row(vec![
             name,
             Cell::plain(path),
-            Cell::muted(log_freshness(
-                present,
-                age,
-                view.archive,
-                snapshot.scheduler.terminal,
-            )),
+            Cell::muted(log_freshness(presence, absence)),
         ]);
     };
     push(
         Cell::muted("batch"),
         &batch.path,
-        batch.present,
-        batch.updated_age_seconds,
+        LogFilePresence {
+            present: batch.present,
+            updated_age_seconds: batch.updated_age_seconds,
+        },
     );
     for service in ordered_service_rows(&snapshot.record, &snapshot.services) {
         push(
             Cell::plain(service.service_name.as_str()),
             &service.path,
-            service.present,
-            service.updated_age_seconds,
+            LogFilePresence {
+                present: service.present,
+                updated_age_seconds: service.updated_age_seconds,
+            },
         );
     }
     logs.write(writer, style)
@@ -300,9 +317,17 @@ pub(crate) fn write_no_logs(
     archive: bool,
     job_ended: bool,
 ) -> io::Result<()> {
-    let text = if archive {
+    write_no_logs_for_state(writer, style, LogAbsenceState { archive, job_ended })
+}
+
+fn write_no_logs_for_state(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    absence: LogAbsenceState,
+) -> io::Result<()> {
+    let text = if absence.archive {
         "not part of this export (add them with `jobs export --include-logs`)"
-    } else if job_ended {
+    } else if absence.job_ended {
         "none found"
     } else {
         "none yet"
@@ -312,17 +337,12 @@ pub(crate) fn write_no_logs(
 }
 
 /// Human freshness of a log file: `updated 3m ago`, or why it is missing.
-fn log_freshness(
-    present: bool,
-    updated_age_seconds: Option<u64>,
-    archive: bool,
-    job_ended: bool,
-) -> String {
-    match (present, updated_age_seconds) {
+fn log_freshness(presence: LogFilePresence, absence: LogAbsenceState) -> String {
+    match (presence.present, presence.updated_age_seconds) {
         (true, Some(seconds)) => format!("updated {}", format_age_seconds(seconds)),
         (true, None) => "present".to_string(),
-        (false, _) if archive => "not exported".to_string(),
-        (false, _) if job_ended => "not found".to_string(),
+        (false, _) if absence.archive => "not exported".to_string(),
+        (false, _) if absence.job_ended => "not found".to_string(),
         (false, _) => "not created yet".to_string(),
     }
 }
@@ -1150,43 +1170,34 @@ pub(super) fn write_events_report(
             if let Some(offset) = ev.log_offset {
                 parts.push(format!("log_offset={offset}"));
             }
-            format!("  [{}]", parts.join(" "))
+            format!("[{}]", parts.join(" "))
         } else {
             String::new()
         };
         rows.push((rel, clock, delta, desc, meta));
     }
-    let rel_w = rows.iter().map(|r| r.0.len()).max().unwrap_or(5);
-    let delta_w = rows.iter().map(|r| r.2.len()).max().unwrap_or(0);
-    for (rel, clock, delta, desc, meta) in rows {
-        if delta_w > 0 {
-            let delta_cell = if delta.is_empty() {
-                " ".repeat(delta_w)
-            } else {
-                style.muted(&format!("{delta:>delta_w$}"))
-            };
-            writeln!(
-                writer,
-                "  {:>rel_w$}  {}  {}  {}{}",
-                rel,
-                style.muted(&clock),
-                delta_cell,
-                desc,
-                style.muted(&meta),
-                rel_w = rel_w,
-            )?;
-        } else {
-            writeln!(
-                writer,
-                "  {:>rel_w$}  {}  {}{}",
-                rel,
-                style.muted(&clock),
-                desc,
-                style.muted(&meta),
-                rel_w = rel_w,
-            )?;
-        }
+    let has_delta = rows.iter().any(|(_, _, delta, _, _)| !delta.is_empty());
+    let mut columns = vec![Column::new("").right(), Column::new("")];
+    if has_delta {
+        columns.push(Column::new("").right());
     }
+    columns.push(Column::new(""));
+    if verbose {
+        columns.push(Column::new(""));
+    }
+    let mut table = Table::new(columns).indent(2);
+    for (rel, clock, delta, desc, meta) in rows {
+        let mut cells = vec![Cell::plain(rel), Cell::muted(clock)];
+        if has_delta {
+            cells.push(Cell::muted(delta));
+        }
+        cells.push(Cell::plain(desc));
+        if verbose {
+            cells.push(Cell::muted(meta));
+        }
+        table.push_row(cells);
+    }
+    table.write(writer, style)?;
     if report.truncated {
         writeln!(
             writer,

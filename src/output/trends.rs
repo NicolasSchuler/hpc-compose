@@ -8,8 +8,12 @@ use hpc_compose::job::{AllocationEvidence, JobTrendEntry, JobTrendSparkline, Job
 use hpc_compose::term::StyleContext;
 use unicode_width::UnicodeWidthStr;
 
-use super::layout::{PLACEHOLDER, escape_md_cell, write_empty_state, write_section};
+use super::layout::{
+    PLACEHOLDER, csv_row_minimal, escape_md_cell, format_compact_number, format_resource_hours,
+    sanitize_inline, write_empty_state, write_kv_block, write_section,
+};
 use super::table::{Cell, Column, Shrink, Table};
+use crate::domain::format_energy_wh;
 use crate::insight::run_telemetry::format_mib_as_gib;
 use crate::time_util::format_duration_human;
 
@@ -336,6 +340,105 @@ fn format_sparkline_range(spark: &JobTrendSparkline, style: &StyleContext) -> St
     format!("[{low}{separator}{high}]")
 }
 
+struct TrendRunsTableSpec<'a> {
+    show_git: bool,
+    show_wall: bool,
+    show_gpu: bool,
+    show_vram: bool,
+    show_energy: bool,
+    show_changes: bool,
+    selected_app_metrics: &'a [String],
+}
+
+impl<'a> TrendRunsTableSpec<'a> {
+    fn new(visible_columns: &BTreeSet<String>, selected_app_metrics: &'a [String]) -> Self {
+        Self {
+            show_git: visible_columns.contains("git"),
+            show_wall: visible_columns.contains("wall"),
+            show_gpu: visible_columns.contains("gpu_util"),
+            show_vram: visible_columns.contains("vram"),
+            show_energy: visible_columns.contains("energy"),
+            show_changes: visible_columns.contains("changes_vs_prev"),
+            selected_app_metrics,
+        }
+    }
+
+    fn project_extra_cells(&self, run: &JobTrendEntry, unicode: bool) -> Vec<String> {
+        let mut cells = Vec::new();
+        if self.show_git {
+            let git_str = match run.git_sha.as_deref() {
+                Some(sha) => {
+                    let short: String = sha.chars().take(7).collect();
+                    if run.git_dirty == Some(true) {
+                        format!("{short}*")
+                    } else {
+                        short
+                    }
+                }
+                None => PLACEHOLDER.to_string(),
+            };
+            cells.push(git_str);
+        }
+        if self.show_wall {
+            cells.push(
+                run.wall_seconds
+                    .map(format_duration_human)
+                    .unwrap_or_else(|| PLACEHOLDER.to_string()),
+            );
+        }
+        if self.show_gpu {
+            cells.push(
+                run.gpu_util_mean_pct
+                    .map(|v| format!("{v:.1}%"))
+                    .unwrap_or_else(|| PLACEHOLDER.to_string()),
+            );
+        }
+        if self.show_vram {
+            cells.push(
+                run.peak_gpu_memory_mib
+                    .map(|mib| format!("{} GiB", format_mib_as_gib(mib as f64, 1)))
+                    .unwrap_or_else(|| PLACEHOLDER.to_string()),
+            );
+        }
+        if self.show_energy {
+            let energy_str = match (run.gpu_energy_wh, run.gpu_energy_evidence) {
+                (Some(_), Some(AllocationEvidence::PartialNodeScope)) => PLACEHOLDER.to_string(),
+                (Some(wh), Some(AllocationEvidence::LowerBound)) => {
+                    let prefix = if unicode { "≥ " } else { ">= " };
+                    format!("{prefix}{}", format_energy_wh(wh))
+                }
+                (Some(wh), _) => format_energy_wh(wh),
+                (None, _) => PLACEHOLDER.to_string(),
+            };
+            cells.push(energy_str);
+        }
+        for metric_name in self.selected_app_metrics {
+            cells.push(
+                run.app_metrics
+                    .get(metric_name)
+                    .map(|m| format_app_metric_display(m.last, m.unit.as_deref()))
+                    .unwrap_or_else(|| PLACEHOLDER.to_string()),
+            );
+        }
+        if self.show_changes {
+            let changes_str = if run.config_changes_vs_prev.is_empty() {
+                PLACEHOLDER.to_string()
+            } else {
+                let mut joined = run.config_changes_vs_prev.join(", ");
+                let extra = run
+                    .config_change_count
+                    .saturating_sub(run.config_changes_vs_prev.len());
+                if extra > 0 {
+                    let _ = write!(joined, " (+{extra} more)");
+                }
+                joined
+            };
+            cells.push(changes_str);
+        }
+        cells
+    }
+}
+
 fn write_runs_table(
     out: &mut impl Write,
     style: &StyleContext,
@@ -343,33 +446,28 @@ fn write_runs_table(
     selected_app_metrics: &[String],
     visible_columns: &BTreeSet<String>,
 ) -> io::Result<()> {
-    let show_git = visible_columns.contains("git");
-    let show_wall = visible_columns.contains("wall");
-    let show_gpu = visible_columns.contains("gpu_util");
-    let show_vram = visible_columns.contains("vram");
-    let show_energy = visible_columns.contains("energy");
-    let show_changes = visible_columns.contains("changes_vs_prev");
+    let spec = TrendRunsTableSpec::new(visible_columns, selected_app_metrics);
 
     let mut columns = vec![Column::new("JOB"), Column::new("STATE")];
-    if show_git {
+    if spec.show_git {
         columns.push(Column::new("GIT"));
     }
-    if show_wall {
+    if spec.show_wall {
         columns.push(Column::new("WALL").right());
     }
-    if show_gpu {
+    if spec.show_gpu {
         columns.push(Column::new("GPU%").right());
     }
-    if show_vram {
+    if spec.show_vram {
         columns.push(Column::new("VRAM").right());
     }
-    if show_energy {
+    if spec.show_energy {
         columns.push(Column::new("ENERGY").right());
     }
-    for name in selected_app_metrics {
+    for name in spec.selected_app_metrics {
         columns.push(Column::new(name).right().shrink(Shrink::End));
     }
-    if show_changes {
+    if spec.show_changes {
         columns.push(Column::new("CHANGES VS PREV").shrink(Shrink::End));
     }
 
@@ -383,76 +481,11 @@ fn write_runs_table(
             Cell::scheduler_state(&run.state)
         };
         let mut row = vec![Cell::plain(&run.job_id), state_cell];
-        if show_git {
-            let git_str = match run.git_sha.as_deref() {
-                Some(sha) => {
-                    let short: String = sha.chars().take(7).collect();
-                    if run.git_dirty == Some(true) {
-                        format!("{short}*")
-                    } else {
-                        short
-                    }
-                }
-                None => PLACEHOLDER.to_string(),
-            };
-            row.push(Cell::plain(git_str));
-        }
-        if show_wall {
-            let wall_str = run
-                .wall_seconds
-                .map(format_duration_human)
-                .unwrap_or_else(|| PLACEHOLDER.to_string());
-            row.push(Cell::plain(wall_str));
-        }
-        if show_gpu {
-            let gpu_str = run
-                .gpu_util_mean_pct
-                .map(|v| format!("{v:.1}%"))
-                .unwrap_or_else(|| PLACEHOLDER.to_string());
-            row.push(Cell::plain(gpu_str));
-        }
-        if show_vram {
-            let vram_str = run
-                .peak_gpu_memory_mib
-                .map(|mib| format!("{} GiB", format_mib_as_gib(mib as f64, 1)))
-                .unwrap_or_else(|| PLACEHOLDER.to_string());
-            row.push(Cell::plain(vram_str));
-        }
-        if show_energy {
-            let energy_str = match (run.gpu_energy_wh, run.gpu_energy_evidence) {
-                (Some(_), Some(AllocationEvidence::PartialNodeScope)) => PLACEHOLDER.to_string(),
-                (Some(wh), Some(AllocationEvidence::LowerBound)) => {
-                    let prefix = if style.unicode() { "≥ " } else { ">= " };
-                    format!("{prefix}{}", format_wh_compact(wh))
-                }
-                (Some(wh), _) => format_wh_compact(wh),
-                (None, _) => PLACEHOLDER.to_string(),
-            };
-            row.push(Cell::plain(energy_str));
-        }
-        for metric_name in selected_app_metrics {
-            let val_s = run
-                .app_metrics
-                .get(metric_name)
-                .map(|m| format_app_metric_display(m.last, m.unit.as_deref()))
-                .unwrap_or_else(|| PLACEHOLDER.to_string());
-            row.push(Cell::plain(val_s));
-        }
-        if show_changes {
-            let changes_str = if run.config_changes_vs_prev.is_empty() {
-                PLACEHOLDER.to_string()
-            } else {
-                let mut joined = run.config_changes_vs_prev.join(", ");
-                let extra = run
-                    .config_change_count
-                    .saturating_sub(run.config_changes_vs_prev.len());
-                if extra > 0 {
-                    let _ = write!(joined, " (+{extra} more)");
-                }
-                joined
-            };
-            row.push(Cell::plain(changes_str));
-        }
+        row.extend(
+            spec.project_extra_cells(run, style.unicode())
+                .into_iter()
+                .map(Cell::plain),
+        );
         table.push_row(row);
     }
 
@@ -478,42 +511,28 @@ fn write_totals_section(
     };
     write_section(out, style, &heading)?;
     let run_noun = if totals.runs == 1 { "run" } else { "runs" };
-    writeln!(
-        out,
-        "  Runs:       {} {} ({} completed, {} failed)",
-        totals.runs, run_noun, totals.completed_runs, totals.failed_runs
-    )?;
-    writeln!(
-        out,
-        "  Wall time:  {}",
-        format_duration_human(totals.wall_seconds_total)
-    )?;
-    writeln!(out, "  GPU hours:  {}", format_totals_gpu_hours(report))?;
-    writeln!(
-        out,
-        "  GPU energy: {}",
-        format_totals_energy(report, style.unicode())
-    )?;
+    let pairs = [
+        (
+            "Runs",
+            format!(
+                "{} {} ({} completed, {} failed)",
+                totals.runs, run_noun, totals.completed_runs, totals.failed_runs
+            ),
+        ),
+        (
+            "Wall time",
+            format_duration_human(totals.wall_seconds_total),
+        ),
+        ("GPU hours", format_totals_gpu_hours(report)),
+        ("GPU energy", format_totals_energy(report, style.unicode())),
+    ];
+    write_kv_block(out, style, 2, &pairs)?;
     writeln!(
         out,
         "  {}",
         style.muted(&format!("Scope: {}", sanitize_inline(&totals.scope_note)))
     )?;
     Ok(())
-}
-
-fn format_gpu_hours_value(hours: f64) -> String {
-    if !hours.is_finite() || hours < 0.0 {
-        return PLACEHOLDER.to_string();
-    }
-    let abs = hours.abs();
-    if abs >= 100.0 {
-        format!("{abs:.0} GPU-h")
-    } else if abs >= 10.0 {
-        format!("{abs:.1} GPU-h")
-    } else {
-        format!("{abs:.2} GPU-h")
-    }
 }
 
 fn format_totals_gpu_hours(report: &JobTrendsReport) -> String {
@@ -533,15 +552,15 @@ fn format_totals_gpu_hours(report: &JobTrendsReport) -> String {
             };
             format!(
                 "{} allocated, {} used{coverage}",
-                format_gpu_hours_value(alloc),
-                format_gpu_hours_value(used)
+                format_resource_hours(alloc, "GPU-h"),
+                format_resource_hours(used, "GPU-h")
             )
         }
         (Some(alloc), None) => format!(
             "{} allocated (active GPU usage unmeasured)",
-            format_gpu_hours_value(alloc)
+            format_resource_hours(alloc, "GPU-h")
         ),
-        (None, Some(used)) => format!("{} used", format_gpu_hours_value(used)),
+        (None, Some(used)) => format!("{} used", format_resource_hours(used, "GPU-h")),
         (None, None) => PLACEHOLDER.to_string(),
     }
 }
@@ -560,7 +579,7 @@ fn format_totals_energy(report: &JobTrendsReport, unicode: bool) -> String {
             };
             format!(
                 "{prefix}{} (energy measured for {} of {} {run_noun})",
-                format_wh_compact(wh),
+                format_energy_wh(wh),
                 totals.energy_measured_runs,
                 totals.runs
             )
@@ -711,40 +730,35 @@ fn write_runs_markdown_table(
     selected_app_metrics: &[String],
     visible_columns: &BTreeSet<String>,
 ) -> io::Result<()> {
-    let show_git = visible_columns.contains("git");
-    let show_wall = visible_columns.contains("wall");
-    let show_gpu = visible_columns.contains("gpu_util");
-    let show_vram = visible_columns.contains("vram");
-    let show_energy = visible_columns.contains("energy");
-    let show_changes = visible_columns.contains("changes_vs_prev");
+    let spec = TrendRunsTableSpec::new(visible_columns, selected_app_metrics);
 
     let mut headers: Vec<String> = vec!["Job".to_string(), "State".to_string()];
     let mut aligns: Vec<&str> = vec!["---", "---"];
-    if show_git {
+    if spec.show_git {
         headers.push("Git".to_string());
         aligns.push("---");
     }
-    if show_wall {
+    if spec.show_wall {
         headers.push("Wall".to_string());
         aligns.push("---:");
     }
-    if show_gpu {
+    if spec.show_gpu {
         headers.push("GPU%".to_string());
         aligns.push("---:");
     }
-    if show_vram {
+    if spec.show_vram {
         headers.push("VRAM".to_string());
         aligns.push("---:");
     }
-    if show_energy {
+    if spec.show_energy {
         headers.push("Energy".to_string());
         aligns.push("---:");
     }
-    for metric_name in selected_app_metrics {
+    for metric_name in spec.selected_app_metrics {
         headers.push(escape_md_cell(metric_name));
         aligns.push("---:");
     }
-    if show_changes {
+    if spec.show_changes {
         headers.push("Changes vs prev".to_string());
         aligns.push("---");
     }
@@ -754,82 +768,18 @@ fn write_runs_markdown_table(
 
     for run in runs {
         let mut cells: Vec<String> = vec![escape_md_cell(&run.job_id), escape_md_cell(&run.state)];
-        if show_git {
-            let git_str = match run.git_sha.as_deref() {
-                Some(sha) => {
-                    let short: String = sha.chars().take(7).collect();
-                    if run.git_dirty == Some(true) {
-                        format!("{short}*")
-                    } else {
-                        short
-                    }
-                }
-                None => PLACEHOLDER.to_string(),
-            };
-            cells.push(escape_md_cell(&git_str));
-        }
-        if show_wall {
-            let wall_str = run
-                .wall_seconds
-                .map(format_duration_human)
-                .unwrap_or_else(|| PLACEHOLDER.to_string());
-            cells.push(escape_md_cell(&wall_str));
-        }
-        if show_gpu {
-            let gpu_str = run
-                .gpu_util_mean_pct
-                .map(|v| format!("{v:.1}%"))
-                .unwrap_or_else(|| PLACEHOLDER.to_string());
-            cells.push(escape_md_cell(&gpu_str));
-        }
-        if show_vram {
-            let vram_str = run
-                .peak_gpu_memory_mib
-                .map(|mib| format!("{} GiB", format_mib_as_gib(mib as f64, 1)))
-                .unwrap_or_else(|| PLACEHOLDER.to_string());
-            cells.push(escape_md_cell(&vram_str));
-        }
-        if show_energy {
-            let energy_str = match (run.gpu_energy_wh, run.gpu_energy_evidence) {
-                (Some(_), Some(AllocationEvidence::PartialNodeScope)) => PLACEHOLDER.to_string(),
-                (Some(wh), Some(AllocationEvidence::LowerBound)) => {
-                    format!("≥ {}", format_wh_compact(wh))
-                }
-                (Some(wh), _) => format_wh_compact(wh),
-                (None, _) => PLACEHOLDER.to_string(),
-            };
-            cells.push(escape_md_cell(&energy_str));
-        }
-        for metric_name in selected_app_metrics {
-            let val_s = run
-                .app_metrics
-                .get(metric_name)
-                .map(|m| format_app_metric_display(m.last, m.unit.as_deref()))
-                .unwrap_or_else(|| PLACEHOLDER.to_string());
-            cells.push(escape_md_cell(&val_s));
-        }
-        if show_changes {
-            let changes_str = if run.config_changes_vs_prev.is_empty() {
-                PLACEHOLDER.to_string()
-            } else {
-                let mut joined = run.config_changes_vs_prev.join(", ");
-                let extra = run
-                    .config_change_count
-                    .saturating_sub(run.config_changes_vs_prev.len());
-                if extra > 0 {
-                    let _ = write!(joined, " (+{extra} more)");
-                }
-                joined
-            };
-            cells.push(escape_md_cell(&changes_str));
-        }
+        cells.extend(
+            spec.project_extra_cells(run, true)
+                .into_iter()
+                .map(|cell| escape_md_cell(&cell)),
+        );
         writeln!(out, "| {} |", cells.join(" | "))?;
     }
     Ok(())
 }
 
 fn format_app_metric_display(value: f64, unit: Option<&str>) -> String {
-    let num = format_compact_metric(value);
+    let num = format_compact_number(value);
     match unit.map(str::trim).filter(|u| !u.is_empty()) {
         Some("%") => format!("{num}%"),
         Some(u) if u.eq_ignore_ascii_case("ratio") => num,
@@ -858,7 +808,7 @@ pub(crate) fn job_trends_csv(report: &JobTrendsReport) -> String {
         header.push(format!("app:{metric}"));
     }
     header.push("changes_vs_prev".to_string());
-    out.push_str(&csv_row(&header));
+    out.push_str(&csv_row_minimal(&header));
     out.push('\n');
 
     for run in &report.runs {
@@ -898,43 +848,8 @@ pub(crate) fn job_trends_csv(report: &JobTrendsReport) -> String {
             );
         }
         fields.push(run.config_changes_vs_prev.join("; "));
-        out.push_str(&csv_row(&fields));
+        out.push_str(&csv_row_minimal(&fields));
         out.push('\n');
-    }
-    out
-}
-
-fn format_wh_compact(wh: f64) -> String {
-    if wh >= 1000.0 {
-        format!("{:.2} kWh", wh / 1000.0)
-    } else if wh >= 100.0 {
-        format!("{wh:.0} Wh")
-    } else if wh >= 10.0 {
-        format!("{wh:.1} Wh")
-    } else {
-        format!("{wh:.2} Wh")
-    }
-}
-
-fn format_compact_metric(value: f64) -> String {
-    let abs = value.abs();
-    if abs >= 100.0 {
-        format!("{value:.1}")
-    } else if abs >= 10.0 || abs == 0.0 {
-        format!("{value:.2}")
-    } else {
-        format!("{value:.3}")
-    }
-}
-
-fn sanitize_inline(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if matches!(ch, '\n' | '\r' | '\t') {
-            out.push(' ');
-        } else if !ch.is_control() {
-            out.push(ch);
-        }
     }
     out
 }
@@ -955,7 +870,7 @@ fn format_sparkline_value(spark: &JobTrendSparkline, style: &StyleContext) -> St
 fn format_metric_value(spark: &JobTrendSparkline, value: f64) -> String {
     match spark.name.as_str() {
         "wall_seconds" => format_duration_human(value.max(0.0).round() as u64),
-        "gpu_energy_wh" => format_wh_compact(value),
+        "gpu_energy_wh" => format_energy_wh(value),
         "peak_gpu_memory_gib" => format!("{} GiB", format_mib_as_gib(value * 1024.0, 1)),
         _ => format_app_metric_display(value, spark.unit.as_deref()),
     }
@@ -987,20 +902,6 @@ fn format_sparkline_delta(spark: &JobTrendSparkline, style: &StyleContext) -> St
         }
         _ => style.muted(&text),
     }
-}
-
-fn csv_row(fields: &[String]) -> String {
-    fields
-        .iter()
-        .map(|f| {
-            if f.contains([',', '"', '\n', '\r']) {
-                format!("\"{}\"", f.replace('"', "\"\""))
-            } else {
-                f.clone()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 #[cfg(test)]
@@ -1086,7 +987,7 @@ mod tests {
         assert_eq!(range(&wall).0, "[45s–2m 05s]");
         // Units that differ are both stated; negative ends never join a dash.
         let energy = spark("gpu_energy_wh", None, &[Some(900.0), Some(1200.0)]);
-        assert_eq!(range(&energy).0, "[900 Wh–1.20 kWh]");
+        assert_eq!(range(&energy).0, "[900.0 Wh–1.20 kWh]");
         let loss = spark("loss", None, &[Some(-2.0), Some(-1.0)]);
         assert_eq!(range(&loss).0, "[-2.000 to -1.000]");
         // One value has no range.
@@ -1399,7 +1300,7 @@ mod tests {
             "special markdown chars and newline in changes escaped:\n{md}"
         );
         assert!(
-            md.contains("| ≥ 200 Wh |"),
+            md.contains("| ≥ 200.0 Wh |"),
             "lower-bound energy preserved:\n{md}"
         );
     }

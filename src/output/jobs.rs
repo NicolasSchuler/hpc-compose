@@ -10,15 +10,26 @@ use hpc_compose::job::{
 };
 use hpc_compose::term::{self, StyleContext};
 
+use crate::domain::format_energy_wh;
 use crate::insight::run_telemetry::format_mib_as_gib;
 use crate::memory::format_binary_bytes;
 use crate::time_util::{format_duration_human, format_gpu_time};
 
 use super::common::yes_no;
 use super::layout::{
-    PLACEHOLDER, escape_md_cell, format_age_seconds, write_empty_state, write_section,
+    PLACEHOLDER, csv_field_quoted, escape_md_cell, format_age_seconds, format_compact_number,
+    sanitize_inline, write_empty_state, write_section,
 };
 use super::table::{Cell, Column, Shrink, Table};
+
+/// Typed parameters for rendering a tracked-job inventory table.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InventoryView<'a> {
+    pub(crate) report: &'a JobInventoryScan,
+    pub(crate) disk_usage: bool,
+    pub(crate) lineage: bool,
+    pub(crate) total_jobs: usize,
+}
 
 pub(crate) fn resolve_diff_matrix_format(format: Option<CsvOutputFormat>) -> CsvOutputFormat {
     format.unwrap_or(CsvOutputFormat::Text)
@@ -39,13 +50,15 @@ pub(crate) fn print_job_inventory_scan_with_total(
     lineage: bool,
     total_jobs: usize,
 ) -> io::Result<()> {
-    write_job_inventory_scan_with_total(
+    write_job_inventory_scan(
         &mut io::stdout(),
         &StyleContext::stdout(),
-        report,
-        disk_usage,
-        lineage,
-        total_jobs,
+        &InventoryView {
+            report,
+            disk_usage,
+            lineage,
+            total_jobs,
+        },
     )
 }
 
@@ -88,26 +101,6 @@ pub(super) fn lineage_relation_label(relation: hpc_compose::job::LineageRelation
         hpc_compose::job::LineageRelation::Rerun => "rerun",
         hpc_compose::job::LineageRelation::Derived => "derived",
     }
-}
-
-pub(super) fn format_wh_human(wh: f64) -> String {
-    if !wh.is_finite() {
-        return PLACEHOLDER.to_string();
-    }
-    if wh >= 1000.0 {
-        format!("{:.2} kWh", wh / 1000.0)
-    } else if wh >= 100.0 {
-        format!("{wh:.0} Wh")
-    } else if wh >= 1.0 {
-        format!("{wh:.1} Wh")
-    } else {
-        format!("{wh:.2} Wh")
-    }
-}
-
-pub(crate) fn csv_field(value: &str) -> String {
-    let escaped = value.replace('"', "\"\"");
-    format!("\"{escaped}\"")
 }
 
 fn inventory_display_name(job: &hpc_compose::job::JobInventoryEntry) -> String {
@@ -155,32 +148,12 @@ fn inventory_wall_display(job: &hpc_compose::job::JobInventoryEntry) -> String {
     }
 }
 
-#[cfg(test)]
 pub(super) fn write_job_inventory_scan(
     writer: &mut impl Write,
     style: &StyleContext,
-    report: &JobInventoryScan,
-    disk_usage: bool,
-    lineage: bool,
+    view: &InventoryView<'_>,
 ) -> io::Result<()> {
-    write_job_inventory_scan_with_total(
-        writer,
-        style,
-        report,
-        disk_usage,
-        lineage,
-        report.jobs.len(),
-    )
-}
-
-pub(super) fn write_job_inventory_scan_with_total(
-    writer: &mut impl Write,
-    style: &StyleContext,
-    report: &JobInventoryScan,
-    disk_usage: bool,
-    lineage: bool,
-    total_jobs: usize,
-) -> io::Result<()> {
+    let report = view.report;
     writeln!(
         writer,
         "{} {}",
@@ -205,10 +178,10 @@ pub(super) fn write_job_inventory_scan_with_total(
         Column::new("wall").right(),
         Column::new("dir").shrink(Shrink::Middle),
     ];
-    if lineage {
+    if view.lineage {
         columns.push(Column::new("lineage"));
     }
-    if disk_usage {
+    if view.disk_usage {
         columns.push(Column::new("disk").right());
     }
     // `latest` marks the job other commands use when no --job-id is given.
@@ -234,7 +207,7 @@ pub(super) fn write_job_inventory_scan_with_total(
             wall_cell,
             Cell::muted(dir),
         ];
-        if lineage {
+        if view.lineage {
             let cell = match &job.lineage {
                 Some(edge) => Cell::plain(format!(
                     "{} <- {} (root {})",
@@ -246,7 +219,7 @@ pub(super) fn write_job_inventory_scan_with_total(
             };
             row.push(cell);
         }
-        if disk_usage {
+        if view.disk_usage {
             row.push(Cell::plain(format_binary_bytes(
                 job.disk_usage_bytes.unwrap_or(0),
             )));
@@ -255,14 +228,15 @@ pub(super) fn write_job_inventory_scan_with_total(
         table.push_row(row);
     }
     table.write(writer, style)?;
-    if total_jobs > report.jobs.len() {
+    if view.total_jobs > report.jobs.len() {
         writeln!(writer)?;
         writeln!(
             writer,
             "{}",
             style.muted(&format!(
-                "Showing {} of {total_jobs} tracked jobs (newest first). Pass --all or --limit N to view more.",
-                report.jobs.len()
+                "Showing {} of {} tracked jobs (newest first). Pass --all or --limit N to view more.",
+                report.jobs.len(),
+                view.total_jobs
             ))
         )?;
     }
@@ -403,31 +377,16 @@ const DIFF_CONFIG_TEXT_CAP: usize = 25;
 /// Display value for a field that is absent on one side of a diff.
 const DIFF_MISSING: &str = "<missing>";
 
-pub(super) fn write_job_diff_report(
-    writer: &mut impl Write,
-    style: &StyleContext,
+struct DiffChangesView<'a> {
+    noun: &'a str,
+    changes: &'a [JobDiffChange],
+    cap: usize,
+    detail_flag: &'a str,
+}
+
+fn pairwise_diff_sections(
     report: &JobDiffReport,
-) -> io::Result<()> {
-    writeln!(
-        writer,
-        "{} {} -> {}",
-        style.heading("Comparing jobs"),
-        style.heading(&report.left.job_id),
-        style.heading(&report.right.job_id)
-    )?;
-    write_section(writer, style, "Exit status")?;
-    write_diff_changes(
-        writer,
-        style,
-        "exit status",
-        &report.outcome_changes,
-        usize::MAX,
-        "--format json",
-    )?;
-    if !report.metric_changes.is_empty() {
-        write_section(writer, style, "Metrics")?;
-        write_diff_metric_changes(writer, style, &report.metric_changes)?;
-    }
+) -> Vec<(&'static str, &'static str, &[JobDiffChange], usize)> {
     let mut sections: Vec<(&str, &str, &[JobDiffChange], usize)> = vec![(
         "Provenance",
         "provenance",
@@ -449,35 +408,63 @@ pub(super) fn write_job_diff_report(
         &report.config_changes,
         DIFF_CONFIG_TEXT_CAP,
     ));
-    for (title, noun, changes, cap) in sections {
-        write_section(writer, style, title)?;
-        write_diff_changes(writer, style, noun, changes, cap, "--format json")?;
-    }
-    write_report_notes(writer, style, &report.notes)
+    sections
 }
 
-fn format_compact_number(value: f64) -> String {
-    let abs = value.abs();
-    if abs >= 100.0 {
-        format!("{value:.1}")
-    } else if abs >= 10.0 || abs == 0.0 {
-        format!("{value:.2}")
-    } else {
-        format!("{value:.3}")
+pub(super) fn write_job_diff_report(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    report: &JobDiffReport,
+) -> io::Result<()> {
+    writeln!(
+        writer,
+        "{} {} -> {}",
+        style.heading("Comparing jobs"),
+        style.heading(&report.left.job_id),
+        style.heading(&report.right.job_id)
+    )?;
+    write_section(writer, style, "Exit status")?;
+    write_diff_changes(
+        writer,
+        style,
+        &DiffChangesView {
+            noun: "exit status",
+            changes: &report.outcome_changes,
+            cap: usize::MAX,
+            detail_flag: "--format json",
+        },
+    )?;
+    if !report.metric_changes.is_empty() {
+        write_section(writer, style, "Metrics")?;
+        write_diff_metric_changes(writer, style, &report.metric_changes)?;
     }
+    for (title, noun, changes, cap) in pairwise_diff_sections(report) {
+        write_section(writer, style, title)?;
+        write_diff_changes(
+            writer,
+            style,
+            &DiffChangesView {
+                noun,
+                changes,
+                cap,
+                detail_flag: "--format json",
+            },
+        )?;
+    }
+    write_report_notes(writer, style, &report.notes)
 }
 
 fn format_diff_metric_value(
     metric: &JobDiffMetricChange,
     value: Option<f64>,
     lower_bound: bool,
-    style: &StyleContext,
+    unicode: bool,
 ) -> String {
     let Some(v) = value.filter(|v| v.is_finite()) else {
         return PLACEHOLDER.to_string();
     };
     let prefix = if lower_bound {
-        if style.unicode() { "≥ " } else { ">= " }
+        if unicode { "≥ " } else { ">= " }
     } else {
         ""
     };
@@ -486,7 +473,7 @@ fn format_diff_metric_value(
             format!("{}s", format_compact_number(v))
         }
         Some("s") => format_duration_human(v.max(0.0).round() as u64),
-        Some("Wh") => format_wh_human(v),
+        Some("Wh") => format_energy_wh(v),
         Some("%") => format!("{v:.1}%"),
         Some("GPU-s") => format_gpu_time(v),
         Some("MiB") => format!("{} GiB", format_mib_as_gib(v, 1)),
@@ -497,31 +484,68 @@ fn format_diff_metric_value(
     format!("{prefix}{formatted}")
 }
 
-fn format_diff_metric_delta(metric: &JobDiffMetricChange, style: &StyleContext) -> String {
+struct MetricDeltaDisplay {
+    text: String,
+    muted: bool,
+}
+
+fn project_diff_metric_delta(metric: &JobDiffMetricChange) -> Option<MetricDeltaDisplay> {
     if let Some(reason) = metric.not_comparable_reason.as_deref() {
-        return style.muted(&format!("(not comparable: {reason})"));
+        return Some(MetricDeltaDisplay {
+            text: format!("(not comparable: {reason})"),
+            muted: true,
+        });
     }
     if metric.unit.as_deref() == Some("%") {
-        if let Some(d) = metric.delta.filter(|d| d.is_finite()) {
-            if d.abs() < 0.05 {
-                return style.muted("(0.0 percentage points)");
-            }
-            let sign = if d > 0.0 { "+" } else { "" };
-            return format!("({sign}{d:.1} percentage points)");
+        let d = metric.delta.filter(|d| d.is_finite())?;
+        if d.abs() < 0.05 {
+            return Some(MetricDeltaDisplay {
+                text: "(0.0 percentage points)".to_string(),
+                muted: true,
+            });
         }
-        return String::new();
+        let sign = if d > 0.0 { "+" } else { "" };
+        return Some(MetricDeltaDisplay {
+            text: format!("({sign}{d:.1} percentage points)"),
+            muted: false,
+        });
     }
-    if let Some(dp) = metric.delta_pct.filter(|d| d.is_finite()) {
-        if dp.abs() < 0.05 {
-            return style.muted("(0%)");
-        }
-        let sign = if dp > 0.0 { "+" } else { "" };
-        if dp.abs() >= 10.0 {
-            return format!("({sign}{dp:.0}%)");
-        }
-        return format!("({sign}{dp:.1}%)");
+    let dp = metric.delta_pct.filter(|d| d.is_finite())?;
+    if dp.abs() < 0.05 {
+        return Some(MetricDeltaDisplay {
+            text: "(0%)".to_string(),
+            muted: true,
+        });
     }
-    String::new()
+    let sign = if dp > 0.0 { "+" } else { "" };
+    let text = if dp.abs() >= 10.0 {
+        format!("({sign}{dp:.0}%)")
+    } else {
+        format!("({sign}{dp:.1}%)")
+    };
+    Some(MetricDeltaDisplay { text, muted: false })
+}
+
+struct ProjectedDiffMetricRow {
+    label: String,
+    left: String,
+    right: String,
+    delta: Option<MetricDeltaDisplay>,
+}
+
+fn project_diff_metric_rows(
+    changes: &[JobDiffMetricChange],
+    unicode: bool,
+) -> Vec<ProjectedDiffMetricRow> {
+    changes
+        .iter()
+        .map(|m| ProjectedDiffMetricRow {
+            label: m.label.clone(),
+            left: format_diff_metric_value(m, m.left, m.left_lower_bound, unicode),
+            right: format_diff_metric_value(m, m.right, m.right_lower_bound, unicode),
+            delta: project_diff_metric_delta(m),
+        })
+        .collect()
 }
 
 fn write_diff_metric_changes(
@@ -529,59 +553,40 @@ fn write_diff_metric_changes(
     style: &StyleContext,
     changes: &[JobDiffMetricChange],
 ) -> io::Result<()> {
-    let label_width = changes
+    let rows = project_diff_metric_rows(changes, style.unicode());
+    let has_delta = rows.iter().any(|row| row.delta.is_some());
+    let left_width = rows
         .iter()
-        .map(|m| unicode_width::UnicodeWidthStr::width(m.label.as_str()))
+        .map(|row| unicode_width::UnicodeWidthStr::width(row.left.as_str()))
         .max()
         .unwrap_or(0);
-    let pairs: Vec<(String, String, String)> = changes
-        .iter()
-        .map(|m| {
-            let left = format_diff_metric_value(m, m.left, m.left_lower_bound, style);
-            let right = format_diff_metric_value(m, m.right, m.right_lower_bound, style);
-            let delta = format_diff_metric_delta(m, style);
-            (left, right, delta)
-        })
-        .collect();
-    let left_width = pairs
-        .iter()
-        .map(|(l, _, _)| unicode_width::UnicodeWidthStr::width(l.as_str()))
-        .max()
-        .unwrap_or(0);
-    let right_width = pairs
-        .iter()
-        .map(|(_, r, _)| unicode_width::UnicodeWidthStr::width(r.as_str()))
-        .max()
-        .unwrap_or(0);
-    for (metric, (left, right, delta)) in changes.iter().zip(&pairs) {
-        let lpad = label_width - unicode_width::UnicodeWidthStr::width(metric.label.as_str());
-        let left_pad = left_width - unicode_width::UnicodeWidthStr::width(left.as_str());
-        let right_pad = right_width - unicode_width::UnicodeWidthStr::width(right.as_str());
-        if delta.is_empty() {
-            writeln!(
-                writer,
-                "  {}{}  {}{} -> {}",
-                metric.label,
-                " ".repeat(lpad),
-                style.muted(left),
-                " ".repeat(left_pad),
-                right,
-            )?;
-        } else {
-            writeln!(
-                writer,
-                "  {}{}  {}{} -> {}{}  {}",
-                metric.label,
-                " ".repeat(lpad),
-                style.muted(left),
-                " ".repeat(left_pad),
-                right,
-                " ".repeat(right_pad),
-                delta,
-            )?;
-        }
+    let mut columns = vec![Column::new(""), Column::new("")];
+    if has_delta {
+        columns.push(Column::new(""));
     }
-    Ok(())
+    let mut table = Table::new(columns).indent(2);
+    for row in rows {
+        let left_clean = sanitize_inline(&row.left);
+        let right_clean = sanitize_inline(&row.right);
+        let left_pad =
+            left_width.saturating_sub(unicode_width::UnicodeWidthStr::width(left_clean.as_str()));
+        let transition = format!(
+            "{}{} -> {}",
+            style.muted(&left_clean),
+            " ".repeat(left_pad),
+            right_clean,
+        );
+        let mut cells = vec![Cell::plain(row.label), Cell::plain(transition)];
+        if has_delta {
+            cells.push(match row.delta {
+                Some(delta) if delta.muted => Cell::muted(delta.text),
+                Some(delta) => Cell::plain(delta.text),
+                None => Cell::plain(""),
+            });
+        }
+        table.push_row(cells);
+    }
+    table.write(writer, style)
 }
 
 /// Renders a `diff --against-spec` report: what the current compose file's
@@ -615,55 +620,58 @@ pub(super) fn write_spec_diff_report(
         write_diff_changes(
             writer,
             style,
-            "resource",
-            &report.resource_changes,
-            usize::MAX,
-            "--format json",
+            &DiffChangesView {
+                noun: "resource",
+                changes: &report.resource_changes,
+                cap: usize::MAX,
+                detail_flag: "--format json",
+            },
         )?;
         write_section(writer, style, "Config")?;
         write_diff_changes(
             writer,
             style,
-            "config",
-            &report.config_changes,
-            DIFF_CONFIG_TEXT_CAP,
-            "--format json",
+            &DiffChangesView {
+                noun: "config",
+                changes: &report.config_changes,
+                cap: DIFF_CONFIG_TEXT_CAP,
+                detail_flag: "--format json",
+            },
         )?;
     }
     write_report_notes(writer, style, &report.notes)
 }
 
-/// Writes `path  old -> new` rows with the field paths aligned and the old
-/// value muted, or a muted empty state when nothing changed.
+/// Writes `path  old -> new` rows through a headerless table so field paths
+/// align and control characters are sanitized, or a muted empty state when
+/// nothing changed.
 fn write_diff_changes(
     writer: &mut impl Write,
     style: &StyleContext,
-    noun: &str,
-    changes: &[JobDiffChange],
-    cap: usize,
-    detail_flag: &str,
+    view: &DiffChangesView<'_>,
 ) -> io::Result<()> {
-    if changes.is_empty() {
-        return write_empty_state(writer, style, 2, &format!("no {noun} changes"));
+    if view.changes.is_empty() {
+        return write_empty_state(writer, style, 2, &format!("no {} changes", view.noun));
     }
-    let shown = &changes[..changes.len().min(cap)];
-    let path_width = shown
-        .iter()
-        .map(|change| unicode_width::UnicodeWidthStr::width(change.path.as_str()))
-        .max()
-        .unwrap_or(0);
+    let shown = &view.changes[..view.changes.len().min(view.cap)];
+    let mut table = Table::new(vec![Column::new(""), Column::new("")]).indent(2);
     for change in shown {
-        let padding = path_width - unicode_width::UnicodeWidthStr::width(change.path.as_str());
-        writeln!(
-            writer,
-            "  {}{}  {} -> {}",
-            change.path,
-            " ".repeat(padding),
-            style.muted(change.left.as_deref().unwrap_or(DIFF_MISSING)),
-            change.right.as_deref().unwrap_or(DIFF_MISSING)
-        )?;
+        let left = sanitize_inline(change.left.as_deref().unwrap_or(DIFF_MISSING));
+        let right = sanitize_inline(change.right.as_deref().unwrap_or(DIFF_MISSING));
+        table.push_row(vec![
+            Cell::plain(&change.path),
+            Cell::plain(format!("{} -> {}", style.muted(&left), right)),
+        ]);
     }
-    write_truncation_note(writer, style, noun, changes.len(), cap, detail_flag)
+    table.write(writer, style)?;
+    write_truncation_note(
+        writer,
+        style,
+        view.noun,
+        view.changes.len(),
+        view.cap,
+        view.detail_flag,
+    )
 }
 
 fn write_truncation_note(
@@ -704,23 +712,7 @@ pub(super) fn write_report_notes(
     Ok(())
 }
 
-pub(super) fn write_job_matrix_report(
-    writer: &mut impl Write,
-    style: &StyleContext,
-    report: &JobMatrixReport,
-) -> io::Result<()> {
-    writeln!(
-        writer,
-        "{} {}",
-        style.heading(&format!("Comparing {} jobs:", report.runs.len())),
-        report
-            .runs
-            .iter()
-            .map(|run| run.job_id.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    )?;
-
+fn matrix_sections(report: &JobMatrixReport) -> Vec<(&'static str, &'static str, &'static str)> {
     let has_host_rows = report.rows.iter().any(|row| row.section == "host");
     let has_evidence_rows = report.rows.iter().any(|row| row.section == "evidence");
     let has_metrics_rows = report.rows.iter().any(|row| row.section == "metrics");
@@ -743,7 +735,75 @@ pub(super) fn write_job_matrix_report(
     if has_phase_rows {
         sections.push(("phases", "Phases", "phase"));
     }
-    for (section, title, noun) in sections {
+    sections
+}
+
+enum MatrixCellValue {
+    Present(String),
+    Missing,
+}
+
+fn project_matrix_row(
+    report: &JobMatrixReport,
+    section: &str,
+    row: &JobMatrixRow,
+) -> (String, Vec<MatrixCellValue>) {
+    let is_coverage_ratio = row.path == "coverage_ratio" || row.path.ends_with(".coverage_ratio");
+    let label = humanize_matrix_row_label(section, &row.path);
+    let values = row
+        .values
+        .iter()
+        .enumerate()
+        .map(|(col_idx, value)| {
+            let cell_ev = matrix_metric_cell_evidence(report, col_idx, section, &row.path);
+            match value.as_deref() {
+                Some(_) if cell_ev == Some(AllocationEvidence::PartialNodeScope) => {
+                    MatrixCellValue::Missing
+                }
+                Some(value) if is_coverage_ratio => {
+                    if let Ok(ratio) = value.parse::<f64>()
+                        && ratio.is_finite()
+                    {
+                        MatrixCellValue::Present(format!(
+                            "{:.1}%",
+                            (ratio * 100.0).clamp(0.0, 100.0)
+                        ))
+                    } else {
+                        MatrixCellValue::Present(value.to_string())
+                    }
+                }
+                Some(value)
+                    if cell_ev == Some(AllocationEvidence::LowerBound)
+                        && !value.starts_with('≥') =>
+                {
+                    MatrixCellValue::Present(format!("≥{value}"))
+                }
+                Some(value) => MatrixCellValue::Present(value.to_string()),
+                None => MatrixCellValue::Missing,
+            }
+        })
+        .collect();
+    (label, values)
+}
+
+pub(super) fn write_job_matrix_report(
+    writer: &mut impl Write,
+    style: &StyleContext,
+    report: &JobMatrixReport,
+) -> io::Result<()> {
+    writeln!(
+        writer,
+        "{} {}",
+        style.heading(&format!("Comparing {} jobs:", report.runs.len())),
+        report
+            .runs
+            .iter()
+            .map(|run| run.job_id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    )?;
+
+    for (section, title, noun) in matrix_sections(report) {
         write_section(writer, style, title)?;
         let section_rows: Vec<&JobMatrixRow> = report
             .rows
@@ -768,34 +828,11 @@ pub(super) fn write_job_matrix_report(
         );
         let mut table = Table::new(columns).indent(2);
         for row in section_rows.iter().take(cap) {
-            let is_coverage_ratio =
-                row.path == "coverage_ratio" || row.path.ends_with(".coverage_ratio");
-            let label = humanize_matrix_row_label(section, &row.path);
+            let (label, values) = project_matrix_row(report, section, row);
             let mut cells = vec![Cell::plain(label)];
-            cells.extend(row.values.iter().enumerate().map(|(col_idx, value)| {
-                let cell_ev = matrix_metric_cell_evidence(report, col_idx, section, &row.path);
-                match value.as_deref() {
-                    Some(_) if cell_ev == Some(AllocationEvidence::PartialNodeScope) => {
-                        Cell::muted(DIFF_MISSING)
-                    }
-                    Some(value) if is_coverage_ratio => {
-                        if let Ok(ratio) = value.parse::<f64>()
-                            && ratio.is_finite()
-                        {
-                            Cell::plain(format!("{:.1}%", (ratio * 100.0).clamp(0.0, 100.0)))
-                        } else {
-                            Cell::plain(value)
-                        }
-                    }
-                    Some(value)
-                        if cell_ev == Some(AllocationEvidence::LowerBound)
-                            && !value.starts_with('≥') =>
-                    {
-                        Cell::plain(format!("≥{value}"))
-                    }
-                    Some(value) => Cell::plain(value),
-                    None => Cell::muted(DIFF_MISSING),
-                }
+            cells.extend(values.into_iter().map(|cell| match cell {
+                MatrixCellValue::Present(text) => Cell::plain(text),
+                MatrixCellValue::Missing => Cell::muted(DIFF_MISSING),
             }));
             table.push_row(cells);
         }
@@ -863,17 +900,17 @@ fn matrix_metric_cell_evidence(
 }
 
 /// Renders the N-way matrix as CSV: `section,field,<job_id>...` with every cell
-/// quoted via [`csv_field`] (empty string for an absent cell).
+/// quoted via [`csv_field_quoted`] (empty string for an absent cell).
 pub(crate) fn job_matrix_csv(report: &JobMatrixReport) -> String {
-    let mut header = vec![csv_field("section"), csv_field("field")];
-    header.extend(report.runs.iter().map(|run| csv_field(&run.job_id)));
+    let mut header = vec![csv_field_quoted("section"), csv_field_quoted("field")];
+    header.extend(report.runs.iter().map(|run| csv_field_quoted(&run.job_id)));
     let mut lines = vec![header.join(",")];
     for row in &report.rows {
-        let mut fields = vec![csv_field(&row.section), csv_field(&row.path)];
+        let mut fields = vec![csv_field_quoted(&row.section), csv_field_quoted(&row.path)];
         fields.extend(
             row.values
                 .iter()
-                .map(|cell| csv_field(cell.as_deref().unwrap_or(""))),
+                .map(|cell| csv_field_quoted(cell.as_deref().unwrap_or(""))),
         );
         lines.push(fields.join(","));
     }
@@ -913,15 +950,7 @@ pub(crate) fn write_job_diff_markdown(
         write_diff_metric_changes_markdown(writer, &left_id, &right_id, &report.metric_changes)?;
     }
 
-    let mut sections: Vec<(&str, &str, &[JobDiffChange])> =
-        vec![("Provenance", "provenance", &report.provenance_changes)];
-    if !report.host_changes.is_empty() {
-        sections.push(("Host", "host", &report.host_changes));
-    }
-    sections.push(("Resources", "resource", &report.resource_changes));
-    sections.push(("Config", "config", &report.config_changes));
-
-    for (title, noun, changes) in sections {
+    for (title, noun, changes, _) in pairwise_diff_sections(report) {
         writeln!(writer)?;
         writeln!(writer, "## {title}")?;
         writeln!(writer)?;
@@ -978,7 +1007,7 @@ pub(crate) fn write_spec_diff_markdown(
             report
                 .redacted_uncomparable_paths
                 .iter()
-                .map(|p| format!("`{}`", sanitize_md_inline(p)))
+                .map(|p| format!("`{}`", sanitize_inline(p)))
                 .collect::<Vec<_>>()
                 .join(", ")
         )?;
@@ -1009,30 +1038,7 @@ pub(crate) fn write_job_matrix_markdown(
         run_ids.join(", ")
     )?;
 
-    let has_host_rows = report.rows.iter().any(|row| row.section == "host");
-    let has_evidence_rows = report.rows.iter().any(|row| row.section == "evidence");
-    let has_metrics_rows = report.rows.iter().any(|row| row.section == "metrics");
-    let has_phase_rows = report.rows.iter().any(|row| row.section == "phases");
-    let mut sections = vec![
-        ("outcome", "Exit status", "exit status"),
-        ("provenance", "Provenance", "provenance"),
-    ];
-    if has_host_rows {
-        sections.push(("host", "Host", "host"));
-    }
-    sections.push(("resources", "Resources", "resource"));
-    sections.push(("config", "Config", "config"));
-    if has_evidence_rows {
-        sections.push(("evidence", "Evidence", "evidence"));
-    }
-    if has_metrics_rows {
-        sections.push(("metrics", "Metrics", "metric"));
-    }
-    if has_phase_rows {
-        sections.push(("phases", "Phases", "phase"));
-    }
-
-    for (section, title, noun) in sections {
+    for (section, title, noun) in matrix_sections(report) {
         writeln!(writer)?;
         writeln!(writer, "## {title}")?;
         writeln!(writer)?;
@@ -1056,34 +1062,11 @@ pub(crate) fn write_job_matrix_markdown(
         writeln!(writer, "| {} |", header.join(" | "))?;
         writeln!(writer, "| {} |", sep.join(" | "))?;
         for row in section_rows {
-            let is_coverage_ratio =
-                row.path == "coverage_ratio" || row.path.ends_with(".coverage_ratio");
-            let label = humanize_matrix_row_label(section, &row.path);
+            let (label, values) = project_matrix_row(report, section, row);
             let mut cells = vec![escape_md_cell(&label)];
-            cells.extend(row.values.iter().enumerate().map(|(col_idx, value)| {
-                let cell_ev = matrix_metric_cell_evidence(report, col_idx, section, &row.path);
-                match value.as_deref() {
-                    Some(_) if cell_ev == Some(AllocationEvidence::PartialNodeScope) => {
-                        format!("`{DIFF_MISSING}`")
-                    }
-                    Some(value) if is_coverage_ratio => {
-                        if let Ok(ratio) = value.parse::<f64>()
-                            && ratio.is_finite()
-                        {
-                            format!("{:.1}%", (ratio * 100.0).clamp(0.0, 100.0))
-                        } else {
-                            escape_md_cell(value)
-                        }
-                    }
-                    Some(value)
-                        if cell_ev == Some(AllocationEvidence::LowerBound)
-                            && !value.starts_with('≥') =>
-                    {
-                        escape_md_cell(&format!("≥{value}"))
-                    }
-                    Some(value) => escape_md_cell(value),
-                    None => format!("`{DIFF_MISSING}`"),
-                }
+            cells.extend(values.into_iter().map(|cell| match cell {
+                MatrixCellValue::Present(text) => escape_md_cell(&text),
+                MatrixCellValue::Missing => format!("`{DIFF_MISSING}`"),
             }));
             writeln!(writer, "| {} |", cells.join(" | "))?;
         }
@@ -1130,28 +1113,22 @@ fn write_diff_metric_changes_markdown(
     right_heading: &str,
     changes: &[JobDiffMetricChange],
 ) -> io::Result<()> {
-    let style = StyleContext::for_virtual_terminal(false, true, 120);
     writeln!(
         writer,
         "| Metric | {left_heading} | {right_heading} | Delta |"
     )?;
     writeln!(writer, "| --- | ---: | ---: | ---: |")?;
-    for metric in changes {
-        let left = format_diff_metric_value(metric, metric.left, metric.left_lower_bound, &style);
-        let right =
-            format_diff_metric_value(metric, metric.right, metric.right_lower_bound, &style);
-        let delta = format_diff_metric_delta(metric, &style);
-        let delta_cell = if delta.is_empty() {
-            PLACEHOLDER.to_string()
-        } else {
-            escape_md_cell(&delta)
+    for row in project_diff_metric_rows(changes, true) {
+        let delta_cell = match row.delta {
+            Some(delta) => escape_md_cell(&delta.text),
+            None => PLACEHOLDER.to_string(),
         };
         writeln!(
             writer,
             "| {} | {} | {} | {delta_cell} |",
-            escape_md_cell(&metric.label),
-            escape_md_cell(&left),
-            escape_md_cell(&right),
+            escape_md_cell(&row.label),
+            escape_md_cell(&row.left),
+            escape_md_cell(&row.right),
         )?;
     }
     Ok(())
@@ -1165,21 +1142,9 @@ fn write_report_notes_markdown(writer: &mut impl Write, notes: &[String]) -> io:
     writeln!(writer, "## Notes")?;
     writeln!(writer)?;
     for note in notes {
-        writeln!(writer, "- {}", sanitize_md_inline(note))?;
+        writeln!(writer, "- {}", sanitize_inline(note))?;
     }
     Ok(())
-}
-
-fn sanitize_md_inline(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if matches!(ch, '\n' | '\r' | '\t') {
-            out.push(' ');
-        } else if !ch.is_control() {
-            out.push(ch);
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -1286,7 +1251,7 @@ mod tests {
         assert!(md.contains("| Metric | 101 | 102 | Delta |"), "{md}");
         assert!(
             md.contains(
-                "| GPU energy | ≥ 120 Wh | 150 Wh | (not comparable: telemetry uptime spread &gt; 5 pp) |"
+                "| GPU energy | ≥ 120.0 Wh | 150.0 Wh | (not comparable: telemetry uptime spread &gt; 5 pp) |"
             ),
             "{md}"
         );
@@ -1614,10 +1579,10 @@ mod tests {
     #[test]
     fn helper_formatters_and_text_diff_cover_deltas_host_changes_and_truncation() {
         assert_eq!(super::submission_kind_label(SubmissionKind::Main), "main");
-        assert_eq!(super::format_wh_human(f64::NAN), "-");
-        assert_eq!(super::format_wh_human(0.5), "0.50 Wh");
+        assert_eq!(crate::domain::format_energy_wh(f64::NAN), "—");
+        assert_eq!(crate::domain::format_energy_wh(0.5), "0.50 Wh");
         assert_eq!(super::format_compact_number(42.0), "42.00");
-        assert_eq!(super::sanitize_md_inline("a\tb\nc\x07d"), "a b cd");
+        assert_eq!(super::sanitize_inline("a\tb\nc\x07d"), "a b cd");
 
         let entry = sample_inventory_entry("501");
         assert_eq!(super::inventory_wall_display(&entry), "- / 5m");
@@ -1696,6 +1661,38 @@ mod tests {
         assert!(txt.contains("(+5.4%)"), "{txt}");
         assert!(txt.contains("(0.0 percentage points)"), "{txt}");
         assert!(txt.contains("... 2 more config changes; use --format json for full detail"));
+        assert!(
+            !txt.contains('\x1b'),
+            "plain diff output must not leak escapes"
+        );
+
+        let hostile_diff = JobDiffReport {
+            left: sample_side("301"),
+            right: sample_side("302"),
+            outcome_changes: Vec::new(),
+            provenance_changes: Vec::new(),
+            host_changes: Vec::new(),
+            resource_changes: Vec::new(),
+            config_changes: vec![JobDiffChange {
+                path: "services.app.env.X\nINJECT".to_string(),
+                left: Some("bad\x1b[2J\x07val".to_string()),
+                right: Some("good\r\nnext".to_string()),
+            }],
+            metric_changes: Vec::new(),
+            notes: Vec::new(),
+        };
+        let mut hostile_buf = Vec::new();
+        super::write_job_diff_report(&mut hostile_buf, &StyleContext::plain(), &hostile_diff)
+            .expect("hostile diff");
+        let hostile_txt = String::from_utf8(hostile_buf).expect("utf8");
+        assert!(
+            !hostile_txt.contains('\x1b') && !hostile_txt.contains('\x07'),
+            "headerless diff table must sanitize control chars: {hostile_txt:?}"
+        );
+        assert!(
+            hostile_txt.contains("services.app.env.X\\nINJECT"),
+            "{hostile_txt:?}"
+        );
 
         let mut md_buf = Vec::new();
         write_job_diff_markdown(&mut md_buf, &report).expect("md diff");
