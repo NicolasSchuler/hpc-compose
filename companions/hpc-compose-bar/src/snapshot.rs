@@ -7,6 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
 use crate::fs_lock::write_private_atomic;
@@ -48,7 +49,7 @@ pub const LOCAL_PROFILE: &str = "local";
 
 /// Reduced visual urgency state (explicitly ordered for worst-wins reduction;
 /// does NOT reuse wire `AttentionLevel`'s declaration order).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default, ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum VisualAttention {
     /// No active or unacknowledged jobs requiring attention.
@@ -105,7 +106,7 @@ impl VisualAttention {
 }
 
 /// Observer transport freshness axis (orthogonal to [`VisualAttention`]).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default, ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Freshness {
     /// Observation is current within the configured freshness window.

@@ -7,13 +7,14 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use anyhow::Result;
 use ksni::blocking::TrayMethods;
 use ksni::{Icon, MenuItem, Status, ToolTip, Tray, menu::StandardItem};
 
 use crate::config::BarConfig;
+use crate::fs_lock::now_unix;
 use crate::icons::{rasterize_argb32_24, rasterize_pet_state_argb32_24, upscale_argb32_24_to_48};
 use crate::launcher::{HandOffSpec, build_handoff_argv, launch_in_terminal};
 use crate::sanitize::escape_pango_markup;
@@ -22,13 +23,6 @@ use crate::snapshot::{
     empty_offline_snapshot, read_snapshot,
 };
 use crate::tray_menu::{TrayHandOff, tray_menu_model, tray_tool_tip_with_pet};
-
-fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SnapshotFileKey {

@@ -7,8 +7,17 @@ use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+
+/// Current Unix wall-clock timestamp in whole seconds.
+pub(crate) fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 /// Lock file serializing `poll`, alert recording, `ack`, and `snooze` updates
 /// to `snapshot.json` and `brain-state.json`.
@@ -136,12 +145,35 @@ pub(crate) fn lock_file_exclusive(file: &fs::File, path: &Path, label: &str) -> 
     }
 }
 
+/// Exclusive advisory `flock(2)` guard over a lock file inside a state directory.
+///
+/// Released automatically when dropped or when the process exits.
+pub(crate) struct FileLock {
+    _file: fs::File,
+}
+
+impl FileLock {
+    /// Acquires an exclusive advisory lock on `dir/<file_name>`, blocking until held.
+    ///
+    /// On filesystems that do not support `flock(2)` (`EOPNOTSUPP` / `ENOSYS`),
+    /// logs a warning to stderr and continues unlocked; all other `flock` errors
+    /// are returned as `Err`.
+    pub(crate) fn acquire(dir: &Path, file_name: &str, label: &str) -> Result<Self> {
+        ensure_private_dir(dir)?;
+        let path = dir.join(file_name);
+        let file = open_private_append(&path)
+            .with_context(|| format!("failed to open {}", path.display()))?;
+        lock_file_exclusive(&file, &path, label)?;
+        Ok(Self { _file: file })
+    }
+}
+
 /// Exclusive advisory `flock` lock on `<state_dir>/state.lock` serializing
 /// overlapping `poll` + alert recording, `ack`, and `snooze` updates so
 /// concurrent processes can never rewind `snapshot.json`, drop `banner_alerts`,
 /// or erase acks/snoozes.
 pub struct StateLock {
-    _file: fs::File,
+    _lock: FileLock,
 }
 
 impl StateLock {
@@ -151,11 +183,8 @@ impl StateLock {
     /// logs a warning to stderr and continues unlocked rather than disabling
     /// polling altogether; all other `flock` errors are returned as `Err`.
     pub fn acquire(state_dir: &Path) -> Result<Self> {
-        ensure_private_dir(state_dir)?;
-        let path = state_dir.join(STATE_LOCK_FILE);
-        let file = open_private_append(&path)
-            .with_context(|| format!("failed to open {}", path.display()))?;
-        lock_file_exclusive(&file, &path, "state lock")?;
-        Ok(Self { _file: file })
+        Ok(Self {
+            _lock: FileLock::acquire(state_dir, STATE_LOCK_FILE, "state lock")?,
+        })
     }
 }

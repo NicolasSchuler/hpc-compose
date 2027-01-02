@@ -30,6 +30,7 @@
 //!   (degraded).
 
 use crate::snapshot::{Freshness, PetState, VisualAttention};
+use clap::ValueEnum;
 
 /// Optional one-shot transition blink frame (`None` = static at rest, 0 timers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +45,7 @@ pub enum BlinkFrame {
 
 /// Expressive pet pose (mirrors Swift `PetPose`). `Rest` is the static menu
 /// bar pose; the others drive short, motion-gated animations in the macOS app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum PetPose {
     /// Static neutral menu-bar pose.
     Rest,

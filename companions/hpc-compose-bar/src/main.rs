@@ -45,106 +45,10 @@ struct Cli {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
-enum GlanceArg {
-    Icon,
-    Worst,
-    Counts,
-}
-
-impl From<GlanceArg> for GlanceMode {
-    fn from(v: GlanceArg) -> Self {
-        match v {
-            GlanceArg::Icon => Self::Icon,
-            GlanceArg::Worst => Self::Worst,
-            GlanceArg::Counts => Self::Counts,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
 enum RenderTarget {
     Tmux,
     Swiftbar,
     Waybar,
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum StateArg {
-    None,
-    Completed,
-    Healthy,
-    Progressing,
-    Degraded,
-    ActionRequired,
-}
-
-impl From<StateArg> for VisualAttention {
-    fn from(v: StateArg) -> Self {
-        match v {
-            StateArg::None => Self::None,
-            StateArg::Completed => Self::Completed,
-            StateArg::Healthy => Self::Healthy,
-            StateArg::Progressing => Self::Progressing,
-            StateArg::Degraded => Self::Degraded,
-            StateArg::ActionRequired => Self::ActionRequired,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum PoseArg {
-    Rest,
-    WorkingA,
-    WorkingB,
-    HoverPerk,
-    AlertBounce,
-    CelebrateHop,
-    SleepingZ,
-    LoadingA,
-    LoadingB,
-    SprintingA,
-    SprintingB,
-    Sweating,
-    Dozing,
-}
-
-impl From<PoseArg> for PetPose {
-    fn from(v: PoseArg) -> Self {
-        match v {
-            PoseArg::Rest => Self::Rest,
-            PoseArg::WorkingA => Self::WorkingA,
-            PoseArg::WorkingB => Self::WorkingB,
-            PoseArg::HoverPerk => Self::HoverPerk,
-            PoseArg::AlertBounce => Self::AlertBounce,
-            PoseArg::CelebrateHop => Self::CelebrateHop,
-            PoseArg::SleepingZ => Self::SleepingZ,
-            PoseArg::LoadingA => Self::LoadingA,
-            PoseArg::LoadingB => Self::LoadingB,
-            PoseArg::SprintingA => Self::SprintingA,
-            PoseArg::SprintingB => Self::SprintingB,
-            PoseArg::Sweating => Self::Sweating,
-            PoseArg::Dozing => Self::Dozing,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum FreshArg {
-    Live,
-    Stale,
-    Offline,
-    AuthRequired,
-}
-
-impl From<FreshArg> for Freshness {
-    fn from(v: FreshArg) -> Self {
-        match v {
-            FreshArg::Live => Self::Live,
-            FreshArg::Stale => Self::Stale,
-            FreshArg::Offline => Self::Offline,
-            FreshArg::AuthRequired => Self::AuthRequired,
-        }
-    }
 }
 
 #[derive(Subcommand)]
@@ -174,8 +78,8 @@ enum Commands {
         /// Status-bar host format to render (tmux, swiftbar, or waybar)
         target: RenderTarget,
         /// Override status-line density (icon, worst, or counts)
-        #[arg(long)]
-        glance: Option<GlanceArg>,
+        #[arg(long, value_enum)]
+        glance: Option<GlanceMode>,
         /// Emit tmux color styling sequences (tmux target only)
         #[arg(long)]
         styled: bool,
@@ -195,17 +99,17 @@ enum Commands {
     /// Emit an 18pt monochrome SVG of the GPU waveform or Batch the lynx
     Icon {
         /// Visual attention state to draw
-        #[arg(long, value_enum, default_value_t = StateArg::Healthy)]
-        state: StateArg,
+        #[arg(long, value_enum, default_value_t = VisualAttention::Healthy)]
+        state: VisualAttention,
         /// Freshness state to draw (live filled, stale/offline hollow, auth-required key)
-        #[arg(long, value_enum, default_value_t = FreshArg::Live)]
-        freshness: FreshArg,
+        #[arg(long, value_enum, default_value_t = Freshness::Live)]
+        freshness: Freshness,
         /// Draw Batch the lynx instead of the GPU waveform
         #[arg(long)]
         pet: bool,
         /// Draw Batch in this pose (implies --pet)
         #[arg(long, value_enum)]
-        pose: Option<PoseArg>,
+        pose: Option<PetPose>,
         /// Blink frame for Batch (1 and 3 squint, 2 closes the eyes)
         #[arg(long)]
         blink_frame: Option<u8>,
@@ -564,7 +468,7 @@ fn main() -> Result<()> {
                     }
                 }
             };
-            let mode = glance.map(Into::into).unwrap_or(config.glance_mode);
+            let mode = glance.unwrap_or(config.glance_mode);
             let use_pet = pet || config.pet_enabled;
             let out = match target {
                 RenderTarget::Tmux => render_tmux(
@@ -602,10 +506,8 @@ fn main() -> Result<()> {
                 _ => None,
             };
             let svg = match pose {
-                Some(pose) => {
-                    render_pet_pose_svg(state.into(), freshness.into(), pose.into(), blink)
-                }
-                None => render_icon_svg(state.into(), freshness.into(), pet, blink),
+                Some(pose) => render_pet_pose_svg(state, freshness, pose, blink),
+                None => render_icon_svg(state, freshness, pet, blink),
             };
             print!("{svg}");
         }

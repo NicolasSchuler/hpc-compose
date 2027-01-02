@@ -1,18 +1,44 @@
 //! Bounded-timeout subprocess runner, `audit.jsonl` command logger with SSH
 //! option redaction, and schema-versioned `hpc-compose --format json` runner.
 
+use std::fmt;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
+pub(crate) use crate::fs_lock::now_unix;
 use crate::fs_lock::{ensure_private_dir, open_private_append, write_private_atomic};
+
+/// Typed error carrier classifying why a poll subprocess or payload parse failed,
+/// replacing prose-prefix matching when mapping errors to `ProjectPollState`.
+#[derive(Debug)]
+pub(crate) enum PollError {
+    /// Tracked project configuration or root directory is invalid.
+    Misconfigured(String),
+    /// `hpc-compose` answered, but with JSON or schema this version cannot read.
+    Unreadable(String),
+    /// `hpc-compose` could not be spawned, timed out, or exited non-zero.
+    Unreachable(String),
+}
+
+impl fmt::Display for PollError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Misconfigured(msg) | Self::Unreadable(msg) | Self::Unreachable(msg) => {
+                f.write_str(msg)
+            }
+        }
+    }
+}
+
+impl std::error::Error for PollError {}
 
 const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(200);
 pub(crate) const AUDIT_MAX_ENTRIES: usize = 2_000;
@@ -252,14 +278,6 @@ pub struct AuditLogEntry {
     pub note: Option<String>,
 }
 
-/// Current Unix wall-clock timestamp in whole seconds.
-pub(crate) fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 pub(crate) fn rotate_audit_log_if_needed(state_dir: &Path, path: &Path) {
     let Ok(meta) = fs::metadata(path) else {
         return;
@@ -306,7 +324,11 @@ pub(crate) fn run_hpc_compose_json_with_timeout(
     timeout: Duration,
 ) -> Result<JsonValue> {
     if !cwd.is_dir() {
-        bail!("project folder not found: {}", cwd.display());
+        return Err(PollError::Misconfigured(format!(
+            "project folder not found: {}",
+            cwd.display()
+        ))
+        .into());
     }
     let t0 = Instant::now();
     let mut cmd = Command::new(bin);
@@ -319,12 +341,17 @@ pub(crate) fn run_hpc_compose_json_with_timeout(
         Ok(out) => out,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             if !cwd.is_dir() {
-                bail!("project folder not found: {}", cwd.display());
+                return Err(PollError::Misconfigured(format!(
+                    "project folder not found: {}",
+                    cwd.display()
+                ))
+                .into());
             }
             let searched = std::env::var("PATH").unwrap_or_default();
-            bail!(
+            return Err(PollError::Unreachable(format!(
                 "{bin} not found in PATH (searched: {searched}). Set hpc_compose_bin in ~/.config/hpc-compose-bar/config.toml"
-            );
+            ))
+            .into());
         }
         Err(err) => {
             return Err(err).with_context(|| format!("failed to spawn {bin} in {}", cwd.display()));
@@ -342,24 +369,35 @@ pub(crate) fn run_hpc_compose_json_with_timeout(
         },
     );
     if out.timed_out {
-        bail!("{bin} timed out after {}s", timeout.as_secs());
+        return Err(PollError::Unreachable(format!(
+            "{bin} timed out after {}s",
+            timeout.as_secs()
+        ))
+        .into());
     }
     if !out.status.is_some_and(|s| s.success()) {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        bail!(
+        return Err(PollError::Unreachable(format!(
             "{bin} exited with {:?}: {}",
             out.status.and_then(|s| s.code()),
             stderr.trim()
-        );
+        ))
+        .into());
     }
-    let val: JsonValue =
-        serde_json::from_slice(&out.stdout).context("failed to parse hpc-compose JSON output")?;
+    let val: JsonValue = serde_json::from_slice(&out.stdout).map_err(|err| {
+        anyhow::Error::new(PollError::Unreadable(format!(
+            "failed to parse hpc-compose JSON output: {err}"
+        )))
+    })?;
     let schema_v = val
         .get("schema_version")
         .and_then(JsonValue::as_u64)
         .unwrap_or(0);
     if schema_v != 1 {
-        bail!("unsupported hpc-compose schema_version {schema_v} (expected 1)");
+        return Err(PollError::Unreadable(format!(
+            "unsupported hpc-compose schema_version {schema_v} (expected 1)"
+        ))
+        .into());
     }
     Ok(val)
 }
