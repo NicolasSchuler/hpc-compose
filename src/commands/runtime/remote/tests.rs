@@ -1,20 +1,19 @@
 //! CLI-level remote delegation tests covering flag forwarding, follow-up hints,
 //! spec diff over SSH, remote jobs export, and session CLI wrappers.
 
-use super::common::{DiffOutputFormat, JobsExportRunOptions, MetricsOverrides};
-use super::remote::{
-    FollowupAdjustments, RemoteUpOptions, enrich_spec_diff_remote_error, forwarded_up_flags,
-    remote_diff_against_spec, remote_followup_hints, remote_followup_to, remote_jobs_export,
-    remote_login, remote_logout, remote_protect_filters,
-};
+use super::super::common::{DiffOutputFormat, JobsExportRunOptions, MetricsOverrides};
+use super::followup::{FollowupAdjustments, remote_followup_hints, remote_followup_to};
+use super::spec_diff::{enrich_spec_diff_remote_error, remote_diff_against_spec};
+use super::up::{RemoteUpOptions, forwarded_up_flags, remote_protect_filters};
+use super::{remote_jobs_export, remote_login, remote_logout};
 use crate::cli::Invocation;
+use crate::cli::{HoldOnExit, OutputFormat, RemoteInstallMode, WatchMode};
+use crate::context::{ResolveRequest, Settings, resolve, write_settings};
 use crate::remote::{
     FollowupArgRewrite, FollowupEnvDefaults, RemoteFollowupTarget, combine_remote_env_prefix,
     rendered_script_protect_filter, rewrite_followup_args_many,
 };
 use anyhow::anyhow;
-use hpc_compose::cli::{HoldOnExit, OutputFormat, RemoteInstallMode, WatchMode};
-use hpc_compose::context::{ResolveRequest, Settings, resolve, write_settings};
 use std::fs;
 
 fn remote_options() -> RemoteUpOptions {
@@ -184,7 +183,7 @@ fn remote_followup_hints_substitute_job_id_overlays_and_quote_spaces() {
 
 #[test]
 fn combine_remote_env_prefix_merges_notify_and_delegated_hint_assignments() {
-    let hint_env = super::run_receipt::remote_hint_env_assignments(
+    let hint_env = super::super::run_receipt::remote_hint_env_assignments(
         "user@login",
         &["local/compose.yaml".to_string()],
         Some("gpu"),

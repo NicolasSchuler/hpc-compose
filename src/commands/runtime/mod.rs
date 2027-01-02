@@ -27,8 +27,6 @@ pub(crate) mod prompt;
 pub(crate) mod pull;
 pub(crate) mod reach;
 mod remote;
-#[cfg(test)]
-mod remote_tests;
 mod restart;
 mod run_receipt;
 mod secrets;
