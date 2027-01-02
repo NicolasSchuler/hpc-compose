@@ -27,10 +27,10 @@ use super::sampler_protocol::{
     CpuSampleRow, GpuDeviceSampleRow, MigCoveredParents, RecordedTelemetry, SamplerMetaFile,
 };
 #[cfg(test)]
-use super::telemetry::CollectorCoverageScope;
 use super::telemetry::{
-    CoverageEvent, HostFacts, load_host_facts_bounded, metrics_dir_for_record_bounded,
+    CollectorCoverageScope, load_host_facts_bounded, metrics_dir_for_record_bounded,
 };
+use super::telemetry::{CoverageEvent, HostFacts};
 use super::telemetry_summary::{
     DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, RunTelemetrySummary, TelemetryView, UtilizationSummary,
     all_services_ready_at, coverage_ratio, credited_sample_pair, gpu_node_coverage_gaps,

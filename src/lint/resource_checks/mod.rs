@@ -133,15 +133,10 @@ impl<'a> ResourceAnalyzer<'a> {
             for &index in active {
                 match self.requests[index].nodes.contains(node) {
                     Some(false) => {}
-                    Some(true) => {
-                        if self.requests[index].get(resource).per_node.is_some() {
-                            contributors.push(index);
-                        } else {
-                            known = false;
-                            break;
-                        }
+                    Some(true) if self.requests[index].get(resource).per_node.is_some() => {
+                        contributors.push(index);
                     }
-                    None => {
+                    Some(true) | None => {
                         known = false;
                         break;
                     }
