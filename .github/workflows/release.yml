@@ -56,7 +56,7 @@ jobs:
           package-manager-cache: false
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         env:
           CARGO_NEXTEST_VERSION: "0.9.152"
         with:
@@ -146,7 +146,7 @@ jobs:
 
       - name: Install Linux packaging tools
         if: endsWith(matrix.target, '-unknown-linux-musl')
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: cargo-deb@${{ env.DEB_TOOL_VERSION }},cargo-generate-rpm@${{ env.RPM_TOOL_VERSION }}
 

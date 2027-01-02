@@ -202,7 +202,7 @@ jobs:
           node-version: "24"
 
       - name: Install Rust docs QA tools
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: mdbook@${{ env.MDBOOK_VERSION }},lychee@${{ env.LYCHEE_VERSION }},typos-cli@${{ env.TYPOS_VERSION }}
 
@@ -464,7 +464,7 @@ jobs:
 
       - name: Install cargo-nextest (macOS arm64)
         if: matrix.os == 'macos-15'
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         env:
           CARGO_NEXTEST_VERSION: "0.9.152"
         with:
@@ -599,7 +599,7 @@ jobs:
           toolchain: "1.100.1"
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         env:
           CARGO_DENY_VERSION: "0.19.9"
         with:
@@ -637,7 +637,7 @@ jobs:
           cache-bin: false
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         env:
           CARGO_DENY_VERSION: "0.19.9"
         with:
@@ -785,7 +785,7 @@ jobs:
           node-version: "24"
 
       - name: Install cargo-llvm-cov and cargo-nextest
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         env:
           CARGO_LLVM_COV_VERSION: "0.8.7"
           CARGO_NEXTEST_VERSION: "0.9.152"
