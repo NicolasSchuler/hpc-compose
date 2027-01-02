@@ -1469,4 +1469,63 @@ mod tests {
             .join()
             .expect("tip test thread panicked");
     }
+
+    #[test]
+    fn default_sigpipe_is_limited_to_pure_read_only_stdout_commands() {
+        let parse_command = |argv: &[&str]| -> Commands {
+            let os_args = args(argv);
+            std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .spawn(move || parse_cli_from(&os_args).command)
+                .expect("spawn cli parser thread")
+                .join()
+                .expect("cli parser thread panicked")
+        };
+
+        for allowed in [
+            &["hpc-compose", "plan"][..],
+            &["hpc-compose", "render"][..],
+            &["hpc-compose", "validate"][..],
+            &["hpc-compose", "config"][..],
+            &["hpc-compose", "context"][..],
+            &["hpc-compose", "inspect"][..],
+            &["hpc-compose", "explain"][..],
+            &["hpc-compose", "lint"][..],
+            &["hpc-compose", "lint", "--fix", "--dry-run"][..],
+            &["hpc-compose", "lint", "--migrate", "--dry-run"][..],
+            &["hpc-compose", "prompt"][..],
+            &["hpc-compose", "cache", "list"][..],
+            &["hpc-compose", "cache", "inspect"][..],
+        ] {
+            let cmd = parse_command(allowed);
+            assert!(
+                cmd.allows_default_sigpipe(),
+                "read-only command {allowed:?} should allow SIG_DFL SIGPIPE"
+            );
+        }
+
+        for guarded in [
+            &["hpc-compose", "up"][..],
+            &["hpc-compose", "watch"][..],
+            &["hpc-compose", "down"][..],
+            &["hpc-compose", "cancel"][..],
+            &["hpc-compose", "notebook"][..],
+            &["hpc-compose", "dev"][..],
+            &["hpc-compose", "run", "app", "--", "true"][..],
+            &["hpc-compose", "prepare"][..],
+            &["hpc-compose", "render", "-o", "job.sbatch"][..],
+            &["hpc-compose", "lint", "--fix"][..],
+            &["hpc-compose", "lint", "--migrate"][..],
+            &["hpc-compose", "schema"][..],
+            &["hpc-compose", "completions", "bash"][..],
+            &["hpc-compose", "cache", "prune", "--all-unused"][..],
+            &["hpc-compose", "remote", "status"][..],
+        ] {
+            let cmd = parse_command(guarded);
+            assert!(
+                !cmd.allows_default_sigpipe(),
+                "stateful/interactive/broken-pipe-handled command {guarded:?} must keep SIG_IGN"
+            );
+        }
+    }
 }

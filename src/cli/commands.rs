@@ -274,6 +274,41 @@ pub enum Commands {
     Access(AccessCommand),
 }
 
+impl Commands {
+    /// Returns `true` only for pure read-only, non-interactive commands whose
+    /// stdout output is safe to terminate directly via `SIGPIPE` (`SIG_DFL`).
+    ///
+    /// Stateful, file-writing, interactive, SSH/remote, or lock-holding
+    /// commands keep Rust's default `SIG_IGN` so RAII guards (invocation locks,
+    /// raw-mode terminal state, child cleanup, and atomic state commits) always
+    /// unwind, and commands with explicit `BrokenPipe => Ok(())` handlers
+    /// (`schema`, `completions`) keep exiting 0 cleanly.
+    #[must_use]
+    pub fn allows_default_sigpipe(&self) -> bool {
+        matches!(
+            self,
+            Self::Authoring(
+                AuthoringCommand::Validate { .. }
+                    | AuthoringCommand::Plan { .. }
+                    | AuthoringCommand::Inspect { .. }
+                    | AuthoringCommand::Config { .. }
+                    | AuthoringCommand::Context { .. }
+                    | AuthoringCommand::Explain { .. }
+                    | AuthoringCommand::Render { output: None, .. }
+                    | AuthoringCommand::Lint {
+                        fix: false,
+                        migrate: false,
+                        ..
+                    }
+                    | AuthoringCommand::Lint { dry_run: true, .. }
+            ) | Self::Observation(ObservationCommand::Prompt { .. })
+                | Self::Lifecycle(LifecycleCommand::Cache {
+                    command: CacheCommands::List { .. } | CacheCommands::Inspect { .. }
+                })
+        )
+    }
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub enum AuthoringCommand {
