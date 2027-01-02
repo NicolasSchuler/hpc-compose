@@ -11,10 +11,6 @@ pub(crate) struct ReadinessDoctorOutput {
     #[serde(rename = "type")]
     pub(crate) probe_type: &'static str,
     pub(crate) mode: &'static str,
-    // `ReadinessProbeTarget` (in `hpc_compose::readiness_util`) does not derive
-    // `JsonSchema` and is outside this task's editable scope, so describe it as a
-    // permissive JSON value in the published schema. Serde output is unchanged.
-    #[schemars(with = "serde_json::Value")]
     pub(crate) target: hpc_compose::readiness_util::ReadinessProbeTarget,
     pub(crate) timeout_seconds: u64,
     pub(crate) ran: bool,

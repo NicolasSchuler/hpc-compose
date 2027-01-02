@@ -1,4 +1,96 @@
 {
+  "$defs": {
+    "ReadinessProbeTarget": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "sleep",
+              "type": "string"
+            },
+            "seconds": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "seconds"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "tcp",
+              "type": "string"
+            },
+            "port": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "host",
+            "port"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "log",
+              "type": "string"
+            },
+            "log_file": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pattern": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "pattern"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "expected_status": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "http",
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "url",
+            "expected_status"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
   "$id": "https://nicolasschuler.github.io/hpc-compose/schema/outputs/doctor-readiness.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
@@ -50,7 +142,9 @@
     "service": {
       "type": "string"
     },
-    "target": true,
+    "target": {
+      "$ref": "#/$defs/ReadinessProbeTarget"
+    },
     "timeout_seconds": {
       "format": "uint64",
       "minimum": 0,

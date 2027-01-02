@@ -28,7 +28,7 @@ pub(crate) fn debug(
 ) -> Result<()> {
     let output_format = output::resolve_output_format(format);
     let mut notes = Vec::new();
-    let mut preflight_json = None;
+    let mut preflight_report = None;
     let mut preflight_failed = false;
     let archive_mode = archive_root.is_some();
 
@@ -80,10 +80,7 @@ pub(crate) fn debug(
         if output_format == OutputFormat::Text && (!quiet || report.has_errors()) {
             output::print_report("Preflight", &report, verbose);
         }
-        preflight_json = Some(
-            serde_json::to_value(report.grouped())
-                .context("failed to serialize preflight report")?,
-        );
+        preflight_report = Some(report.grouped());
     }
 
     let Some(record) = record else {
@@ -124,7 +121,7 @@ pub(crate) fn debug(
             service_logs: Vec::new(),
             notes,
             recommendation,
-            preflight: preflight_json,
+            preflight: preflight_report,
         };
         emit_debug_report(&report, output_format, archive_mode, true, verbose)?;
         if preflight_failed {
@@ -244,7 +241,7 @@ pub(crate) fn debug(
         service_logs,
         notes,
         recommendation,
-        preflight: preflight_json,
+        preflight: preflight_report,
     };
     emit_debug_report(
         &report,

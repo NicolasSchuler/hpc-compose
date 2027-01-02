@@ -26,7 +26,7 @@ const LOG_READINESS_WINDOW_BYTES: usize = 256 * 1024;
 const LOG_READINESS_CHUNK_BYTES: usize = 64 * 1024;
 const LOG_READINESS_MAX_BYTES_PER_POLL: u64 = 4 * 1024 * 1024;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ReadinessProbeTarget {
     Sleep {

@@ -124,7 +124,7 @@ pub(crate) struct DebugReport {
     pub(crate) service_logs: Vec<DebugLogTail>,
     pub(crate) notes: Vec<String>,
     pub(crate) recommendation: String,
-    pub(crate) preflight: Option<serde_json::Value>,
+    pub(crate) preflight: Option<hpc_compose::diagnostics::GroupedReport>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]

@@ -3987,6 +3987,31 @@ fn check_schema_backward_compatible(
                 return;
             }
 
+            // 0. Boolean schemas: `true` is the unconstrained top type (accepts any
+            //    JSON value) and `false` is the bottom type (accepts no JSON value).
+            //    Narrowing a released `true` schema to a typed object, nullable
+            //    reference, or tagged union is covariant and backward compatible;
+            //    widening a constrained schema to `true` (or widening `false`) is
+            //    breaking.
+            if old_res.as_bool() == Some(true) {
+                return;
+            }
+            if new_res.as_bool() == Some(true) {
+                let old_unconstrained = old_res.as_object().is_some_and(|obj| obj.is_empty());
+                if !old_unconstrained {
+                    self.errors
+                        .push(format!("{path}: schema widened to unconstrained true"));
+                }
+                return;
+            }
+            if old_res.as_bool() == Some(false) {
+                if new_res.as_bool() != Some(false) {
+                    self.errors
+                        .push(format!("{path}: bottom schema `false` was widened"));
+                }
+                return;
+            }
+
             // 1. Covariant output type check: widening such as `string -> [string, null]`
             //    or `integer -> number` breaks existing consumers; narrowing
             //    (`[string, null] -> string`, `number -> integer`) is safe.
@@ -4531,5 +4556,95 @@ fn output_schema_compatibility_allows_additive_discriminator_tagged_one_of_varia
         errs.iter().any(|e| e
             .contains("$.fix: oneOf widened with unmatched branch 'tag:type=wrong_discriminator'")),
         "mismatched discriminator key widening must fail, got {errs:?}"
+    );
+}
+
+#[test]
+fn output_schema_compatibility_handles_unconstrained_boolean_true_narrowing() {
+    let released = serde_json::json!({
+        "type": "object",
+        "required": ["schema_version", "target", "preflight"],
+        "properties": {
+            "schema_version": { "type": "integer", "const": 1 },
+            "target": true,
+            "preflight": true,
+            "payload": true
+        }
+    });
+
+    // Covariant narrowing from released boolean `true` (top type) to a typed
+    // object, nullable `$ref`, or discriminated `oneOf` union must pass.
+    let narrowed = serde_json::json!({
+        "$defs": {
+            "GroupedReport": {
+                "type": "object",
+                "required": ["ok"],
+                "properties": { "ok": { "type": "boolean" } }
+            },
+            "ProbeTarget": {
+                "oneOf": [
+                    {
+                        "type": "object",
+                        "required": ["kind", "seconds"],
+                        "properties": {
+                            "kind": { "const": "sleep", "type": "string" },
+                            "seconds": { "type": "integer" }
+                        }
+                    },
+                    {
+                        "type": "object",
+                        "required": ["kind", "host", "port"],
+                        "properties": {
+                            "kind": { "const": "tcp", "type": "string" },
+                            "host": { "type": "string" },
+                            "port": { "type": "integer" }
+                        }
+                    }
+                ]
+            }
+        },
+        "type": "object",
+        "required": ["schema_version", "target", "preflight"],
+        "properties": {
+            "schema_version": { "type": "integer", "const": 1 },
+            "target": { "$ref": "#/$defs/ProbeTarget" },
+            "preflight": {
+                "anyOf": [
+                    { "$ref": "#/$defs/GroupedReport" },
+                    { "type": "null" }
+                ]
+            },
+            "payload": {
+                "type": "object",
+                "required": ["id"],
+                "properties": { "id": { "type": "string" } }
+            }
+        }
+    });
+    let errs = check_schema_backward_compatible(&released, &narrowed);
+    assert!(
+        errs.is_empty(),
+        "narrowing released `true` schemas to typed objects/unions must pass, got {errs:?}"
+    );
+
+    // Widening from a typed schema back to unconstrained `true` must fail.
+    let widened_errs = check_schema_backward_compatible(&narrowed, &released);
+    assert!(
+        widened_errs
+            .iter()
+            .any(|e| e.contains("$.target: schema widened to unconstrained true")),
+        "expected target widening error, got {widened_errs:?}"
+    );
+    assert!(
+        widened_errs
+            .iter()
+            .any(|e| e.contains("$.preflight: schema widened to unconstrained true")),
+        "expected preflight widening error, got {widened_errs:?}"
+    );
+    assert!(
+        widened_errs
+            .iter()
+            .any(|e| e.contains("$.payload: schema widened to unconstrained true")),
+        "expected payload widening error, got {widened_errs:?}"
     );
 }
