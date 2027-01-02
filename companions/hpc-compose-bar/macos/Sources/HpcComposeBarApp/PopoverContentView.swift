@@ -56,7 +56,7 @@ private struct BottomChromeHeightKey: PreferenceKey {
 /// height the measured chrome above and below leaves. Also rendered
 /// offscreen through `NSHostingView` (see `OffscreenRenderRequest`).
 struct PopoverContentView: View {
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     /// The tallest the popover gets; `nil` follows the screen it is on.
     var maxHeight: CGFloat?
     @Environment(\.colorScheme) private var colorScheme
@@ -205,12 +205,13 @@ struct Hairline: View {
 // MARK: Header
 
 struct PopoverHeader: View {
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
     @Binding var petEnabled: Bool
     @Binding var menuBarIcon: String
 
     var body: some View {
+        @Bindable var settings = vm.settings
         HStack(spacing: PopoverLayout.headerSpacing) {
             Image(nsImage: MenuBarIconRenderer.render(attention: .none, freshness: .live, pet: false))
                 .renderingMode(.template)
@@ -257,7 +258,7 @@ struct PopoverHeader: View {
             .accessibilityLabel("Refresh now")
 
             Menu {
-                Toggle("GPU and power totals", isOn: $vm.showFleetSummary)
+                Toggle("GPU and power totals", isOn: $settings.showFleetSummary)
                 Toggle("Show Batch in popover", isOn: $petEnabled)
                 Picker("Menu bar icon", selection: $menuBarIcon) {
                     ForEach(MenuBarIconStyle.allCases) { style in
@@ -312,7 +313,7 @@ struct PopoverHeader: View {
 /// project, the monitoring state takes the place of `Live` (`2 of 3
 /// projects updating`, `Polling paused`, `Cannot reach hpc-compose`).
 struct FreshnessPill: View {
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
     @ViewState private var pulse = false
 
@@ -397,7 +398,7 @@ func compactAge(_ seconds: Int) -> String {
 /// The notice above example data: it is not the user's jobs, and nothing in
 /// it can be acted on. The user's own polling and alerts carry on.
 struct ExampleDataBanner: View {
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
 
     var body: some View {
@@ -430,7 +431,7 @@ struct ExampleDataBanner: View {
 /// The counts are the filters: every job is counted once (`JobTally`), and a
 /// click on a count lists exactly those jobs; a second click lists all again.
 struct TallyFilter: View {
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
     @Namespace private var pill
 
@@ -526,7 +527,7 @@ struct TallyFilter: View {
 /// One line with the GPU and power totals of the running jobs. Shown by its
 /// own setting, whatever the pet does.
 struct FleetTotalsLine: View {
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
 
     var body: some View {
@@ -580,16 +581,17 @@ struct FleetTotalsLine: View {
 /// Filters the job list by name, job or task id, project, profile, or login
 /// host; offered once the list is long.
 struct SearchField: View {
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
 
     var body: some View {
+        @Bindable var selection = vm.selection
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11))
                 .foregroundStyle(pal.textMuted)
                 .accessibilityHidden(true)
-            TextField("Search jobs, ids, clusters", text: $vm.searchText)
+            TextField("Search jobs, ids, clusters", text: $selection.searchText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
                 .accessibilityLabel("Search jobs")
@@ -748,7 +750,7 @@ struct ToastView: View {
 /// `BarViewModel.emptyState(for:)`), with the actions that help.
 struct EmptyListView: View {
     let state: EmptyListState
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
 
     var body: some View {
@@ -892,7 +894,7 @@ struct ErrorRow: View {
 /// the connected ones; Show all lists them too. While every session is live
 /// there is nothing to do here, so the list folds into one line.
 struct AccountsSection: View {
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
 
     var body: some View {
@@ -993,7 +995,7 @@ struct AccountsSection: View {
 /// One cluster account: state glyph, name and login host, then what the
 /// state means, and Sign in or Retry where that helps.
 struct AccountRow: View {
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let session: ClusterSessionSnapshot
     let now: UInt64
     let pal: DesignPalette
@@ -1106,8 +1108,7 @@ struct AccountRow: View {
         let base = session.note ?? "Open an SSH sign-in for \(session.loginHost)"
         let root = vm.signInProjectRoot(
             profile: session.profile,
-            loginHost: session.loginHost,
-            settingsProfile: session.effectiveSettingsProfile
+            loginHost: session.loginHost
         )
         if root == nil, session.effectiveSettingsProfile != nil {
             return base + ". No project folder known for this account yet; the sign-in runs with your global settings."
@@ -1160,7 +1161,7 @@ struct BarSettingsView: View {
         case general, projects, notifications, about
     }
 
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     @ViewState var tab: Tab = .general
     @AppStorage(BarDefaults.petEnabled) private var petEnabled = true
     @AppStorage(BarDefaults.fleetSummary) private var fleetSummary = true

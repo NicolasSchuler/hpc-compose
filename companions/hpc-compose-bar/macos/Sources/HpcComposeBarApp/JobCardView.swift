@@ -9,7 +9,7 @@ import SwiftUI
 /// other finished jobs stay compact.
 struct JobCardView: View {
     let job: JobCardSnapshot
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
     /// Folds the card back into its row, in a list of one-line rows.
     var onFold: (() -> Void)?
@@ -170,7 +170,7 @@ struct JobCardView: View {
 /// The hand-off that helps most with the job as it is (Watch, Debug, Status).
 struct PrimaryActionButton: View {
     let job: JobCardSnapshot
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
 
     var body: some View {
@@ -186,7 +186,7 @@ struct PrimaryActionButton: View {
 /// Mark as Seen or Snooze 1 Hour, where one applies.
 struct DismissalButton: View {
     let job: JobCardSnapshot
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
 
     var body: some View {
@@ -205,7 +205,7 @@ struct DismissalButton: View {
 struct JobListItem: View {
     let job: JobCardSnapshot
     let compact: Bool
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
 
     var body: some View {
@@ -229,7 +229,7 @@ struct JobListItem: View {
 /// of its row.
 struct JobMenuItems: View {
     let job: JobCardSnapshot
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
 
     var body: some View {
         let actions = vm.actions(for: job)
@@ -1233,7 +1233,7 @@ struct TryLine: View {
 struct WhatHappenedGrid: View {
     let job: JobCardSnapshot
     let postMortem: PostMortemSnapshot
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
 
     var body: some View {
@@ -1472,7 +1472,7 @@ func clockTime(_ unix: UInt64) -> String {
 struct ServicesList: View {
     let job: JobCardSnapshot
     let freshness: Freshness
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
 
     var body: some View {
@@ -1501,7 +1501,7 @@ struct ServiceRow: View {
     let job: JobCardSnapshot
     let freshness: Freshness
     let entry: ServiceTreeEntry
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
 
     /// Which trailing facts a row shows. They give way in this order before
@@ -1864,7 +1864,7 @@ struct ServiceStatusDot: View {
 struct JobActionsRow: View {
     let job: JobCardSnapshot
     let showsDismissal: Bool
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
 
     var body: some View {
@@ -1934,7 +1934,7 @@ struct ArrayGroupView: View {
     let shown: [JobCardSnapshot]
     /// Whether its tasks are one-line rows, like the rest of a longer list.
     let compact: Bool
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
 
     var body: some View {

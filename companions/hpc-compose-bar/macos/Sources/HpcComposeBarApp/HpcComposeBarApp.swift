@@ -102,6 +102,18 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         refreshStatusItem()
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        if let defaultsObserver {
+            NotificationCenter.default.removeObserver(defaultsObserver)
+            self.defaultsObserver = nil
+        }
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+        vm?.stop()
+    }
+
     @objc private func togglePopover(_ sender: Any?) {
         guard let popover else { return }
         if popover.isShown {
@@ -217,7 +229,7 @@ final class BarAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if let suffix {
             button.attributedTitle = NSAttributedString(
                 string: suffix,
-                attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)]
+                attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: DesignTypography.callout, weight: .medium)]
             )
             button.imagePosition = .imageLeading
         } else {

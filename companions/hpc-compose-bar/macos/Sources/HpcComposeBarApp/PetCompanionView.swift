@@ -12,7 +12,7 @@ import SwiftUI
 /// only last known, a slashed cheek offline, and the outline holding the
 /// key while a cluster needs a sign-in, which is never presented as live.
 struct PetCompanionButton: View {
-    @ObservedObject var vm: BarViewModel
+    let vm: BarViewModel
     let pal: DesignPalette
     @ViewState private var hovering = false
     @ViewState private var celebrating = false

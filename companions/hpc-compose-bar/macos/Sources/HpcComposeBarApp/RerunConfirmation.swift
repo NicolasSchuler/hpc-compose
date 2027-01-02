@@ -202,3 +202,26 @@ enum StopConfirmation {
         )
     }
 }
+
+/// Modal confirmation seam decoupling `BarViewModel` action flows from direct
+/// `NSAlert.runModal()` AppKit calls while preserving exact confirmation UX.
+@MainActor
+protocol ConfirmationPresenting {
+    func confirmRerun(job: JobCardSnapshot, command: String) -> Bool
+    func confirmStop(job: JobCardSnapshot, withdraw: Bool) -> Bool
+}
+
+@MainActor
+struct AppKitConfirmationPresenter: ConfirmationPresenting {
+    func confirmRerun(job: JobCardSnapshot, command: String) -> Bool {
+        let alert = RerunConfirmation.makeAlert(job: job, command: command)
+        NSApp.activate()
+        return alert.runModal() == ConfirmationDialog.changeResponse
+    }
+
+    func confirmStop(job: JobCardSnapshot, withdraw: Bool) -> Bool {
+        let alert = StopConfirmation.makeAlert(job: job, withdraw: withdraw)
+        NSApp.activate()
+        return alert.runModal() == ConfirmationDialog.changeResponse
+    }
+}
