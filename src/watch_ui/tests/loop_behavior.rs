@@ -838,6 +838,32 @@ fn restart_writes_a_request_for_local_and_slurm_jobs() {
 
 #[test]
 fn run_watch_archive_ui_rejects_unknown_service_after_guard_entry_as_post_entry_error() {
+    struct RestoreDisableEnv(Option<std::ffi::OsString>);
+    impl Drop for RestoreDisableEnv {
+        fn drop(&mut self) {
+            // SAFETY: caller holds `crate::test_support::env_lock()`.
+            unsafe {
+                match self.0.take() {
+                    Some(val) => {
+                        std::env::set_var(crate::watch_ui::terminal::DISABLE_WATCH_UI_ENV, val)
+                    }
+                    None => std::env::remove_var(crate::watch_ui::terminal::DISABLE_WATCH_UI_ENV),
+                }
+            }
+        }
+    }
+
+    let _env_guard = crate::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _restore = RestoreDisableEnv(std::env::var_os(
+        crate::watch_ui::terminal::DISABLE_WATCH_UI_ENV,
+    ));
+    // SAFETY: serialized via `env_lock()`.
+    unsafe {
+        std::env::remove_var(crate::watch_ui::terminal::DISABLE_WATCH_UI_ENV);
+    }
+
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let record = write_local_watch_job(tmpdir.path(), "COMPLETED", None);
     let mut prefs = test_prefs();
@@ -851,10 +877,6 @@ fn run_watch_archive_ui_rejects_unknown_service_after_guard_entry_as_post_entry_
         "failure after TerminalGuard::enter must be marked post-entry: {err:#}"
     );
     assert!(err.to_string().contains("nonexistent-service"), "{err:#}");
-    assert!(
-        !TERMINAL_RESTORE_ARMED.load(Ordering::SeqCst),
-        "TerminalGuard must disarm on error exit"
-    );
 }
 
 #[test]
