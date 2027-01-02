@@ -212,9 +212,13 @@ pub fn parse_cli() -> Cli {
 /// failures, and runtime diagnostics.
 pub fn init_early_presentation(raw_args: &[OsString]) -> ColorPolicy {
     let policy = color_policy_from_raw_args(raw_args);
+    apply_early_presentation(policy);
+    policy
+}
+
+fn apply_early_presentation(policy: ColorPolicy) {
     crate::term::init_color(policy);
     crate::term::install_miette_handler();
-    policy
 }
 
 /// Parses the supplied process arguments after applying their explicit color
@@ -227,15 +231,15 @@ pub fn init_early_presentation(raw_args: &[OsString]) -> ColorPolicy {
 pub fn parse_cli_from(raw_args: &[OsString]) -> Cli {
     let mut explicit_files = Vec::new();
     let invocation = Invocation::capture(raw_args, &mut explicit_files);
-    let policy = init_early_presentation(&invocation.flags);
+    apply_early_presentation(invocation.color_policy);
     let mut command = build_cli_command();
-    if asks_for_subcommand_help(&invocation.flags) {
+    if invocation.asks_for_subcommand_help {
         command = without_global_options_in_help(command);
     }
     let mut command = ignore_empty_env_defaults(command, |name| {
         std::env::var_os(name).is_some_and(|value| value.is_empty())
     })
-    .color(match policy {
+    .color(match invocation.color_policy {
         ColorPolicy::Auto => ColorChoice::Auto,
         ColorPolicy::Always => ColorChoice::Always,
         ColorPolicy::Never => ColorChoice::Never,
@@ -275,12 +279,28 @@ pub fn parse_cli_from(raw_args: &[OsString]) -> Cli {
 /// Keep the process argument boundary together with the parsed command.
 /// Global append flags can occur on either side of a subcommand. Clap alone
 /// only retains the last group in that case, so collect every file in order
-/// during the same walk that identifies the workload.
-#[derive(Debug, Default, Clone)]
+/// during the same walk that identifies the workload, color policy, effective
+/// format, and help intent.
+#[derive(Debug, Clone)]
 pub(crate) struct Invocation {
     // Includes argv[0] for early presentation.
     flags: Vec<OsString>,
     pub(crate) payload: Vec<OsString>,
+    color_policy: ColorPolicy,
+    effective_format: Option<String>,
+    asks_for_subcommand_help: bool,
+}
+
+impl Default for Invocation {
+    fn default() -> Self {
+        Self {
+            flags: Vec::new(),
+            payload: Vec::new(),
+            color_policy: ColorPolicy::Auto,
+            effective_format: None,
+            asks_for_subcommand_help: false,
+        }
+    }
 }
 
 impl Invocation {
@@ -288,38 +308,52 @@ impl Invocation {
         let args = raw.get(1..).unwrap_or_default();
         let mut flags = Vec::with_capacity(raw.len());
         let mut start = 0;
-        let boundary =
-            scan_cli_args_for_files_and_payload(cached_cli_scan_tree(), args, |i, prefix, path| {
-                files.push(path.to_owned().into());
-                if prefix > 0 {
-                    // Expand e.g. -qfbase.yaml here. Only the Clap-aware scan knows
-                    // whether 'f' is a flag or part of another option's value.
-                    let index = i + 1;
-                    let value = raw[index].as_encoded_bytes();
-                    let Ok(cluster) = std::str::from_utf8(&value[..prefix + 1]) else {
-                        return;
-                    };
-                    flags.extend_from_slice(&raw[start..index]);
-                    flags.push(OsString::from(cluster));
-                    let mut file = OsString::from("-f");
-                    if value.len() > prefix + 2 {
-                        file.push("=");
-                        file.push(path);
-                    }
-                    flags.push(file);
-                    start = index + 1;
+        let scan = cached_cli_scan_tree().scan_with_files(args, |i, prefix, path| {
+            files.push(path.to_owned().into());
+            if prefix > 0 {
+                // Expand e.g. -qfbase.yaml here. Only the Clap-aware scan knows
+                // whether 'f' is a flag or part of another option's value.
+                let index = i + 1;
+                let value = raw[index].as_encoded_bytes();
+                let Ok(cluster) = std::str::from_utf8(&value[..prefix + 1]) else {
+                    return;
+                };
+                flags.extend_from_slice(&raw[start..index]);
+                flags.push(OsString::from(cluster));
+                let mut file = OsString::from("-f");
+                if value.len() > prefix + 2 {
+                    file.push("=");
+                    file.push(path);
                 }
-            });
-        let (head, payload) = raw.split_at(boundary.map_or(raw.len(), |i| i + 1));
+                flags.push(file);
+                start = index + 1;
+            }
+        });
+        let (head, payload) = raw.split_at(scan.payload_start.map_or(raw.len(), |i| i + 1));
         flags.extend_from_slice(&head[start..]);
         Self {
             flags,
             payload: payload.to_owned(),
+            color_policy: scan.color_policy,
+            effective_format: scan.effective_format,
+            asks_for_subcommand_help: scan.asks_for_subcommand_help,
         }
     }
 
     pub(crate) fn arguments(&self) -> &[OsString] {
         self.flags.get(1..).unwrap_or_default()
+    }
+
+    /// Whether the invocation selects `--format json` / `--matrix-format json`.
+    pub(crate) fn requests_json_output(&self) -> bool {
+        self.effective_format.as_deref() == Some("json")
+    }
+
+    /// Whether the invocation selects a non-text output format (JSON, CSV, etc.).
+    pub(crate) fn uses_structured_format(&self) -> bool {
+        self.effective_format
+            .as_deref()
+            .is_some_and(|val| !val.eq_ignore_ascii_case("text"))
     }
 }
 
@@ -335,7 +369,37 @@ pub fn find_trailing_payload_start(args: &[String]) -> Option<usize> {
 
 /// Same Clap-derived boundary for the original OS arguments, excluding argv[0].
 pub(crate) fn trailing_payload_start_os(args: &[OsString]) -> Option<usize> {
-    scan_cli_args_for_files_and_payload(cached_cli_scan_tree(), args, |_, _, _| {})
+    cached_cli_scan_tree().scan(args).payload_start
+}
+
+/// Returns the index in `raw_args` (including `argv[0]`) of `command_name`
+/// when it appears as the first non-option word at top level, after only known
+/// global CLI flags and their values.
+pub(crate) fn top_level_command_index(raw_args: &[OsString], command_name: &str) -> Option<usize> {
+    let args = raw_args.get(1..)?;
+    let scan = cached_cli_scan_tree().scan(args);
+    let idx = scan.first_top_level_positional_index?;
+    let raw_idx = idx + 1;
+    (raw_args.get(raw_idx).map(OsString::as_os_str) == Some(OsStr::new(command_name)))
+        .then_some(raw_idx)
+}
+
+/// Returns the last `--format` or `--matrix-format` value before the workload
+/// payload boundary in `raw_args` (including `argv[0]`).
+#[cfg(test)]
+pub(crate) fn effective_format_from_raw_args(raw_args: &[OsString]) -> Option<String> {
+    let args = raw_args.get(1..).unwrap_or_default();
+    cached_cli_scan_tree().scan(args).effective_format
+}
+
+/// Single-pass scan result produced by [`CliScanNode::scan_with_files`].
+struct CliArgScan {
+    payload_start: Option<usize>,
+    color_policy: ColorPolicy,
+    effective_format: Option<String>,
+    subcommand_path: Vec<String>,
+    asks_for_subcommand_help: bool,
+    first_top_level_positional_index: Option<usize>,
 }
 
 struct CliScanNode {
@@ -434,6 +498,221 @@ impl CliScanNode {
             .find(|(names, _)| names.iter().any(|candidate| candidate == name))
             .map(|(_, node)| node)
     }
+
+    fn scan(&self, args: &[OsString]) -> CliArgScan {
+        self.scan_with_files(args, |_, _, _| {})
+    }
+
+    /// Walks `args` (excluding `argv[0]`) once against the Clap command tree,
+    /// collecting files, workload payload start, early `--color`, effective
+    /// `--format`/`--matrix-format`, matched subcommand path, subcommand help
+    /// intent, and the first top-level positional token index.
+    fn scan_with_files(
+        &self,
+        args: &[OsString],
+        mut on_file: impl FnMut(usize, usize, &OsStr),
+    ) -> CliArgScan {
+        let mut current_cmd = self;
+        let mut positional_index = 0usize;
+        let mut subcommand_path = Vec::new();
+        let mut subcommand_matching_closed = false;
+        let mut in_help = false;
+        let mut asks_for_subcommand_help = false;
+        let mut color_policy = ColorPolicy::Auto;
+        let mut effective_format: Option<String> = None;
+        let mut saw_non_forwarding_root_flag = false;
+        let mut first_top_level_positional_index = None;
+        let mut payload_start = None;
+        let mut i = 0;
+
+        while i < args.len() {
+            let arg = args[i].as_os_str();
+            if arg == "--" {
+                payload_start = Some(i);
+                break;
+            }
+            let at_trailing_hyphen_boundary = current_cmd.trailing_var_arg_positional_index
+                == Some(positional_index)
+                && current_cmd.trailing_allows_hyphen_values;
+            if arg == "-f" || arg == "--file" {
+                if let Some(val) = args.get(i + 1) {
+                    on_file(i, 0, val);
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if let Some(rest) = strip_os_prefix(arg, "--file=") {
+                on_file(i, 0, rest);
+                i += 1;
+                continue;
+            }
+            if let Some(long_body) = strip_os_prefix(arg, "--") {
+                let long_str = long_body.to_string_lossy();
+                let (flag_name, inline_value) = match long_str.split_once('=') {
+                    Some((name, val)) => (name, Some(val)),
+                    None => (long_str.as_ref(), None),
+                };
+                if at_trailing_hyphen_boundary && !current_cmd.is_known_long_flag(flag_name) {
+                    payload_start = Some(i);
+                    break;
+                }
+                if subcommand_path.is_empty()
+                    && (!current_cmd.is_known_long_flag(flag_name)
+                        || matches!(flag_name, "help" | "version"))
+                {
+                    saw_non_forwarding_root_flag = true;
+                }
+                if flag_name == "help" && inline_value.is_none() && !subcommand_path.is_empty() {
+                    asks_for_subcommand_help = true;
+                }
+                if let Some(val) = inline_value {
+                    match flag_name {
+                        "color" => {
+                            color_policy = parse_early_color_value(val).unwrap_or(color_policy);
+                        }
+                        "format" | "matrix-format" => {
+                            effective_format = Some(val.to_string());
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                    continue;
+                }
+                if current_cmd.takes_separate_value_long(flag_name) {
+                    if let Some(val) = args.get(i + 1) {
+                        match flag_name {
+                            "color" => {
+                                if let Some(val_str) = val.to_str() {
+                                    color_policy =
+                                        parse_early_color_value(val_str).unwrap_or(color_policy);
+                                }
+                            }
+                            "format" | "matrix-format" => {
+                                effective_format = Some(val.to_string_lossy().into_owned());
+                            }
+                            _ => {}
+                        }
+                    }
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if os_starts_with(arg, "-") && arg != "-" {
+                // Walk short-flag cluster (e.g. `-qf foo.yaml`, `-ffoo.yaml`, `-f=foo.yaml`, `-e KEY=VAL`).
+                #[cfg(unix)]
+                let raw_bytes = {
+                    use std::os::unix::ffi::OsStrExt;
+                    &arg.as_bytes()[1..]
+                };
+                #[cfg(not(unix))]
+                let raw_owned = arg.to_string_lossy().into_owned();
+                #[cfg(not(unix))]
+                let raw_bytes = &raw_owned.as_bytes()[1..];
+
+                let mut consumed_next = false;
+                let mut pos = 0;
+                while pos < raw_bytes.len() {
+                    let b = raw_bytes[pos];
+                    let ch = b as char;
+                    if at_trailing_hyphen_boundary && !current_cmd.is_known_short_flag(ch) {
+                        payload_start = Some(i);
+                        break;
+                    }
+                    if subcommand_path.is_empty()
+                        && (!current_cmd.is_known_short_flag(ch) || matches!(ch, 'h' | 'V'))
+                    {
+                        saw_non_forwarding_root_flag = true;
+                    }
+                    if ch == 'f' {
+                        let remainder = &raw_bytes[pos + 1..];
+                        if !remainder.is_empty() {
+                            let remainder = remainder.strip_prefix(b"=").unwrap_or(remainder);
+                            #[cfg(unix)]
+                            {
+                                use std::os::unix::ffi::OsStrExt;
+                                on_file(i, pos, OsStr::from_bytes(remainder));
+                            }
+                            #[cfg(not(unix))]
+                            on_file(
+                                i,
+                                pos,
+                                OsStr::new(String::from_utf8_lossy(remainder).as_ref()),
+                            );
+                        } else if let Some(val) = args.get(i + 1) {
+                            on_file(i, pos, val);
+                            consumed_next = true;
+                        }
+                        break;
+                    }
+                    if current_cmd.takes_separate_value_short(ch) {
+                        if pos + 1 >= raw_bytes.len() {
+                            consumed_next = true;
+                        }
+                        break;
+                    }
+                    pos += 1;
+                }
+                if payload_start.is_some() {
+                    break;
+                }
+                i += if consumed_next { 2 } else { 1 };
+                continue;
+            }
+            if let Some(arg_str) = arg.to_str() {
+                if !in_help && arg_str == "help" {
+                    if !subcommand_path.is_empty() {
+                        asks_for_subcommand_help = true;
+                    }
+                    in_help = true;
+                    subcommand_matching_closed = true;
+                    i += 1;
+                    continue;
+                }
+                if in_help {
+                    if current_cmd.find_subcommand(arg_str).is_some() {
+                        asks_for_subcommand_help = true;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if !subcommand_matching_closed
+                    && let Some(sub) = current_cmd.find_subcommand(arg_str)
+                {
+                    subcommand_path.push(arg_str.to_string());
+                    current_cmd = sub;
+                    positional_index = 0;
+                    i += 1;
+                    continue;
+                }
+            }
+            if subcommand_path.is_empty()
+                && !saw_non_forwarding_root_flag
+                && first_top_level_positional_index.is_none()
+            {
+                first_top_level_positional_index = Some(i);
+            }
+            subcommand_matching_closed = true;
+            if current_cmd.trailing_var_arg_positional_index == Some(positional_index) {
+                payload_start = Some(i);
+                break;
+            }
+            positional_index += 1;
+            i += 1;
+        }
+
+        CliArgScan {
+            payload_start,
+            color_policy,
+            effective_format,
+            subcommand_path,
+            asks_for_subcommand_help,
+            first_top_level_positional_index,
+        }
+    }
 }
 
 fn cached_cli_scan_tree() -> &'static CliScanNode {
@@ -462,125 +741,6 @@ fn strip_os_prefix<'a>(value: &'a OsStr, prefix: &str) -> Option<&'a OsStr> {
 
 fn os_starts_with(value: &OsStr, prefix: &str) -> bool {
     strip_os_prefix(value, prefix).is_some()
-}
-
-fn scan_cli_args_for_files_and_payload(
-    root: &CliScanNode,
-    args: &[OsString],
-    mut on_file: impl FnMut(usize, usize, &OsStr),
-) -> Option<usize> {
-    let mut current_cmd = root;
-    let mut positional_index = 0usize;
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_os_str();
-        if arg == "--" {
-            return Some(i);
-        }
-        let at_trailing_hyphen_boundary = current_cmd.trailing_var_arg_positional_index
-            == Some(positional_index)
-            && current_cmd.trailing_allows_hyphen_values;
-        if arg == "-f" || arg == "--file" {
-            if let Some(val) = args.get(i + 1) {
-                on_file(i, 0, val);
-                i += 2;
-                continue;
-            }
-            i += 1;
-            continue;
-        }
-        if let Some(rest) = strip_os_prefix(arg, "--file=") {
-            on_file(i, 0, rest);
-            i += 1;
-            continue;
-        }
-        if let Some(long_body) = strip_os_prefix(arg, "--") {
-            let long_str = long_body.to_string_lossy();
-            let (flag_name, has_equals) = match long_str.split_once('=') {
-                Some((name, _)) => (name, true),
-                None => (long_str.as_ref(), false),
-            };
-            if at_trailing_hyphen_boundary && !current_cmd.is_known_long_flag(flag_name) {
-                return Some(i);
-            }
-            if has_equals {
-                i += 1;
-                continue;
-            }
-            if current_cmd.takes_separate_value_long(flag_name) {
-                i += 2;
-            } else {
-                i += 1;
-            }
-            continue;
-        }
-        if os_starts_with(arg, "-") && arg != "-" {
-            // Walk short-flag cluster (e.g. `-qf foo.yaml`, `-ffoo.yaml`, `-f=foo.yaml`, `-e KEY=VAL`).
-            #[cfg(unix)]
-            let raw_bytes = {
-                use std::os::unix::ffi::OsStrExt;
-                &arg.as_bytes()[1..]
-            };
-            #[cfg(not(unix))]
-            let raw_owned = arg.to_string_lossy().into_owned();
-            #[cfg(not(unix))]
-            let raw_bytes = &raw_owned.as_bytes()[1..];
-
-            let mut consumed_next = false;
-            let mut pos = 0;
-            while pos < raw_bytes.len() {
-                let b = raw_bytes[pos];
-                let ch = b as char;
-                if at_trailing_hyphen_boundary && !current_cmd.is_known_short_flag(ch) {
-                    return Some(i);
-                }
-                if ch == 'f' {
-                    let remainder = &raw_bytes[pos + 1..];
-                    if !remainder.is_empty() {
-                        let remainder = remainder.strip_prefix(b"=").unwrap_or(remainder);
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::ffi::OsStrExt;
-                            on_file(i, pos, OsStr::from_bytes(remainder));
-                        }
-                        #[cfg(not(unix))]
-                        on_file(
-                            i,
-                            pos,
-                            OsStr::new(String::from_utf8_lossy(remainder).as_ref()),
-                        );
-                    } else if let Some(val) = args.get(i + 1) {
-                        on_file(i, pos, val);
-                        consumed_next = true;
-                    }
-                    break;
-                }
-                if current_cmd.takes_separate_value_short(ch) {
-                    if pos + 1 >= raw_bytes.len() {
-                        consumed_next = true;
-                    }
-                    break;
-                }
-                pos += 1;
-            }
-            i += if consumed_next { 2 } else { 1 };
-            continue;
-        }
-        if let Some(arg_str) = arg.to_str()
-            && let Some(sub) = current_cmd.find_subcommand(arg_str)
-        {
-            current_cmd = sub;
-            positional_index = 0;
-            i += 1;
-            continue;
-        }
-        if current_cmd.trailing_var_arg_positional_index == Some(positional_index) {
-            return Some(i);
-        }
-        positional_index += 1;
-        i += 1;
-    }
-    None
 }
 
 /// Splits an `HPC_COMPOSE_FILE` value using the platform path-list separator
@@ -617,7 +777,7 @@ const EMPTY_MEANS_UNSET_ENV_DEFAULTS: &[(&str, &str)] = &[
 /// option whose variable `is_set_but_empty` reports. Clap captures environment
 /// values when the argument is defined and would otherwise feed `""` to the
 /// value parser. Explicit empty flags (`--file ""`) are still rejected.
-fn ignore_empty_env_defaults(
+pub(crate) fn ignore_empty_env_defaults(
     mut command: clap::Command,
     is_set_but_empty: impl Fn(&str) -> bool,
 ) -> clap::Command {
@@ -630,31 +790,8 @@ fn ignore_empty_env_defaults(
 }
 
 fn color_policy_from_raw_args(raw_args: &[OsString]) -> ColorPolicy {
-    let mut policy = ColorPolicy::Auto;
-    let mut index = 1;
-    while index < raw_args.len() {
-        let arg = &raw_args[index];
-        // Everything after `--` belongs to a child command for the CLI's
-        // trailing-argv surfaces (`run`, `alloc`, and `notebook`). Treating a
-        // forwarded `--color=...` as our global flag would make the early Clap
-        // and Miette renderers disagree with the `Cli` value parsed below.
-        if arg == OsStr::new("--") {
-            break;
-        }
-        if arg == OsStr::new("--color") {
-            if let Some(value) = raw_args.get(index + 1).and_then(|value| value.to_str()) {
-                policy = parse_early_color_value(value).unwrap_or(policy);
-                index += 1;
-            }
-        } else if let Some(value) = arg
-            .to_str()
-            .and_then(|value| value.strip_prefix("--color="))
-        {
-            policy = parse_early_color_value(value).unwrap_or(policy);
-        }
-        index += 1;
-    }
-    policy
+    let args = raw_args.get(1..).unwrap_or_default();
+    cached_cli_scan_tree().scan(args).color_policy
 }
 
 fn parse_early_color_value(value: &str) -> Option<ColorPolicy> {
@@ -812,121 +949,22 @@ fn improve_subcommand_tip(root: &clap::Command, raw_args: &[OsString], err: &mut
     }
 }
 
-/// Walks raw CLI arguments with the Clap-derived flag tree, skipping option
-/// values (such as `--profile status` or `-f up`) so they are never mistaken
-/// for subcommand names, and returns the matched subcommand path.
+/// Walks raw CLI arguments with the shared Clap-derived scan tree, skipping
+/// option values (such as `--profile status` or `-f up`) so they are never
+/// mistaken for subcommand names, and returns the matched subcommand path.
 fn matched_subcommand_path(args: &[OsString]) -> Vec<String> {
-    let mut current = cached_cli_scan_tree();
-    let mut path = Vec::new();
-    let mut i = 1usize;
-    while i < args.len() {
-        let arg = args[i].as_os_str();
-        if arg == "--" {
-            break;
-        }
-        if let Some(advance) = skip_option_token(current, args, i) {
-            i += advance;
-            continue;
-        }
-        if let Some(arg_str) = arg.to_str()
-            && let Some(sub) = current.find_subcommand(arg_str)
-        {
-            path.push(arg_str.to_string());
-            current = sub;
-            i += 1;
-            continue;
-        }
-        break;
-    }
-    path
-}
-
-/// If `args[i]` is a long or short flag token, returns how many argv entries
-/// it consumes (1, or 2 when it takes a separate value); otherwise `None`.
-fn skip_option_token(current: &CliScanNode, args: &[OsString], i: usize) -> Option<usize> {
-    let arg = args[i].as_os_str();
-    if let Some(long_body) = strip_os_prefix(arg, "--") {
-        let long_str = long_body.to_string_lossy();
-        let (flag_name, has_equals) = match long_str.split_once('=') {
-            Some((name, _)) => (name, true),
-            None => (long_str.as_ref(), false),
-        };
-        if !has_equals && current.takes_separate_value_long(flag_name) {
-            return Some(2);
-        }
-        return Some(1);
-    }
-    if os_starts_with(arg, "-") && arg != "-" {
-        #[cfg(unix)]
-        let raw_bytes = {
-            use std::os::unix::ffi::OsStrExt;
-            &arg.as_bytes()[1..]
-        };
-        #[cfg(not(unix))]
-        let raw_owned = arg.to_string_lossy().into_owned();
-        #[cfg(not(unix))]
-        let raw_bytes = &raw_owned.as_bytes()[1..];
-
-        let mut consumed_next = false;
-        for (pos, &b) in raw_bytes.iter().enumerate() {
-            let ch = b as char;
-            if current.takes_separate_value_short(ch) {
-                if pos + 1 >= raw_bytes.len() {
-                    consumed_next = true;
-                }
-                break;
-            }
-        }
-        return Some(if consumed_next { 2 } else { 1 });
-    }
-    None
+    cached_cli_scan_tree()
+        .scan(args.get(1..).unwrap_or_default())
+        .subcommand_path
 }
 
 /// Whether the arguments ask for the help of a subcommand rather than of
 /// `hpc-compose` itself.
+#[cfg(test)]
 fn asks_for_subcommand_help(args: &[OsString]) -> bool {
-    let mut current = cached_cli_scan_tree();
-    let mut depth = 0usize;
-    let mut in_help = false;
-    let mut i = 1usize;
-    while i < args.len() {
-        let arg = args[i].as_os_str();
-        if arg == "--" {
-            break;
-        }
-        if arg == "--help" {
-            return depth > 0;
-        }
-        if let Some(advance) = skip_option_token(current, args, i) {
-            i += advance;
-            continue;
-        }
-        if let Some(arg_str) = arg.to_str() {
-            if !in_help && arg_str == "help" {
-                if depth > 0 {
-                    return true;
-                }
-                in_help = true;
-                i += 1;
-                continue;
-            }
-            if in_help {
-                if current.find_subcommand(arg_str).is_some() {
-                    return true;
-                }
-                i += 1;
-                continue;
-            }
-            if let Some(sub) = current.find_subcommand(arg_str) {
-                current = sub;
-                depth += 1;
-                i += 1;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    false
+    cached_cli_scan_tree()
+        .scan(args.get(1..).unwrap_or_default())
+        .asks_for_subcommand_help
 }
 
 /// Replaces the global options, which are the same for every command, by a
@@ -957,7 +995,7 @@ fn point_to_global_options(command: clap::Command) -> clap::Command {
 
 /// Detects Docker-reflex `hpc-compose logs -f` (bare `-f` with no value) so
 /// users get a direct pointer to `--follow` instead of only Clap's missing
-/// `--file <FILE>` value error (`CLI-29`).
+/// `--file <FILE>` value error.
 fn is_bare_logs_follow_mistake(raw_args: &[OsString], err: &clap::Error) -> bool {
     let has_logs = raw_args.iter().skip(1).any(|arg| arg == "logs");
     let has_bare_f = raw_args.iter().skip(1).any(|arg| arg == "-f");
@@ -1105,9 +1143,7 @@ mod tests {
         let collect = |argv: &[&str]| {
             let os = args(argv);
             let mut out = Vec::new();
-            let _ = scan_cli_args_for_files_and_payload(tree, &os[1..], |_, _, path| {
-                out.push(PathBuf::from(path))
-            });
+            let _ = tree.scan_with_files(&os[1..], |_, _, path| out.push(PathBuf::from(path)));
             out
         };
 

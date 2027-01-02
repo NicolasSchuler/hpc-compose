@@ -1,8 +1,19 @@
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap_complete::Shell;
 use hpc_compose::cli::build_cli_command;
+
+const BASH_DYNAMIC_TEMPLATE: &str = include_str!("completions/bash_dynamic.bash");
+const ZSH_DYNAMIC_TEMPLATE: &str = include_str!("completions/zsh_dynamic.zsh");
+const FISH_DYNAMIC_FUNCTIONS: &str = include_str!("completions/fish_dynamic.fish");
+
+const STATIC_COMPLETION_ANCHOR: &str = "_hpc-compose() {";
+const STATIC_COMPLETION_RENAMED: &str = "_hpc-compose_static() {";
+const VALUE_FLAGS_PLACEHOLDER: &str = "__HPC_COMPOSE_VALUE_FLAGS__";
+const BASH_KIND_PLACEHOLDER: &str = "        __HPC_COMPOSE_DYNAMIC_KIND_PLACEHOLDER__)\n            printf '%s\\n' \"$command_path\" >/dev/null\n            ;;";
+const ZSH_KIND_PLACEHOLDER: &str = "        __HPC_COMPOSE_DYNAMIC_KIND_PLACEHOLDER__)\n            print -r -- \"$command_path\" >/dev/null\n            ;;";
 
 pub(crate) fn completions(shell: Shell) -> Result<()> {
     completions_to_writer(shell, &mut io::stdout())
@@ -12,8 +23,7 @@ fn completions_to_writer(shell: Shell, writer: &mut impl Write) -> Result<()> {
     let mut cmd = build_cli_command();
     let mut output = Vec::new();
     clap_complete::generate(shell, &mut cmd, "hpc-compose", &mut output);
-    let fish_value_completions = (shell == Shell::Fish).then(|| fish_value_completions(&cmd));
-    let output = add_dynamic_completion_hooks(shell, output, fish_value_completions)?;
+    let output = add_dynamic_completion_hooks(shell, &cmd, output)?;
     super::write_all_ignoring_broken_pipe(writer, &output, "failed to write shell completions")
 }
 
@@ -27,6 +37,65 @@ const DYNAMIC_VALUE_FLAGS: &[(&str, &str)] = &[
     ("service", "service"),
     ("job-id", "job-id"),
 ];
+
+/// Collects every visible short (`-x`) and long (`--flag`) option across the
+/// Clap command tree that consumes a separate next argv token.
+fn value_taking_flags(cli: &clap::Command) -> Vec<String> {
+    fn walk(command: &clap::Command, flags: &mut BTreeSet<String>) {
+        for arg in command.get_arguments() {
+            if arg.is_hide_set() {
+                continue;
+            }
+            if !arg.get_action().takes_values() || arg.is_require_equals_set() {
+                continue;
+            }
+            if let Some(short) = arg.get_short() {
+                flags.insert(format!("-{short}"));
+            }
+            if let Some(long) = arg.get_long() {
+                flags.insert(format!("--{long}"));
+            }
+        }
+        for sub in command.get_subcommands().filter(|sub| !sub.is_hide_set()) {
+            walk(sub, flags);
+        }
+    }
+    let mut flags = BTreeSet::new();
+    walk(cli, &mut flags);
+    flags.into_iter().collect()
+}
+
+/// Generates Bash or Zsh `case "$flag"` arms for [`DYNAMIC_VALUE_FLAGS`]
+/// directly from the live Clap tree so global flags match everywhere and
+/// subcommand-specific flags match only the command paths that accept them.
+fn dynamic_kind_cases(cli: &clap::Command, print_cmd: &str) -> String {
+    let mut out = Vec::new();
+    for (flag, kind) in DYNAMIC_VALUE_FLAGS {
+        let is_global = cli
+            .get_arguments()
+            .any(|arg| arg.get_long() == Some(*flag) && arg.is_global_set());
+        if is_global {
+            out.push(format!("        --{flag}) {print_cmd} {kind} ;;"));
+            continue;
+        }
+        let paths = command_paths_accepting(cli, flag);
+        if paths.is_empty() {
+            continue;
+        }
+        let pattern = paths
+            .iter()
+            .map(|path| {
+                let escaped = path.join("\\ ");
+                format!("{escaped}|{escaped}\\ *")
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        out.push(format!(
+            "        --{flag})\n            case \"$command_path\" in\n                {pattern}) {print_cmd} {kind} ;;\n            esac\n            ;;"
+        ));
+    }
+    out.join("\n")
+}
 
 /// Builds one Fish `complete` line per (flag, command path) that accepts a
 /// [`DYNAMIC_VALUE_FLAGS`] flag, derived from the Clap tree so Fish only offers
@@ -81,38 +150,83 @@ fn command_paths_accepting(cli: &clap::Command, flag: &str) -> Vec<Vec<String>> 
     out
 }
 
+fn replace_once_required(
+    haystack: &str,
+    needle: &str,
+    replacement: &str,
+    label: &str,
+) -> Result<String> {
+    if !haystack.contains(needle) {
+        bail!("failed to inject dynamic completions: expected anchor '{label}' was not found");
+    }
+    Ok(haystack.replacen(needle, replacement, 1))
+}
+
 fn add_dynamic_completion_hooks(
     shell: Shell,
+    cli: &clap::Command,
     output: Vec<u8>,
-    fish_value_completions: Option<String>,
 ) -> Result<Vec<u8>> {
     match shell {
         Shell::Bash => {
             let script =
                 String::from_utf8(output).context("bash completions were not valid UTF-8")?;
-            Ok(inject_bash_dynamic_completion(script).into_bytes())
+            Ok(inject_bash_dynamic_completion(&script, cli)?.into_bytes())
         }
         Shell::Zsh => {
             let script =
                 String::from_utf8(output).context("zsh completions were not valid UTF-8")?;
-            Ok(inject_zsh_dynamic_completion(script).into_bytes())
+            Ok(inject_zsh_dynamic_completion(&script, cli)?.into_bytes())
         }
         Shell::Fish => {
             let mut script =
                 String::from_utf8(output).context("fish completions were not valid UTF-8")?;
             script.push_str(FISH_DYNAMIC_FUNCTIONS);
             script.push('\n');
-            script.push_str(&fish_value_completions.unwrap_or_default());
+            script.push_str(&fish_value_completions(cli));
             Ok(script.into_bytes())
         }
         _ => Ok(output),
     }
 }
 
-fn inject_bash_dynamic_completion(script: String) -> String {
-    let mut script = script.replacen("_hpc-compose() {", "_hpc-compose_static() {", 1);
-    script.push_str(BASH_DYNAMIC_COMPLETIONS);
-    script
+fn render_dynamic_template(
+    template: &str,
+    kind_placeholder: &str,
+    print_cmd: &str,
+    cli: &clap::Command,
+) -> Result<String> {
+    let value_flags = value_taking_flags(cli).join("|");
+    let kind_cases = dynamic_kind_cases(cli, print_cmd);
+    let rendered = replace_once_required(
+        template,
+        VALUE_FLAGS_PLACEHOLDER,
+        &value_flags,
+        VALUE_FLAGS_PLACEHOLDER,
+    )?;
+    replace_once_required(
+        &rendered,
+        kind_placeholder,
+        &kind_cases,
+        "__HPC_COMPOSE_DYNAMIC_KIND_PLACEHOLDER__",
+    )
+}
+
+fn inject_bash_dynamic_completion(script: &str, cli: &clap::Command) -> Result<String> {
+    let mut script = replace_once_required(
+        script,
+        STATIC_COMPLETION_ANCHOR,
+        STATIC_COMPLETION_RENAMED,
+        STATIC_COMPLETION_ANCHOR,
+    )?;
+    let dynamic = render_dynamic_template(
+        BASH_DYNAMIC_TEMPLATE,
+        BASH_KIND_PLACEHOLDER,
+        "printf '%s\\n'",
+        cli,
+    )?;
+    script.push_str(&dynamic);
+    Ok(script)
 }
 
 /// The dispatch footer `clap_complete` appends to zsh scripts. When the file is
@@ -126,283 +240,25 @@ else
 fi
 "#;
 
-fn inject_zsh_dynamic_completion(script: String) -> String {
-    let script = script.replacen(ZSH_DISPATCH_FOOTER, "", 1);
-    let mut script = script.replacen("_hpc-compose() {", "_hpc-compose_static() {", 1);
-    script.push_str(ZSH_DYNAMIC_COMPLETIONS);
+fn inject_zsh_dynamic_completion(script: &str, cli: &clap::Command) -> Result<String> {
+    let script = replace_once_required(script, ZSH_DISPATCH_FOOTER, "", "ZSH_DISPATCH_FOOTER")?;
+    let mut script = replace_once_required(
+        &script,
+        STATIC_COMPLETION_ANCHOR,
+        STATIC_COMPLETION_RENAMED,
+        STATIC_COMPLETION_ANCHOR,
+    )?;
+    let dynamic = render_dynamic_template(
+        ZSH_DYNAMIC_TEMPLATE,
+        ZSH_KIND_PLACEHOLDER,
+        "print -r --",
+        cli,
+    )?;
+    script.push_str(&dynamic);
     script.push('\n');
     script.push_str(ZSH_DISPATCH_FOOTER);
-    script
+    Ok(script)
 }
-
-const BASH_DYNAMIC_COMPLETIONS: &str = r#"
-
-__hpc_compose_dynamic_command() {
-    local -a commands
-    local word skip_next=""
-    for word in "${COMP_WORDS[@]:1:COMP_CWORD-1}"; do
-        if [[ -n "$skip_next" ]]; then
-            skip_next=""
-            continue
-        fi
-        case "$word" in
-            --) break ;;
-            -f|--file|--profile|--settings-file|--color|--format|--output|--into|--timeout|--log-file|--queue-warn-after|--env)
-                skip_next=1
-                continue
-                ;;
-        esac
-        [[ "$word" == -* ]] && continue
-        commands+=("$word")
-    done
-    printf '%s\n' "${commands[*]}"
-}
-
-__hpc_compose_dynamic_kind() {
-    local command_path="$1"
-    local flag="$2"
-    case "$flag" in
-        --partition) printf '%s\n' partition ;;
-        --profile) printf '%s\n' profile ;;
-        --resources) printf '%s\n' resources ;;
-        --service) printf '%s\n' service ;;
-        --job-id) printf '%s\n' job-id ;;
-        --bundle)
-            case "$command_path" in
-                artifacts|artifacts\ *) printf '%s\n' bundle ;;
-            esac
-            ;;
-    esac
-}
-
-__hpc_compose_dynamic_arg() {
-    local flag="$1"
-    local i
-    for ((i = 1; i < COMP_CWORD; i++)); do
-        case "${COMP_WORDS[i]}" in
-            "$flag")
-                if ((i + 1 < COMP_CWORD)); then
-                    printf '%s\n' "${COMP_WORDS[$((i + 1))]}"
-                    return
-                fi
-                ;;
-            "$flag"=*)
-                printf '%s\n' "${COMP_WORDS[i]#*=}"
-                return
-                ;;
-            -f*)
-                if [[ "$flag" == "-f" && "${COMP_WORDS[i]}" != "-f" ]]; then
-                    printf '%s\n' "${COMP_WORDS[i]#-f}"
-                    return
-                fi
-                ;;
-        esac
-    done
-}
-
-__hpc_compose_dynamic_values() {
-    local kind="$1"
-    local cur="$2"
-    local file profile settings job_id
-    local -a globals args
-    file="$(__hpc_compose_dynamic_arg --file)"
-    if [[ -z "$file" ]]; then
-        file="$(__hpc_compose_dynamic_arg -f)"
-    fi
-    profile="$(__hpc_compose_dynamic_arg --profile)"
-    settings="$(__hpc_compose_dynamic_arg --settings-file)"
-    job_id="$(__hpc_compose_dynamic_arg --job-id)"
-    [[ -n "$profile" ]] && globals+=(--profile "$profile")
-    [[ -n "$settings" ]] && globals+=(--settings-file "$settings")
-    args=(__complete-values --kind "$kind" --prefix "$cur")
-    [[ -n "$file" ]] && args+=(--file "$file")
-    [[ -n "$job_id" ]] && args+=(--job-id "$job_id")
-    command hpc-compose "${globals[@]}" "${args[@]}" 2>/dev/null
-}
-
-_hpc-compose() {
-    local cur prev command_path kind
-    cur="${COMP_WORDS[COMP_CWORD]}"
-    prev="${COMP_WORDS[$((COMP_CWORD - 1))]}"
-    command_path="$(__hpc_compose_dynamic_command)"
-    kind="$(__hpc_compose_dynamic_kind "$command_path" "$prev")"
-    if [[ -n "$kind" ]]; then
-        COMPREPLY=()
-        while IFS= read -r value; do
-            COMPREPLY+=("$value")
-        done < <(__hpc_compose_dynamic_values "$kind" "$cur")
-        if ((${#COMPREPLY[@]} > 0)); then
-            return 0
-        fi
-    fi
-    _hpc-compose_static "$@"
-}
-"#;
-
-const ZSH_DYNAMIC_COMPLETIONS: &str = r#"
-
-__hpc_compose_dynamic_command() {
-    local -a commands
-    local word skip_next
-    for word in "${words[@]:1:$((CURRENT - 2))}"; do
-        if [[ -n "$skip_next" ]]; then
-            skip_next=
-            continue
-        fi
-        case "$word" in
-            --) break ;;
-            -f|--file|--profile|--settings-file|--color|--format|--output|--into|--timeout|--log-file|--queue-warn-after|--env)
-                skip_next=1
-                continue
-                ;;
-        esac
-        [[ "$word" == -* ]] && continue
-        commands+=("$word")
-    done
-    print -r -- "${commands[*]}"
-}
-
-__hpc_compose_dynamic_kind() {
-    local command_path="$1"
-    local flag="$2"
-    case "$flag" in
-        --partition) print -r -- partition ;;
-        --profile) print -r -- profile ;;
-        --resources) print -r -- resources ;;
-        --service) print -r -- service ;;
-        --job-id) print -r -- job-id ;;
-        --bundle)
-            case "$command_path" in
-                artifacts|artifacts\ *) print -r -- bundle ;;
-            esac
-            ;;
-    esac
-}
-
-__hpc_compose_zsh_arg() {
-    local flag="$1"
-    local i=1
-    while ((i < CURRENT)); do
-        case "${words[i]}" in
-            "$flag")
-                if ((i + 1 < CURRENT)); then
-                    print -r -- "${words[$((i + 1))]}"
-                    return
-                fi
-                ;;
-            "$flag"=*)
-                print -r -- "${words[i]#*=}"
-                return
-                ;;
-            -f*)
-                if [[ "$flag" == "-f" && "${words[i]}" != "-f" ]]; then
-                    print -r -- "${words[i]#-f}"
-                    return
-                fi
-                ;;
-        esac
-        ((i++))
-    done
-}
-
-__hpc_compose_zsh_values() {
-    local kind="$1"
-    local file profile settings job_id
-    local -a globals args
-    file="$(__hpc_compose_zsh_arg --file)"
-    if [[ -z "$file" ]]; then
-        file="$(__hpc_compose_zsh_arg -f)"
-    fi
-    profile="$(__hpc_compose_zsh_arg --profile)"
-    settings="$(__hpc_compose_zsh_arg --settings-file)"
-    job_id="$(__hpc_compose_zsh_arg --job-id)"
-    [[ -n "$profile" ]] && globals+=(--profile "$profile")
-    [[ -n "$settings" ]] && globals+=(--settings-file "$settings")
-    args=(__complete-values --kind "$kind" --prefix "$PREFIX")
-    [[ -n "$file" ]] && args+=(--file "$file")
-    [[ -n "$job_id" ]] && args+=(--job-id "$job_id")
-    command hpc-compose "${globals[@]}" "${args[@]}" 2>/dev/null
-}
-
-_hpc-compose() {
-    local prev command_path kind
-    prev="${words[$((CURRENT - 1))]}"
-    command_path="$(__hpc_compose_dynamic_command)"
-    kind="$(__hpc_compose_dynamic_kind "$command_path" "$prev")"
-    if [[ -n "$kind" ]]; then
-        local -a values
-        values=("${(@f)$(__hpc_compose_zsh_values "$kind")}")
-        # Empty output splits into one empty word; drop it so no candidates
-        # falls back to the static completions below.
-        values=(${(@)values:#})
-        if ((${#values} > 0)); then
-            compadd -- "${values[@]}"
-            return
-        fi
-    fi
-    _hpc-compose_static "$@"
-}
-"#;
-
-/// Fish helpers behind the generated [`fish_value_completions`] lines.
-const FISH_DYNAMIC_FUNCTIONS: &str = r#"
-
-function __hpc_compose_dynamic_arg
-    set -l flag $argv[1]
-    set -l words (commandline -opc)
-    set -l count_words (count $words)
-    for i in (seq 1 $count_words)
-        switch $words[$i]
-            case $flag
-                set -l next (math $i + 1)
-                if test $next -le $count_words
-                    printf '%s\n' $words[$next]
-                    return
-                end
-            case "$flag=*"
-                string replace -r "^$flag=" "" -- $words[$i]
-                return
-            case "-f*"
-                if test "$flag" = "-f"; and test "$words[$i]" != "-f"
-                    string replace -r "^-f" "" -- $words[$i]
-                    return
-                end
-        end
-    end
-end
-
-function __hpc_compose_dynamic_contains_command --argument-names wanted
-    set -l words (commandline -opc)
-    string match -q -- "* $wanted *" " $words "
-end
-
-function __hpc_compose_complete_values
-    set -l kind $argv[1]
-    set -l token (commandline -ct)
-    set -l file (__hpc_compose_dynamic_arg --file)
-    if test -z "$file"
-        set file (__hpc_compose_dynamic_arg -f)
-    end
-    set -l profile (__hpc_compose_dynamic_arg --profile)
-    set -l settings (__hpc_compose_dynamic_arg --settings-file)
-    set -l job_id (__hpc_compose_dynamic_arg --job-id)
-    set -l globals
-    set -l args __complete-values --kind $kind --prefix "$token"
-    if test -n "$profile"
-        set globals $globals --profile "$profile"
-    end
-    if test -n "$settings"
-        set globals $globals --settings-file "$settings"
-    end
-    if test -n "$file"
-        set args $args --file "$file"
-    end
-    if test -n "$job_id"
-        set args $args --job-id "$job_id"
-    end
-    command hpc-compose $globals $args 2>/dev/null
-end
-"#;
 
 #[cfg(test)]
 mod tests {
@@ -420,6 +276,8 @@ mod tests {
         assert!(!bash.contains("mapfile"));
         assert!(bash.contains("artifacts|artifacts\\ *)"));
         assert!(bash.contains("--profile) printf '%s\\n' profile ;;"));
+        assert!(bash.contains("--archive-root"));
+        assert!(!bash.contains(VALUE_FLAGS_PLACEHOLDER));
         assert!(!bash.contains(" __complete-values completions"));
 
         let mut zsh = Vec::new();
@@ -430,6 +288,8 @@ mod tests {
         assert!(zsh.contains("__complete-values --kind"));
         assert!(!zsh.contains("'__complete-values:'"));
         assert!(zsh.contains("--profile) print -r -- profile ;;"));
+        assert!(zsh.contains("--archive-root"));
+        assert!(!zsh.contains(VALUE_FLAGS_PLACEHOLDER));
 
         let mut fish = Vec::new();
         completions_to_writer(Shell::Fish, &mut fish).expect("fish completions");
@@ -456,6 +316,31 @@ mod tests {
                 "fish is missing live {flag} completion for {command}"
             );
         }
+    }
+
+    #[test]
+    fn missing_completion_anchor_returns_explicit_error() {
+        let cli = build_cli_command();
+        let bash_err = inject_bash_dynamic_completion("echo no-anchor", &cli)
+            .expect_err("missing bash anchor must fail");
+        assert!(
+            bash_err.to_string().contains(STATIC_COMPLETION_ANCHOR),
+            "{bash_err}"
+        );
+
+        let zsh_footer_err = inject_zsh_dynamic_completion("_hpc-compose() {\n}\n", &cli)
+            .expect_err("missing zsh footer must fail");
+        assert!(
+            zsh_footer_err.to_string().contains("ZSH_DISPATCH_FOOTER"),
+            "{zsh_footer_err}"
+        );
+
+        let zsh_fn_err = inject_zsh_dynamic_completion(ZSH_DISPATCH_FOOTER, &cli)
+            .expect_err("missing zsh function anchor must fail");
+        assert!(
+            zsh_fn_err.to_string().contains(STATIC_COMPLETION_ANCHOR),
+            "{zsh_fn_err}"
+        );
     }
 
     /// Fish offers `--service` and `--job-id` (with live values) only on the
@@ -504,14 +389,16 @@ mod tests {
             }
             for command in commands {
                 assert!(
-                    lines.iter().any(|line| line.contains(&format!(
-                        "-n \"__hpc_compose_dynamic_contains_command {command}\""
-                    ))),
-                    "--{flag} live values missing for {command}"
+                    lines
+                        .iter()
+                        .any(|line| line.contains(&format!("contains_command {command}\""))),
+                    "missing --{flag} completion for {command}"
                 );
             }
         }
-        // Nested subcommands carry every path component in the condition.
+
+        // Nested subcommands use both path segments so a sibling command with
+        // the same tail name does not inherit the flag.
         assert!(fish.contains(
             r#"-l service -r -f -n "__hpc_compose_dynamic_contains_command cache; and __hpc_compose_dynamic_contains_command inspect""#
         ));

@@ -7,7 +7,7 @@ use crate::cli::{
     ReportsCommand, SubmissionCommand,
 };
 use anyhow::{Context, Result};
-use clap::ValueEnum;
+use clap::{CommandFactory as _, FromArgMatches as _, Parser};
 use hpc_compose::cli::{
     CacheCommands, Cli, Commands, CompletionValueKind, CsvOutputFormat, DoctorCommands,
     JobsCommands, NotebookCommands, OutputFormat, RemoteCommands, StatsOutputFormat, WatchMode,
@@ -55,7 +55,7 @@ struct GlobalCommandOptions {
 pub fn run_cli(cli: Cli) -> Result<()> {
     term::init_color(cli.color);
     crate::output::diagnostics::init_logging(cli.verbose, cli.debug);
-    diagnostics::set_notice_format(if requests_json_output(cli.invocation.arguments()) {
+    diagnostics::set_notice_format(if cli.invocation.requests_json_output() {
         NoticeFormat::Json
     } else {
         NoticeFormat::Text
@@ -76,46 +76,52 @@ pub fn run_cli(cli: Cli) -> Result<()> {
     )
 }
 
-/// Returns the last `--format` or `--matrix-format` value before `--` (if any),
-/// matching Clap's last-flag-wins precedence.
-fn effective_format_arg(args: &[OsString]) -> Option<String> {
-    let mut format_value: Option<String> = None;
-    let mut expect_format_value = false;
-    for arg in args.iter().map(|arg| arg.to_string_lossy()) {
-        if expect_format_value {
-            format_value = Some(arg.into_owned());
-            expect_format_value = false;
-            continue;
-        }
-        if arg == "--" {
-            break;
-        }
-        match arg.as_ref() {
-            "--format" | "--matrix-format" => {
-                expect_format_value = true;
-            }
-            value => {
-                if let Some(format) = value
-                    .strip_prefix("--format=")
-                    .or_else(|| value.strip_prefix("--matrix-format="))
-                {
-                    format_value = Some(format.to_string());
-                }
-            }
-        }
-    }
-    format_value
-}
-
-/// Whether the invocation selects JSON output. Like Clap, the last
-/// `--format`/`--matrix-format` value before the workload payload wins, so
-/// `--format json --format text` is text.
-fn requests_json_output(args: &[OsString]) -> bool {
-    effective_format_arg(args).is_some_and(|format| format == "json")
-}
-
 fn usage_error<T>(message: impl Into<String>) -> Result<T> {
     Err(hpc_compose::exit::UsageError::new(message).into())
+}
+
+/// Private Clap parser for the hidden `__complete-values` live-completion
+/// endpoint. Keeping it out of [`Cli`] prevents generated shell completions
+/// from advertising it as a normal subcommand while reusing Clap's flag and
+/// environment-default handling.
+#[derive(Debug, Parser)]
+#[command(name = "hpc-compose __complete-values")]
+struct CompleteValuesCli {
+    #[arg(
+        short = 'f',
+        long = "file",
+        env = "HPC_COMPOSE_FILE",
+        action = clap::ArgAction::Append
+    )]
+    file: Vec<PathBuf>,
+    #[arg(
+        long,
+        env = "HPC_COMPOSE_PROFILE",
+        value_parser = clap::builder::NonEmptyStringValueParser::new()
+    )]
+    profile: Option<String>,
+    #[arg(long, env = "HPC_COMPOSE_SETTINGS_FILE")]
+    settings_file: Option<PathBuf>,
+    #[arg(short = 'q', long)]
+    quiet: bool,
+    #[arg(short = 'v', long, action = clap::ArgAction::Count)]
+    verbose: u8,
+    #[arg(long)]
+    debug: bool,
+    #[arg(
+        long,
+        env = "HPC_COMPOSE_OFFLINE",
+        value_parser = clap::builder::FalseyValueParser::new()
+    )]
+    offline: bool,
+    #[arg(long, default_value = "auto")]
+    color: crate::cli::ColorPolicy,
+    #[arg(long, value_enum)]
+    kind: Option<CompletionValueKind>,
+    #[arg(long, allow_hyphen_values = true)]
+    job_id: Option<String>,
+    #[arg(long, default_value = "", allow_hyphen_values = true)]
+    prefix: String,
 }
 
 /// Handles the internal live-completion value endpoint before Clap parses the
@@ -126,149 +132,45 @@ pub fn run_completion_values_from_raw_args(raw_args: &[OsString]) -> Result<bool
         return Ok(false);
     };
     crate::cli::init_early_presentation(raw_args);
-    // Same environment defaults as the parsed CLI; explicit flags below win.
-    let env_value = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
-    let mut options = GlobalCommandOptions {
-        profile: env_value("HPC_COMPOSE_PROFILE").map(|value| value.to_string_lossy().to_string()),
-        settings_file: env_value("HPC_COMPOSE_SETTINGS_FILE").map(PathBuf::from),
+    let filtered_args = raw_args
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, arg)| (idx != command_index).then_some(arg.clone()));
+    let cmd = crate::cli::ignore_empty_env_defaults(CompleteValuesCli::command(), |name| {
+        env::var_os(name).is_some_and(|value| value.is_empty())
+    });
+    let matches = cmd
+        .try_get_matches_from(filtered_args)
+        .map_err(|err| anyhow::anyhow!("{err}"))?;
+    let mut parsed = CompleteValuesCli::from_arg_matches(&matches)
+        .context("failed to decode __complete-values arguments")?;
+    let file_from_env =
+        matches.value_source("file") == Some(clap::parser::ValueSource::EnvVariable);
+    if file_from_env && parsed.file.len() == 1 {
+        parsed.file = hpc_compose::cli::split_compose_file_env(parsed.file[0].as_os_str());
+    }
+    let kind = parsed
+        .kind
+        .context("__complete-values requires --kind <kind>")?;
+    let options = GlobalCommandOptions {
+        files: parsed.file.clone(),
+        file_from_env,
+        quiet: parsed.quiet,
+        verbose: parsed.verbose,
+        debug: parsed.debug,
+        offline: parsed.offline,
+        profile: parsed.profile,
+        settings_file: parsed.settings_file,
         ..GlobalCommandOptions::default()
     };
-    let mut kind = None;
-    let env_files = env_value("HPC_COMPOSE_FILE")
-        .map(|value| hpc_compose::cli::split_compose_file_env(&value))
-        .unwrap_or_default();
-    let mut cli_files = Vec::new();
-    let mut job_id = None;
-    let mut prefix = String::new();
-    let mut index = 1;
-    while index < raw_args.len() {
-        if index == command_index {
-            index += 1;
-            continue;
-        }
-        let arg = raw_args[index].to_string_lossy();
-        match arg.as_ref() {
-            "--profile" => {
-                if let Some(value) = raw_args.get(index + 1) {
-                    options.profile = Some(value.to_string_lossy().to_string());
-                    index += 2;
-                    continue;
-                }
-            }
-            "--settings-file" => {
-                if let Some(value) = raw_args.get(index + 1) {
-                    options.settings_file = Some(PathBuf::from(value.as_os_str()));
-                    index += 2;
-                    continue;
-                }
-            }
-            "--kind" => {
-                if let Some(value) = raw_args.get(index + 1) {
-                    kind = Some(parse_completion_value_kind(&value.to_string_lossy())?);
-                    index += 2;
-                    continue;
-                }
-            }
-            "--file" | "-f" => {
-                if let Some(value) = raw_args.get(index + 1) {
-                    cli_files.push(PathBuf::from(value.as_os_str()));
-                    index += 2;
-                    continue;
-                }
-            }
-            "--job-id" => {
-                if let Some(value) = raw_args.get(index + 1) {
-                    job_id = Some(value.to_string_lossy().to_string());
-                    index += 2;
-                    continue;
-                }
-            }
-            "--prefix" => {
-                if let Some(value) = raw_args.get(index + 1) {
-                    prefix = value.to_string_lossy().to_string();
-                    index += 2;
-                    continue;
-                }
-            }
-            "--quiet" | "-q" => {
-                options.quiet = true;
-            }
-            "--offline" => {
-                options.offline = true;
-            }
-            _ => {
-                if let Some(value) = arg.strip_prefix("--profile=") {
-                    options.profile = Some(value.to_string());
-                } else if let Some(value) = arg.strip_prefix("--settings-file=") {
-                    options.settings_file = Some(PathBuf::from(value));
-                } else if let Some(value) = arg.strip_prefix("--kind=") {
-                    kind = Some(parse_completion_value_kind(value)?);
-                } else if let Some(value) = arg.strip_prefix("--file=") {
-                    cli_files.push(PathBuf::from(value));
-                } else if let Some(value) = arg.strip_prefix("-f") {
-                    if !value.is_empty() {
-                        cli_files.push(PathBuf::from(value));
-                    }
-                } else if let Some(value) = arg.strip_prefix("--job-id=") {
-                    job_id = Some(value.to_string());
-                } else if let Some(value) = arg.strip_prefix("--prefix=") {
-                    prefix = value.to_string();
-                }
-            }
-        }
-        index += 1;
-    }
-    let files = if !cli_files.is_empty() {
-        cli_files
-    } else {
-        options.file_from_env = !env_files.is_empty();
-        env_files
-    };
-    options.files = files.clone();
-    let kind = kind.context("__complete-values requires --kind <kind>")?;
-    completion_values::complete_values(&options, kind, files, job_id, prefix)?;
+    completion_values::complete_values(&options, kind, parsed.file, parsed.job_id, parsed.prefix)?;
     Ok(true)
 }
 
 /// Finds the hidden `__complete-values` endpoint when it is the first
-/// non-option word, skipping every global option the public CLI accepts before
-/// a subcommand (`-f/--file`, `--color`, `-q`, `-v`, `--debug`, `--profile`,
-/// `--settings-file`, `--offline`) together with their values.
+/// non-option word, driven by the shared Clap command scan tree.
 fn completion_values_command_index(raw_args: &[OsString]) -> Option<usize> {
-    let mut index = 1;
-    while index < raw_args.len() {
-        let arg = raw_args[index].to_string_lossy();
-        match arg.as_ref() {
-            "__complete-values" => return Some(index),
-            "--" => return None,
-            "--quiet" | "--verbose" | "--debug" | "--offline" => index += 1,
-            "-f" | "--file" | "--color" | "--profile" | "--settings-file" => index += 2,
-            value
-                if value.starts_with("--file=")
-                    || value.starts_with("--color=")
-                    || value.starts_with("--profile=")
-                    || value.starts_with("--settings-file=")
-                    || is_global_short_flag_cluster(value)
-                    || (value.starts_with("-f") && value.len() > 2) =>
-            {
-                index += 1;
-            }
-            _ => return None,
-        }
-    }
-    None
-}
-
-/// `-q`, `-v`, `-vv`, `-qv`, ...: Clap-style clusters of the global boolean
-/// short flags.
-fn is_global_short_flag_cluster(value: &str) -> bool {
-    value.strip_prefix('-').is_some_and(|flags| {
-        !flags.is_empty() && flags.chars().all(|flag| matches!(flag, 'q' | 'v'))
-    })
-}
-
-fn parse_completion_value_kind(raw: &str) -> Result<CompletionValueKind> {
-    CompletionValueKind::from_str(raw, true).map_err(|err| anyhow::anyhow!("{err}"))
+    crate::cli::top_level_command_index(raw_args, "__complete-values")
 }
 
 fn ensure_offline_allowed(command: &Commands, options: &GlobalCommandOptions) -> Result<()> {
@@ -573,8 +475,7 @@ fn maybe_announce_parent_compose_file(options: &GlobalCommandOptions, context: &
 }
 
 fn invocation_uses_structured_format(options: &GlobalCommandOptions) -> bool {
-    effective_format_arg(options.invocation.arguments())
-        .is_some_and(|val| !val.eq_ignore_ascii_case("text"))
+    options.invocation.uses_structured_format()
 }
 
 /// Writes `bytes` to `writer`, treating `BrokenPipe` as a clean early exit
@@ -638,7 +539,7 @@ mod tests {
     use super::submission::ensure_run_image_mode_uses_separator;
     use super::submission::split_run_service_args;
     fn raw_args_request_json_output(raw_args: &[OsString]) -> bool {
-        requests_json_output(Invocation::capture(raw_args, &mut Vec::new()).arguments())
+        Invocation::capture(raw_args, &mut Vec::new()).requests_json_output()
     }
 
     use std::path::Path;
@@ -1282,7 +1183,13 @@ mod tests {
     fn effective_format_and_completion_endpoint_stop_at_double_dash() {
         let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
         assert_eq!(
-            effective_format_arg(&args(&["hpc-compose", "run", "--", "--format", "json"])),
+            crate::cli::effective_format_from_raw_args(&args(&[
+                "hpc-compose",
+                "run",
+                "--",
+                "--format",
+                "json"
+            ])),
             None
         );
         assert_eq!(
@@ -1345,14 +1252,18 @@ mod tests {
         .expect("inline completion");
         assert!(handled_inline);
 
-        // Trailing flags missing their values fall through cleanly and error on missing --kind.
-        let err = run_completion_values_from_raw_args(&args(&[
-            "hpc-compose",
-            "__complete-values",
-            "--prefix",
-        ]))
-        .expect_err("missing kind");
+        // Missing --kind and trailing flags missing their values are rejected.
+        let err = run_completion_values_from_raw_args(&args(&["hpc-compose", "__complete-values"]))
+            .expect_err("missing kind");
         assert!(err.to_string().contains("requires --kind"));
+        assert!(
+            run_completion_values_from_raw_args(&args(&[
+                "hpc-compose",
+                "__complete-values",
+                "--prefix",
+            ]))
+            .is_err()
+        );
         assert!(
             run_completion_values_from_raw_args(&args(&[
                 "hpc-compose",
