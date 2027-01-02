@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -559,4 +560,109 @@ pub(crate) fn shell_quote(value: &str) -> String {
         return "''".to_string();
     }
     format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
+/// Writes a fake tool script that records each invocation to `log_path` and
+/// exits non-zero, used by dry-run and offline tests to prove a tool was never
+/// invoked.
+pub(crate) fn write_failing_tool(tmpdir: &Path, name: &str, log_path: &Path) -> PathBuf {
+    let path = tmpdir.join(name);
+    write_script(
+        &path,
+        &format!(
+            r#"#!/bin/bash
+printf '%s\n' "$0 $*" >> '{}'
+exit 42
+"#,
+            log_path.display()
+        ),
+    );
+    path
+}
+
+/// Counts structured diagnostic notice codes emitted as NDJSON on stderr.
+pub(crate) fn static_notice_counts(output: &Output) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for line in stderr_text(output).lines().filter(|line| !line.is_empty()) {
+        let value: serde_json::Value = serde_json::from_str(line)
+            .unwrap_or_else(|err| panic!("stderr line should be valid JSON: {line} ({err})"));
+        let code = value["code"]
+            .as_str()
+            .unwrap_or_else(|| panic!("notice missing code: {value}"))
+            .to_string();
+        *counts.entry(code).or_default() += 1;
+    }
+    counts
+}
+
+/// Output of a CLI run stopped with one Ctrl-C (`SIGINT` to the CLI only).
+pub(crate) struct InterruptedRun {
+    pub(crate) code: Option<i32>,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
+}
+
+/// Spawns the CLI in its own process group, waits until `ready` holds (polled
+/// with the stdout and stderr written so far), delivers one `SIGINT` to the CLI
+/// process only, and collects the result. Panics when the CLI exits before
+/// `ready`, or does not stop within `exit_within` after the `SIGINT`.
+pub(crate) fn run_cli_and_interrupt_when(
+    cwd: &Path,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    ready: impl Fn(&str, &str) -> bool,
+    exit_within: Duration,
+) -> InterruptedRun {
+    let stdout_file = tempfile::NamedTempFile::new().expect("stdout file");
+    let stderr_file = tempfile::NamedTempFile::new().expect("stderr file");
+    let mut command = Command::new(bin_path());
+    command
+        .current_dir(cwd)
+        .args(args)
+        .envs(envs.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout_file.reopen().expect("reopen stdout")))
+        .stderr(Stdio::from(stderr_file.reopen().expect("reopen stderr")))
+        .process_group(0);
+    let mut child = command.spawn().expect("spawn cli");
+    let read = |file: &tempfile::NamedTempFile| fs::read_to_string(file.path()).unwrap_or_default();
+
+    let started = Instant::now();
+    while !ready(&read(&stdout_file), &read(&stderr_file)) {
+        if let Some(status) = child.try_wait().expect("poll cli") {
+            panic!(
+                "cli exited with {status} before it was ready:\n{}\n{}",
+                read(&stdout_file),
+                read(&stderr_file)
+            );
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            let _ = child.kill();
+            panic!("cli never became ready:\n{}", read(&stderr_file));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let rc = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+    assert_eq!(rc, 0, "failed to send SIGINT");
+
+    let interrupted_at = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll cli") {
+            break status;
+        }
+        if interrupted_at.elapsed() > exit_within {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "cli did not stop within {exit_within:?} after Ctrl-C:\n{}",
+                read(&stderr_file)
+            );
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    InterruptedRun {
+        code: status.code(),
+        stdout: read(&stdout_file),
+        stderr: read(&stderr_file),
+    }
 }

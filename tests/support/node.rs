@@ -98,3 +98,110 @@ pub(crate) fn run_in_node(
             .unwrap_or_else(|err| panic!("{name}: node printed no JSON ({err})")),
     )
 }
+
+/// Replaces every spelling of the directory a bundle sits in with the
+/// `<archive-root>` placeholder a report states instead, in all strings of
+/// `value`.
+pub(crate) fn state_bundle_dir_as_archive_root(
+    value: &mut serde_json::Value,
+    spellings: &[String],
+) {
+    match value {
+        serde_json::Value::String(text) => {
+            for spelling in spellings {
+                if text.contains(spelling.as_str()) {
+                    *text = text.replace(spelling.as_str(), "<archive-root>");
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| state_bundle_dir_as_archive_root(item, spellings)),
+        serde_json::Value::Object(fields) => fields
+            .values_mut()
+            .for_each(|field| state_bundle_dir_as_archive_root(field, spellings)),
+        _ => {}
+    }
+}
+
+fn sha256_base64_for_test(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let digest = Sha256::digest(bytes);
+    let mut out = String::new();
+    for chunk in digest.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let t = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((t >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((t >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((t >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(t & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Verifies offline HTML report CSP hashes, zero CDN/network primitives, and
+/// MIT attribution.
+pub(crate) fn assert_zero_cdn_and_valid_csp(html: &str) {
+    assert!(
+        html.contains("default-src 'none'"),
+        "HTML must enforce CSP default-src 'none'"
+    );
+    assert!(html.contains("base-uri 'none'"));
+    assert!(html.contains("form-action 'none'"));
+    assert!(
+        html.contains("Leon Sorokin"),
+        "must preserve uPlot MIT attribution"
+    );
+    assert!(html.contains("The MIT License (MIT)"));
+
+    let uplot_body = tag_body(html, "hpc-uplot-lib");
+    let app_body = tag_body(html, "hpc-report-app");
+    let expected_uplot = format!("'sha256-{}'", sha256_base64_for_test(uplot_body.as_bytes()));
+    let expected_app = format!("'sha256-{}'", sha256_base64_for_test(app_body.as_bytes()));
+    assert!(
+        html.contains(&expected_uplot),
+        "CSP script-src missing exact uPlot sha256 {expected_uplot}"
+    );
+    assert!(
+        html.contains(&expected_app),
+        "CSP script-src missing exact app sha256 {expected_app}"
+    );
+
+    for forbidden in [
+        "<script src=",
+        "<link rel=\"stylesheet\"",
+        "@import",
+        "fetch(",
+        "XMLHttpRequest",
+        "WebSocket(",
+        "EventSource(",
+    ] {
+        assert!(
+            !html.contains(forbidden),
+            "offline HTML must not contain network primitive `{forbidden}`"
+        );
+    }
+    for (idx, _) in html.match_indices("http") {
+        let slice = &html[idx..];
+        if slice.starts_with("http://") || slice.starts_with("https://") {
+            assert!(
+                slice.starts_with("http://www.w3.org/2000/svg")
+                    || slice.starts_with("https://github.com/leeoniya/uPlot"),
+                "unexpected external URL in offline HTML: {}",
+                &slice[..slice.len().min(60)]
+            );
+        }
+    }
+}

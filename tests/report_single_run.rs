@@ -1963,3 +1963,380 @@ console.log(JSON.stringify({{
     assert!(text(1).contains("benchmark never started"), "{result}");
     assert!(text(1).contains("It waited on inference"), "{result}");
 }
+
+#[test]
+fn single_run_report_html_svg_window_csp_node_self_verify_and_bundle_round_trip() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let proj = tmp.path();
+    let compose = write_compose(
+        proj,
+        "compose.yaml",
+        "name: report-bench\nservices:\n  app:\n    image: busybox\n    command: [\"sh\", \"-c\", \"true\"]\n",
+    );
+    write_report_tracked_job(
+        proj,
+        &compose,
+        &ReportJobFixtureSpec {
+            job_id: "77001",
+            gpu_model: "NVIDIA A100-80GB",
+            tp_size: "1",
+            failed: false,
+            with_outage: true,
+            power_w: 250.0,
+            hostname: "gpu-secret-node-99",
+        },
+    );
+
+    // 1. Export bundle with --report --ro-crate and verify SHA256SUMS + tamper rejection.
+    let bundle_dir = proj.join("bundle-77001");
+    let exp = run_cli(
+        proj,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            compose.to_str().unwrap(),
+            "--job-id",
+            "77001",
+            "--out",
+            bundle_dir.to_str().unwrap(),
+            "--report",
+            "--ro-crate",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&exp);
+    let exp_json: Value = serde_json::from_str(&stdout_text(&exp)).expect("export json");
+    assert_eq!(exp_json["export"]["receipt"]["report_included"], true);
+    let report_in_bundle = bundle_dir.join("report.html");
+    assert!(report_in_bundle.is_file());
+    let sums = fs::read_to_string(bundle_dir.join("SHA256SUMS")).expect("SHA256SUMS");
+    assert!(sums.contains("  report.html\n"));
+
+    let ver = run_cli(
+        proj,
+        &["jobs", "export", "--verify", bundle_dir.to_str().unwrap()],
+    );
+    assert_success(&ver);
+
+    // Tamper 1 byte of report.html -> verify MUST fail, then restore.
+    let orig_report = fs::read(&report_in_bundle).expect("orig report");
+    let mut tampered = orig_report.clone();
+    tampered.push(b' ');
+    fs::write(&report_in_bundle, &tampered).expect("write tampered");
+    let ver_fail = run_cli(
+        proj,
+        &["jobs", "export", "--verify", bundle_dir.to_str().unwrap()],
+    );
+    assert_failure(&ver_fail);
+    fs::write(&report_in_bundle, &orig_report).expect("restore report");
+
+    // 2. Deterministic offline stats --html & --svg.
+    let h1 = proj.join("run1.html");
+    let h2 = proj.join("run2.html");
+    let s1 = proj.join("run1.svg");
+    let s2 = proj.join("run2.svg");
+    for (hp, sp) in [(&h1, &s1), (&h2, &s2)] {
+        let out = run_cli(
+            proj,
+            &[
+                "--offline",
+                "stats",
+                "--archive-root",
+                bundle_dir.to_str().unwrap(),
+                "--job-id",
+                "77001",
+                "--html",
+                hp.to_str().unwrap(),
+                "--svg",
+                sp.to_str().unwrap(),
+            ],
+        );
+        assert_success(&out);
+    }
+    let html1 = fs::read_to_string(&h1).expect("html1");
+    let html2 = fs::read_to_string(&h2).expect("html2");
+    let svg1 = fs::read_to_string(&s1).expect("svg1");
+    let svg2 = fs::read_to_string(&s2).expect("svg2");
+    assert_eq!(
+        html1, html2,
+        "offline HTML must be byte-for-byte deterministic"
+    );
+    assert_eq!(svg1, svg2, "SVG figure must be byte-for-byte deterministic");
+
+    // 3. CSP, zero-CDN, MIT attribution, XSS escaping, and SVG contract assertions.
+    assert_zero_cdn_and_valid_csp(&html1);
+    assert!(!html1.contains("gpu-secret-node-99"));
+    assert!(svg1.contains("id=\"hpc-hatch-unobserved\""));
+    assert!(svg1.contains("<metadata>"));
+    assert!(svg1.contains("Power W"));
+    assert!(svg1.matches("M").count() >= 2);
+
+    // 4. Verbatim CLI JSON equality: embedded model.stats_output == stats --summary --by-phase --format json.
+    let data_raw = tag_body(&html1, "hpc-report-data");
+    assert!(!data_raw.contains("</script>"));
+    let embedded: Value = serde_json::from_str(data_raw).expect("embedded payload json");
+    let cli_stats = run_cli(
+        proj,
+        &[
+            "--offline",
+            "stats",
+            "--archive-root",
+            bundle_dir.to_str().unwrap(),
+            "--job-id",
+            "77001",
+            "--summary",
+            "--by-phase",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&cli_stats);
+    let mut cli_stats_json: Value =
+        serde_json::from_str(&stdout_text(&cli_stats)).expect("cli stats");
+    // The CLI names the directory the bundle sits in; the page states it as
+    // `<archive-root>`, so the same bundle renders the same bytes anywhere.
+    // Everything else is equal verbatim.
+    let bundle_spellings = [
+        fs::canonicalize(&bundle_dir)
+            .expect("canonical bundle dir")
+            .to_string_lossy()
+            .into_owned(),
+        bundle_dir.to_string_lossy().into_owned(),
+    ];
+    assert!(stdout_text(&cli_stats).contains(&bundle_spellings[0]));
+    assert!(
+        bundle_spellings
+            .iter()
+            .all(|spelling| !html1.contains(spelling))
+    );
+    state_bundle_dir_as_archive_root(&mut cli_stats_json, &bundle_spellings);
+    assert_eq!(
+        embedded["model"]["stats_output"], cli_stats_json,
+        "embedded stats_output must equal CLI --format json with the bundle directory stated as <archive-root>"
+    );
+
+    // 5. Execute the embedded JS self-verification integrator in Node.js.
+    // Without Node.js this step fails the test unless skipping the
+    // browser-parity tests was asked for (see `run_node_script`); the steps
+    // after it do not need Node.js and run either way.
+    let app_js = tag_body(&html1, "hpc-report-app");
+    let runner = proj.join("verify_js.mjs");
+    let model_json = serde_json::to_string(&embedded["model"]).unwrap();
+    fs::write(
+        &runner,
+        format!(
+            "{app_js}\nconst m = {model_json};\nconst ok = globalThis.__hpcVerifySingleRun(m);\nif (!ok.verified) {{ console.error('expected verified', ok); process.exit(1); }}\nm.stats_output.summary.gpu_energy_wh = (m.stats_output.summary.gpu_energy_wh || 0) + 5.0;\nconst bad = globalThis.__hpcVerifySingleRun(m);\nif (bad.verified) {{ console.error('expected mismatch on tamper', bad); process.exit(2); }}\n"
+        ),
+    )
+    .expect("write runner");
+    if let Some(node_out) = run_node_script(
+        "report_single_run::single_run_report_html_svg_window_csp_node_self_verify_and_bundle_round_trip",
+        &runner,
+    ) {
+        assert!(
+            node_out.status.success(),
+            "JS self-verification failed: {}",
+            String::from_utf8_lossy(&node_out.stderr)
+        );
+    }
+
+    // 6. Verify stats --window <start>..<end> works on the archive.
+    let win_out = run_cli(
+        proj,
+        &[
+            "--offline",
+            "stats",
+            "--archive-root",
+            bundle_dir.to_str().unwrap(),
+            "--job-id",
+            "77001",
+            "--window",
+            "1765100000..1765100020",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&win_out);
+    let win_json: Value = serde_json::from_str(&stdout_text(&win_out)).expect("win json");
+    assert!(win_json["notes"].as_array().unwrap().iter().any(|n| {
+        n.as_str()
+            .unwrap_or("")
+            .contains("window clipped to 1765100000..1765100020")
+    }));
+
+    // 7. Live unredacted stats --html inherits publish-safe redaction (no raw hostname).
+    let live_html_path = proj.join("live.html");
+    let live_out = run_cli(
+        proj,
+        &[
+            "stats",
+            "-f",
+            compose.to_str().unwrap(),
+            "--job-id",
+            "77001",
+            "--html",
+            live_html_path.to_str().unwrap(),
+        ],
+    );
+    assert_success(&live_out);
+    let live_html = fs::read_to_string(&live_html_path).expect("live html");
+    assert!(!live_html.contains("gpu-secret-node-99"));
+    assert!(!live_html.contains("GPU-SECRET-UUID-0001"));
+}
+#[test]
+fn report_annotations_default_omission_opt_in_export_and_html_quarantine() {
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let proj = tmpdir.path();
+    let cache_root = safe_cache_dir();
+    let compose = write_prepare_compose(proj, cache_root.path());
+    write_report_tracked_job(
+        proj,
+        &compose,
+        &ReportJobFixtureSpec {
+            job_id: "89001",
+            gpu_model: "NVIDIA A100-SXM4-80GB",
+            tp_size: "1",
+            failed: false,
+            with_outage: false,
+            power_w: 200.0,
+            hostname: "hkn0421",
+        },
+    );
+    let job_root = proj.join(".hpc-compose/89001");
+    let stats_out = run_cli(
+        proj,
+        &[
+            "stats",
+            "-f",
+            compose.to_str().unwrap(),
+            "--job-id",
+            "89001",
+            "--summary",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&stats_out);
+    let stats_json: Value = serde_json::from_str(&stdout_text(&stats_out)).expect("stats json");
+    let expected_wh = stats_json["summary"]["gpu_energy_wh"]
+        .as_f64()
+        .expect("gpu_energy_wh");
+
+    let valid_ann = hpc_compose::job::JobAnnotationRecord {
+        schema_version: hpc_compose::job::ANNOTATION_SCHEMA_VERSION,
+        id: "ann-ok".to_string(),
+        created_at_unix: 1_765_100_070,
+        author: "hpc-compose-mcp".to_string(),
+        kind: hpc_compose::job::AnnotationKind::Triage,
+        trigger: Some("phase.overrun".to_string()),
+        summary: "Observed GPU energy during steady compute was [ref:energy].".to_string(),
+        provenance: hpc_compose::job::ProvenanceClass::Inferred,
+        model_id: Some("offline-fixture".to_string()),
+        citations: vec![hpc_compose::job::AnnotationCitation {
+            token: "energy".to_string(),
+            call_id: "c1".to_string(),
+            json_pointer: "/summary/gpu_energy_wh".to_string(),
+            provenance: hpc_compose::job::ProvenanceClass::Measured,
+            resolved_value: serde_json::json!(expected_wh),
+            formatted: format!("{expected_wh:.2} Wh"),
+        }],
+        tool_calls: vec![hpc_compose::job::AnnotationToolCallReceipt {
+            call_id: "c1".to_string(),
+            tool: "stats".to_string(),
+            args_summary: "--summary --by-phase --node hkn0421".to_string(),
+            payload_bytes: 256,
+            included_log_text: false,
+            result_sha256: Some("deadbeef".to_string()),
+        }],
+        draft: Some(hpc_compose::job::AnnotationDraftArtifact {
+            kind: hpc_compose::job::DraftArtifactKind::Phases,
+            yaml: "slurm:\n  phases: []\n".to_string(),
+            verified_locally: true,
+            verification_summary: Some("doctor phases matched cleanly".to_string()),
+            cache_key: None,
+        }),
+        snooze_until_unix: None,
+    };
+    let bad_ann = hpc_compose::job::JobAnnotationRecord {
+        id: "ann-bad".to_string(),
+        summary: "Hallucinated energy was 999.9 Wh with no citation.".to_string(),
+        citations: Vec::new(),
+        ..valid_ann.clone()
+    };
+    let ann_path = job_root.join("annotations.jsonl");
+    hpc_compose::job::append_annotation_jsonl(&ann_path, &valid_ann).expect("append valid");
+    hpc_compose::job::append_annotation_jsonl(&ann_path, &bad_ann).expect("append bad");
+
+    // 1. Default jobs export --report MUST omit annotations.jsonl.
+    let def_bundle = proj.join("bundle-default");
+    assert_success(&run_cli(
+        proj,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            compose.to_str().unwrap(),
+            "--job-id",
+            "89001",
+            "--out",
+            def_bundle.to_str().unwrap(),
+            "--report",
+        ],
+    ));
+    assert!(
+        !def_bundle
+            .join(".hpc-compose/89001/annotations.jsonl")
+            .exists()
+    );
+    let def_html = fs::read_to_string(def_bundle.join("report.html")).expect("default report");
+    let def_data: Value =
+        serde_json::from_str(tag_body(&def_html, "hpc-report-data")).expect("default payload");
+    assert!(
+        def_data["model"].get("annotations").is_none(),
+        "default report.html must omit annotations"
+    );
+
+    // 2. Opt-in jobs export --report --include-annotations seals & scrubs annotations.jsonl.
+    let opt_bundle = proj.join("bundle-optin");
+    assert_success(&run_cli(
+        proj,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            compose.to_str().unwrap(),
+            "--job-id",
+            "89001",
+            "--out",
+            opt_bundle.to_str().unwrap(),
+            "--report",
+            "--include-annotations",
+        ],
+    ));
+    assert!(
+        opt_bundle
+            .join(".hpc-compose/89001/annotations.jsonl")
+            .exists()
+    );
+    assert_success(&run_cli(
+        proj,
+        &["jobs", "export", "--verify", opt_bundle.to_str().unwrap()],
+    ));
+    let opt_html = fs::read_to_string(opt_bundle.join("report.html")).expect("opt-in report");
+    assert_zero_cdn_and_valid_csp(&opt_html);
+    assert!(
+        !opt_html.contains("hkn0421"),
+        "raw hostname in annotations must be scrubbed before embedding"
+    );
+    let opt_data: Value =
+        serde_json::from_str(tag_body(&opt_html, "hpc-report-data")).expect("opt-in payload");
+    let anns = opt_data["model"]["annotations"]
+        .as_array()
+        .expect("annotations array");
+    assert_eq!(anns.len(), 2);
+    assert_eq!(anns[0]["verification"]["valid"], true, "anns={anns:?}");
+    assert_eq!(anns[1]["verification"]["valid"], false);
+    assert_eq!(anns[1]["verification"]["unbound_numbers"][0], "999.9");
+}

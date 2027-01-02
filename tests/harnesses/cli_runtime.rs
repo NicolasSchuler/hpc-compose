@@ -17,10 +17,20 @@ mod cli_exec;
 mod cli_exit_codes;
 #[path = "../cli_jobs.rs"]
 mod cli_jobs;
+#[path = "../cli_lifecycle.rs"]
+mod cli_lifecycle;
+#[path = "../cli_local_linux.rs"]
+mod cli_local_linux;
+#[path = "../cli_notebook.rs"]
+mod cli_notebook;
 #[path = "../cli_remote.rs"]
 mod cli_remote;
-#[path = "../cli_runtime.rs"]
-mod cli_runtime;
+#[path = "../cli_stats_diff.rs"]
+mod cli_stats_diff;
+#[path = "../cli_submit_up.rs"]
+mod cli_submit_up;
+#[path = "../cli_watch.rs"]
+mod cli_watch;
 #[path = "../cli_workspace.rs"]
 mod cli_workspace;
 #[path = "../install_script.rs"]

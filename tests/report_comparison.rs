@@ -2299,3 +2299,173 @@ fn stats_json_sampling_adequacy_covers_good_insufficient_and_omitted_summary_cas
         "summary: None must omit sampling_adequacy: {no_summary_json}"
     );
 }
+
+#[test]
+fn comparison_report_html_svg_confounders_ci_range_and_bundle_round_trip() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let proj = tmp.path();
+    let compose = write_compose(
+        proj,
+        "compose.yaml",
+        "name: report-bench\nservices:\n  app:\n    image: busybox\n    command: [\"sh\", \"-c\", \"true\"]\n",
+    );
+    for spec in [
+        ReportJobFixtureSpec {
+            job_id: "88001",
+            gpu_model: "NVIDIA A100-80GB",
+            tp_size: "1",
+            failed: false,
+            with_outage: false,
+            power_w: 200.0,
+            hostname: "node-a",
+        },
+        ReportJobFixtureSpec {
+            job_id: "88002",
+            gpu_model: "NVIDIA A100-80GB",
+            tp_size: "2",
+            failed: false,
+            with_outage: false,
+            power_w: 240.0,
+            hostname: "node-b",
+        },
+        ReportJobFixtureSpec {
+            job_id: "88003",
+            gpu_model: "NVIDIA H100-80GB",
+            tp_size: "2",
+            failed: false,
+            with_outage: false,
+            power_w: 280.0,
+            hostname: "node-c",
+        },
+        ReportJobFixtureSpec {
+            job_id: "88004",
+            gpu_model: "NVIDIA A100-80GB",
+            tp_size: "2",
+            failed: true,
+            with_outage: true,
+            power_w: 210.0,
+            hostname: "node-d",
+        },
+    ] {
+        write_report_tracked_job(proj, &compose, &spec);
+    }
+
+    // Multi-job export with --report seals comparison report.html.
+    let bundle_dir = proj.join("bundle-multi");
+    let exp = run_cli(
+        proj,
+        &[
+            "jobs",
+            "export",
+            "-f",
+            compose.to_str().unwrap(),
+            "--jobs",
+            "88001,88002,88003,88004",
+            "--out",
+            bundle_dir.to_str().unwrap(),
+            "--report",
+        ],
+    );
+    assert_success(&exp);
+    let ver = run_cli(
+        proj,
+        &["jobs", "export", "--verify", bundle_dir.to_str().unwrap()],
+    );
+    assert_success(&ver);
+    let bundle_html = fs::read_to_string(bundle_dir.join("report.html")).expect("bundle html");
+    assert_zero_cdn_and_valid_csp(&bundle_html);
+
+    // 4-run diff --html & --svg: determinism + confounder + n=3 of 4 CI.
+    let c1 = proj.join("cmp1.html");
+    let c2 = proj.join("cmp2.html");
+    let s1 = proj.join("cmp1.svg");
+    for (hp, sp) in [(&c1, Some(&s1)), (&c2, None)] {
+        let mut args = vec![
+            "--offline",
+            "diff",
+            "--jobs",
+            "88001,88002,88003,88004",
+            "--archive-root",
+            bundle_dir.to_str().unwrap(),
+            "--factor",
+            "services.app.environment.TP_SIZE",
+            "--html",
+            hp.to_str().unwrap(),
+        ];
+        if let Some(sp) = sp {
+            args.push("--svg");
+            args.push(sp.to_str().unwrap());
+        }
+        assert_success(&run_cli(proj, &args));
+    }
+    let cmp1 = fs::read_to_string(&c1).expect("cmp1");
+    let cmp2 = fs::read_to_string(&c2).expect("cmp2");
+    assert_eq!(
+        cmp1, cmp2,
+        "comparison HTML must be byte-for-byte deterministic"
+    );
+    assert_zero_cdn_and_valid_csp(&cmp1);
+
+    let data_raw = tag_body(&cmp1, "hpc-report-data");
+    let payload: Value = serde_json::from_str(data_raw).expect("comparison json");
+    assert_eq!(payload["mode"], "comparison");
+    assert!(
+        payload["model"]["confounder_count"].as_u64().unwrap_or(0) >= 1,
+        "A100 vs H100 host difference must be flagged as an uncontrolled confounder"
+    );
+    let incs = payload["model"]["run_inclusions"].as_array().unwrap();
+    assert_eq!(incs.len(), 4);
+    assert_eq!(incs[0]["included_by_default"], true);
+    assert_eq!(incs[1]["included_by_default"], true);
+    assert_eq!(incs[2]["included_by_default"], true);
+    assert_eq!(incs[3]["included_by_default"], false);
+
+    let energy_agg = payload["model"]["aggregates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["metric"] == "gpu_energy_wh" && a["group_label"] == "all included runs")
+        .expect("overall energy aggregate");
+    assert_eq!(energy_agg["included_count"], 3);
+    assert_eq!(energy_agg["total_count"], 4);
+    assert_eq!(energy_agg["summary_kind"], "ci95");
+    assert!(energy_agg["ci95_half_width"].as_f64().is_some());
+
+    // The figure states n per level and its evidence rule: with fewer than
+    // three counted runs per level it draws ranges and claims no CI.
+    let svg = fs::read_to_string(&s1).expect("cmp svg");
+    assert!(
+        svg.contains("n per level: TP_SIZE=1: 1 of 1 run · TP_SIZE=2: 2 of 3 runs."),
+        "{svg}"
+    );
+    assert!(svg.contains("Dotted bars: observed range"), "{svg}");
+    assert!(!svg.contains("Student-t CI"), "{svg}");
+
+    // 2-run diff --html must emit range_only and NEVER a 95% CI.
+    let c_two = proj.join("cmp_two.html");
+    assert_success(&run_cli(
+        proj,
+        &[
+            "--offline",
+            "diff",
+            "--jobs",
+            "88001,88002",
+            "--archive-root",
+            bundle_dir.to_str().unwrap(),
+            "--html",
+            c_two.to_str().unwrap(),
+        ],
+    ));
+    let cmp_two = fs::read_to_string(&c_two).expect("cmp_two");
+    let data_two = tag_body(&cmp_two, "hpc-report-data");
+    let p_two: Value = serde_json::from_str(data_two).expect("cmp_two json");
+    let e2 = p_two["model"]["aggregates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["metric"] == "gpu_energy_wh" && a["group_label"] == "all included runs")
+        .expect("n=2 energy aggregate");
+    assert_eq!(e2["included_count"], 2);
+    assert_eq!(e2["summary_kind"], "range_only");
+    assert!(e2.get("ci95_half_width").is_none());
+}

@@ -12,10 +12,11 @@ mod fixtures;
 mod node;
 
 pub(crate) use cli_runner::{
-    SENSITIVE_ENV_NAME_NEEDLES, assert_failure, assert_submitted, assert_success, bin_path,
-    clear_global_option_env, has_normalized_line, has_normalized_line_prefix, kv_value,
-    normalized_lines, read_script_body, run_cli, run_cli_until_stdout_contains, run_cli_with_env,
-    shell_quote, stderr_text, stdout_text, submitted_headline, test_bash_path, write_script,
+    InterruptedRun, SENSITIVE_ENV_NAME_NEEDLES, assert_failure, assert_submitted, assert_success,
+    bin_path, clear_global_option_env, has_normalized_line, has_normalized_line_prefix, kv_value,
+    normalized_lines, read_script_body, run_cli, run_cli_and_interrupt_when,
+    run_cli_until_stdout_contains, run_cli_with_env, shell_quote, static_notice_counts,
+    stderr_text, stdout_text, submitted_headline, test_bash_path, write_failing_tool, write_script,
 };
 pub(crate) use fake_remote::{write_fake_rsync, write_fake_ssh, write_ssh_rule};
 pub(crate) use fake_runtime::{
@@ -32,15 +33,16 @@ pub(crate) use fake_slurm::{
     write_fake_scontrol, write_fake_squeue, write_fake_squeue_with_argv_log, write_fake_srun,
     write_fake_srun_capture, write_fake_srun_failure, write_fake_srun_failure_policy,
     write_fake_srun_failure_policy_plan, write_fake_sstat, write_fake_sstat_failure,
-    write_fake_watch_sbatch,
 };
 pub(crate) use fixtures::{
-    TrackedJobFiles, runtime_plan, safe_cache_dir, write_artifacts_compose, write_compose,
-    write_env_compose, write_example_compose, write_metrics_compose, write_mount_prepare_compose,
-    write_prepare_compose, write_tracked_job_files,
+    ReportJobFixtureSpec, TrackedJobFiles, replace_submission_record_for_test, runtime_plan,
+    safe_cache_dir, write_artifacts_compose, write_compose, write_env_compose,
+    write_example_compose, write_metrics_compose, write_mount_prepare_compose,
+    write_prepare_compose, write_report_tracked_job, write_tracked_job_files,
 };
 pub(crate) use node::{
-    SKIP_NODE_TESTS_ENV, run_in_node, run_node_script, run_node_script_with, tag_body,
+    SKIP_NODE_TESTS_ENV, assert_zero_cdn_and_valid_csp, run_in_node, run_node_script,
+    run_node_script_with, state_bundle_dir_as_archive_root, tag_body,
 };
 
 /// Returns the repository root directory from Cargo's manifest path.

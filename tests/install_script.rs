@@ -7,7 +7,7 @@ use std::time::UNIX_EPOCH;
 use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 
-use crate::support::{repo_root, write_script};
+use crate::support::{repo_root, stderr_text, write_script};
 
 const BINARY_NAME: &str = "hpc-compose";
 
@@ -463,4 +463,99 @@ fn installer_enforces_https_tls12_for_default_github_downloads() {
             "default GitHub curl invocation must enforce HTTPS + TLS 1.2:\n{line}"
         );
     }
+}
+
+#[test]
+fn install_script_prints_export_path_completions_quickstart_and_shadow_warning() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmpdir = tempfile::tempdir().expect("tmpdir");
+    let dist = tmpdir.path().join("dist");
+    let stage = tmpdir.path().join("stage");
+    fs::create_dir_all(&dist).expect("dist");
+    fs::create_dir_all(&stage).expect("stage");
+
+    let fake_bin = stage.join("hpc-compose");
+    fs::write(&fake_bin, "#!/bin/sh\necho hpc-compose 0.0.0-test\n").expect("fake bin");
+    let mut perms = fs::metadata(&fake_bin).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_bin, perms).expect("chmod");
+
+    let target = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => "x86_64-unknown-linux-musl",
+        ("linux", "aarch64") => "aarch64-unknown-linux-musl",
+        ("macos", "x86_64") => "x86_64-apple-darwin",
+        ("macos", "aarch64") => "aarch64-apple-darwin",
+        (os, arch) => panic!("unsupported platform: {os} {arch}"),
+    };
+    let version = "v0.0.0-cli33";
+    let asset = format!("hpc-compose-{version}-{target}.tar.gz");
+    let archive = dist.join(&asset);
+    let tar_status = std::process::Command::new("tar")
+        .args([
+            "-C",
+            stage.to_str().unwrap(),
+            "-czf",
+            archive.to_str().unwrap(),
+            "hpc-compose",
+        ])
+        .status()
+        .expect("tar");
+    assert!(tar_status.success());
+    let digest = hex::encode(Sha256::digest(fs::read(&archive).expect("read archive")));
+    fs::write(
+        dist.join(format!("{asset}.sha256")),
+        format!("{digest}  {asset}\n"),
+    )
+    .expect("sha256");
+
+    let install_dir = tmpdir.path().join("install/bin");
+    fs::create_dir_all(&install_dir).expect("install_dir");
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("install.sh");
+
+    // Case 1: install_dir not on PATH -> copy-paste export PATH, completions, quickstart.
+    let out1 = std::process::Command::new("sh")
+        .arg(&script)
+        .env("HPC_COMPOSE_BASE_URL", format!("file://{}", dist.display()))
+        .env("HPC_COMPOSE_VERSION", version)
+        .env("HPC_COMPOSE_INSTALL_DIR", &install_dir)
+        .env("SHELL", "/bin/zsh")
+        .output()
+        .expect("run install.sh");
+    assert!(out1.status.success(), "{}", stderr_text(&out1));
+    let err1 = stderr_text(&out1);
+    assert!(
+        err1.contains(&format!("export PATH=\"{}:$PATH\"", install_dir.display())),
+        "{err1}"
+    );
+    assert!(err1.contains("hpc-compose completions zsh"), "{err1}");
+    assert!(err1.contains("quickstart.html"), "{err1}");
+
+    // Case 2: an older binary earlier on PATH triggers shadowing warning.
+    let shadow_dir = tmpdir.path().join("shadow/bin");
+    fs::create_dir_all(&shadow_dir).expect("shadow_dir");
+    let shadow_bin = shadow_dir.join("hpc-compose");
+    write_script(&shadow_bin, "#!/bin/sh\nexit 0\n");
+    let path_env = format!(
+        "{}:{}:{}",
+        shadow_dir.display(),
+        install_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out2 = std::process::Command::new("sh")
+        .arg(&script)
+        .env("HPC_COMPOSE_BASE_URL", format!("file://{}", dist.display()))
+        .env("HPC_COMPOSE_VERSION", version)
+        .env("HPC_COMPOSE_INSTALL_DIR", &install_dir)
+        .env("PATH", &path_env)
+        .output()
+        .expect("run install.sh shadowed");
+    assert!(out2.status.success(), "{}", stderr_text(&out2));
+    let err2 = stderr_text(&out2);
+    assert!(
+        err2.contains("warning: another hpc-compose earlier on PATH"),
+        "{err2}"
+    );
+    assert!(err2.contains(&shadow_bin.display().to_string()), "{err2}");
 }
