@@ -1,3 +1,6 @@
+//! Stage-in, stage-out, and cluster-side Hugging Face (`hf://`) transfer helper
+//! rendering for scratch and shared-storage workflows.
+
 use std::borrow::Cow;
 use std::path::Path;
 

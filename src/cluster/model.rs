@@ -1,3 +1,6 @@
+//! Cluster-internal layer 0: pure data models and policy schema types for
+//! generated and site-maintained cluster profiles.
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};

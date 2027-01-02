@@ -1,3 +1,6 @@
+//! Preflight checks for shared cache/runtime-root path policy, disk space,
+//! mount sources, prepared image artifacts, and active shared-filesystem probes.
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};

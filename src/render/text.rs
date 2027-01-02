@@ -1,3 +1,6 @@
+//! Pure shell-quoting, Bash array literal, path-word, and service log-filename
+//! text helpers shared across render submodules.
+
 pub(super) fn bash_array_literal(items: &[String]) -> String {
     let body = items
         .iter()

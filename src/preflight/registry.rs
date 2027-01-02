@@ -1,3 +1,6 @@
+//! Preflight detection of Enroot container registry credentials for remote
+//! image references.
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};

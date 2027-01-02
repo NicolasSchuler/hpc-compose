@@ -1,3 +1,6 @@
+//! CLI entrypoint for the read-only `hpc-compose-mcp` stdio server,
+//! policy verification command, and offline benchmark harness.
+
 use std::path::PathBuf;
 use std::time::Duration;
 

@@ -1,3 +1,6 @@
+//! Preflight cluster-profile compatibility, distributed launch context, and
+//! site-policy checks.
+
 use crate::cluster::ClusterProfile;
 use crate::diagnostics::{Item, Level, Report};
 use crate::planner::ExecutionSpec;

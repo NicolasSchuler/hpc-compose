@@ -1,3 +1,6 @@
+//! Preflight checks for Slurm MPI plugin availability, profile compatibility,
+//! and PMI library configuration.
+
 use std::env;
 
 use crate::cluster::{ClusterProfile, MpiInstallationProfile, mpi_type_compatible_with_profile};

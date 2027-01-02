@@ -1,3 +1,9 @@
+//! CLI binary entrypoint for `hpc-compose`.
+//!
+//! Collects raw OS arguments, handles the hidden shell-completion endpoint,
+//! dispatches parsed commands into the library crate, renders failures once,
+//! and exits with the stable typed exit code.
+
 use hpc_compose::cli::parse_cli_from;
 use hpc_compose::commands::{run_cli, run_completion_values_from_raw_args};
 use hpc_compose::report_cli_error;

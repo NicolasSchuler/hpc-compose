@@ -1,3 +1,6 @@
+//! `#SBATCH` directive, burst-buffer directive, and Slurm environment
+//! inheritance preamble rendering with optional provenance annotations.
+
 use std::fmt::Display;
 use std::fmt::Write as _;
 use std::path::Path;

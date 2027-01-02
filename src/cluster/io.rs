@@ -1,3 +1,6 @@
+//! Cluster-internal layer 1: upward discovery, TOML loading, validation, and
+//! atomic writing of `.hpc-compose/cluster.toml` profiles.
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

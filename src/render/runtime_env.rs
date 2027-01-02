@@ -1,3 +1,6 @@
+//! Runtime shell variable initialization, allocation/mount/JSON/resume helper
+//! emission, and service state-array declarations for rendered batch scripts.
+
 use std::path::Path;
 
 use super::distributed::{render_distributed_port_helper, render_mpi_hostfile_helper};

@@ -1,3 +1,6 @@
+//! Maintainer binary that generates or verifies checked-in section-1 manpages
+//! for `hpc-compose`.
+
 use std::path::PathBuf;
 
 use anyhow::Result;

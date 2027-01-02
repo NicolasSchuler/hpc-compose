@@ -1,3 +1,6 @@
+//! CLI entrypoint for the `hpc-compose-bar` ambient status-bar and
+//! policy-safe notification companion.
+
 use std::path::PathBuf;
 
 use anyhow::Result;

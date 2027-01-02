@@ -1,3 +1,6 @@
+//! Bash helper rendering and guarded script-file materialization for service
+//! prologue, epilogue, and lifecycle hooks.
+
 use super::text::shell_quote;
 use crate::spec::ServiceHookEvent;
 

@@ -1,3 +1,6 @@
+//! Software-environment shell helper rendering for environment modules, Spack
+//! views, and explicit environment variable exports.
+
 use super::text::shell_quote;
 use crate::spec::SoftwareEnvConfig;
 

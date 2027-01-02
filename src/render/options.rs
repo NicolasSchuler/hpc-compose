@@ -1,3 +1,6 @@
+//! Render configuration options and execution targets (`Sbatch` vs.
+//! `ActiveAllocation`) controlling batch-script generation.
+
 use std::path::PathBuf;
 
 use crate::cluster::ClusterProfile;

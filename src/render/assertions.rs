@@ -1,3 +1,6 @@
+//! Bash helper rendering and per-service registration for post-run service
+//! assertions (exit code, artifact presence, and duration bounds).
+
 use super::text::shell_quote;
 use crate::spec::ServiceAssertSpec;
 use crate::tracked_paths;

@@ -1,3 +1,6 @@
+//! Cluster-internal layer 1: best-effort login-node probing of Slurm
+//! partitions, MPI installations, GPUs, and container runtimes.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::path::{Path, PathBuf};

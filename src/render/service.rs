@@ -1,3 +1,6 @@
+//! Per-service `launch_<service>` Bash function rendering covering mounts,
+//! environment exports, hooks, distributed wrappers, and `srun` invocation.
+
 use super::assertions::render_service_assertion_registration;
 use super::command::{
     build_srun_command_for_backend_with_extra_container_env, execution_argv,

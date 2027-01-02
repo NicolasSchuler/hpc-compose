@@ -1,3 +1,6 @@
+//! Top-level structured batch-script assembly producing [`RenderedScript`]
+//! sections (`shebang`, `header_comments`, `sbatch_directives`, `body`, `spans`).
+
 use anyhow::{Result, bail};
 
 use super::annotate::{Annotations, ProvenanceSpan};

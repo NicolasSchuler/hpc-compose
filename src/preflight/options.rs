@@ -1,3 +1,6 @@
+//! Preflight configuration options selecting required binaries, active
+//! filesystem probes, and optional cluster-profile policy checks.
+
 use std::time::Duration;
 
 use super::shared_fs_probe::fs_probe_timeout_from_env;

@@ -1,3 +1,6 @@
+//! Local launcher script rendering wrapping the shared embedded batch-script
+//! body with local-supervisor bootstrap and dev-reload wiring.
+
 use std::fmt::Write as _;
 use std::path::PathBuf;
 

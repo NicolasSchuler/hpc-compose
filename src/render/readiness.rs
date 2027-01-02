@@ -1,3 +1,6 @@
+//! Readiness probe helper rendering, per-service readiness wait functions, and
+//! dependency-ordered startup synchronization.
+
 use std::collections::BTreeSet;
 
 use super::annotate::Annotations;

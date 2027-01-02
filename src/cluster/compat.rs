@@ -1,3 +1,6 @@
+//! Cluster-internal layer 1: runtime-plan compatibility checks against a
+//! loaded [`ClusterProfile`].
+
 use std::path::Path;
 
 use super::model::{ClusterProfile, ClusterValidationWarning, PartitionProfile};

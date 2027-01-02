@@ -1,3 +1,6 @@
+//! Feature-flag projection from a [`RuntimePlan`] selecting which runtime
+//! helper sections are emitted into a rendered batch script.
+
 use std::collections::BTreeMap;
 
 use crate::launch_environment::distributed_helpers_enabled;

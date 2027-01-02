@@ -1,3 +1,6 @@
+//! Backend-dispatched `srun` command construction and container/host execution
+//! argv rendering for Pyxis, Apptainer, Singularity, and host services.
+
 use super::distributed::{DIST_ENV_NAMES, DIST_SLURM_RANK_ENV_NAMES};
 use crate::domain::service_step_name;
 use crate::launch_environment::distributed_helpers_enabled;

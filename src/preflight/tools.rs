@@ -1,3 +1,6 @@
+//! Preflight binary availability, Slurm plugin/Pyxis probing, readiness-tool,
+//! and metrics-collector prerequisite checks.
+
 use std::path::{Path, PathBuf};
 
 use super::options::Options;

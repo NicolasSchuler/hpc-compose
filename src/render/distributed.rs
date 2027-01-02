@@ -1,3 +1,6 @@
+//! Distributed rendezvous environment variables, rank wrappers, and MPI
+//! hostfile helper rendering for multi-node services.
+
 use crate::cluster::{ClusterProfile, DistributedProfile};
 use crate::launch_environment::{distributed_helpers_enabled, distributed_profile_env_for_service};
 use crate::runtime_plan::RuntimeService;
