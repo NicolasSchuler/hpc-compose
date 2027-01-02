@@ -689,3 +689,87 @@ fn deep_cleanup_age_filter_pruned_dirs_non_file_records_and_target_validation() 
         );
     }
 }
+
+#[test]
+fn cleanup_age_mode_disk_usage_empty_selection_and_managed_artifact_deletion() {
+    let tmpdir = tempdir().expect("tmpdir");
+    let cache_dir = tmpdir.path().join("cache");
+    let compose = write_compose(tmpdir.path(), &cache_dir);
+
+    // 1. Running cleanup when nothing is selected succeeds even before .hpc-compose/ exists.
+    let empty_report = build_deep_cleanup_report(
+        &compose,
+        &cache_dir,
+        CleanupMode::Age { age_days: 7 },
+        true,
+        false,
+    )
+    .expect("empty deep report");
+    assert!(empty_report.jobs.is_empty());
+    assert_eq!(empty_report.total_bytes_reclaimed, Some(0));
+    assert!(
+        empty_report
+            .deep
+            .as_ref()
+            .expect("deep")
+            .orphan_runtime_dirs
+            .is_empty()
+    );
+    run_deep_cleanup_report(&empty_report).expect("run empty report");
+
+    // collect_job_ids_from_jobs_dir on missing dir is a no-op.
+    let mut protected = BTreeSet::new();
+    collect_job_ids_from_jobs_dir(&tmpdir.path().join("no-such-jobs"), &mut protected)
+        .expect("missing jobs dir ok");
+    assert!(protected.is_empty());
+
+    // 2. Age cutoff selects old job with disk usage, deletes archived .sbatch + managed batch log,
+    //    keeps fresh job, and updates latest_job_id_after.
+    let now = unix_timestamp_now();
+    let mut old = tracked_record(
+        &compose,
+        "2001",
+        now.saturating_sub(10 * SECONDS_PER_DAY),
+        "main",
+    );
+    old.cache_dir = cache_dir.clone();
+    old.batch_log_managed = true;
+    old.batch_log = tmpdir.path().join(".hpc-compose/logs/hpc-compose-2001.out");
+    let old_archive = jobs_dir_for(&compose).join("2001.sbatch");
+    old.archived_script_path = Some(old_archive.clone());
+    let fresh = tracked_record(&compose, "2002", now, "main");
+    crate::job::record::write_submission_record_with_script_bytes(&old, Some(b"#!/bin/bash\n"))
+        .expect("write old with script");
+    write_submission_record(&fresh).expect("write fresh");
+    fs::create_dir_all(old.batch_log.parent().expect("log dir")).expect("mkdir log dir");
+    fs::write(&old.batch_log, "old batch output\n").expect("write old batch log");
+
+    let report = build_cleanup_report(&compose, CleanupMode::Age { age_days: 7 }, true, false)
+        .expect("age cleanup report");
+    assert_eq!(report.removed_job_ids, vec!["2001"]);
+    assert_eq!(report.kept_job_ids, vec!["2002"]);
+    assert_eq!(report.latest_job_id_before.as_deref(), Some("2002"));
+    assert_eq!(report.latest_job_id_after.as_deref(), Some("2002"));
+    assert!(report.total_bytes_reclaimed.expect("bytes") > 0);
+
+    // Mismatched removable_paths on selected job is rejected by validate_cleanup_job.
+    let mut bad_paths_job = report
+        .jobs
+        .iter()
+        .find(|j| j.selected)
+        .expect("selected")
+        .clone();
+    bad_paths_job.removable_paths.clear();
+    assert!(
+        validate_cleanup_job(&report, &bad_paths_job)
+            .expect_err("empty removable_paths must fail")
+            .to_string()
+            .contains("removable paths differ")
+    );
+
+    run_cleanup_report(&report).expect("run age cleanup");
+    assert!(!jobs_dir_for(&compose).join("2001.json").exists());
+    assert!(!old_archive.exists());
+    assert!(!old.batch_log.exists());
+    assert!(jobs_dir_for(&compose).join("2002.json").exists());
+}

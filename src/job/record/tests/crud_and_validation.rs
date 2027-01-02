@@ -703,3 +703,316 @@ fn rebase_archive_record_rejects_escaping_compose_symlink_and_resolves_resume_sy
             .is_symlink()
     );
 }
+
+#[test]
+fn record_persist_script_sealing_overlays_scan_and_protected_image_paths_cover_edge_cases() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let root = tmp.path();
+    fs::create_dir(root.join(".git")).expect("git root");
+    let compose = root.join("compose.yaml");
+    let overlay = root.join("overlay.yaml");
+    let cache_dir = root.join("cache");
+    let runtime_override = root.join("custom-runtime");
+    fs::write(
+        &compose,
+        format!(
+            "name: rec-test\nruntime:\n  backend: host\nslurm:\n  cache_dir: {}\n  runtime_root: {}\nservices:\n  app:\n    command: [\"true\"]\n",
+            cache_dir.display(),
+            runtime_override.display()
+        ),
+    )
+    .expect("write compose");
+    fs::write(
+        &overlay,
+        "services:\n  app:\n    command: [\"echo\", \"overlay\"]\n",
+    )
+    .expect("write overlay");
+
+    assert!(latest_run_record_path_for(&compose).ends_with("latest-run.json"));
+    assert!(latest_notebook_record_path_for(&compose).ends_with("latest-notebook.json"));
+
+    let spec = ComposeSpec::load(&compose).expect("load spec");
+    let plan = crate::planner::build_plan(&compose, spec).expect("plan");
+    let runtime_plan = crate::runtime_plan::build_runtime_plan(&plan);
+    let script_path = root.join("job.sbatch");
+    fs::write(&script_path, "#!/bin/bash\necho hello\n").expect("write script");
+
+    // persist_submission_record computes script_sha256 from script_path and seals archived .sbatch.
+    let persisted = persist_submission_record(&compose, root, &script_path, &runtime_plan, "6101")
+        .expect("persist");
+    assert!(persisted.script_sha256.is_some());
+    assert_eq!(
+        persisted.runtime_root.as_deref(),
+        Some(runtime_override.as_path())
+    );
+    let archived = persisted
+        .archived_script_path
+        .as_ref()
+        .expect("archived script path");
+    assert!(archived.is_file());
+    // Idempotent rewrite of identical canonical record succeeds.
+    write_submission_record(&persisted).expect("idempotent rewrite");
+
+    // build_submission_record_with_options preserves overlay_files and load_recorded_spec loads both.
+    let opts = crate::job::model::SubmissionRecordBuildOptions {
+        overlay_files: vec![overlay.clone()],
+        ..Default::default()
+    };
+    let with_overlay = build_submission_record_with_options(
+        &compose,
+        root,
+        &script_path,
+        &runtime_plan,
+        "6102",
+        &opts,
+    )
+    .expect("build with options");
+    assert_eq!(with_overlay.overlay_files.len(), 1);
+    let merged_spec = load_recorded_spec(&compose, &with_overlay).expect("load recorded spec");
+    assert!(merged_spec.services.contains_key("app"));
+
+    // Corrupt sibling record in jobs/ is warned past by scan_job_records.
+    fs::write(jobs_dir_for(&compose).join("corrupt.json"), "{broken").expect("write corrupt");
+    let scanned = scan_job_records(&compose).expect("scan_job_records tolerates corrupt");
+    assert_eq!(scanned.len(), 1);
+    assert_eq!(scanned[0].job_id, "6101");
+    fs::remove_file(jobs_dir_for(&compose).join("corrupt.json")).expect("rm corrupt");
+
+    // protected_image_paths: collects sibling cached_artifacts, absolute provenance image_refs,
+    // and legacy sibling same-cache fallback; rejects modified or missing target.
+    let mut r_main = tracked_record(&compose, "6110", 10, "main");
+    r_main.cache_dir = cache_dir.clone();
+    r_main.cached_artifacts = vec![cache_dir.join("main.sqsh")];
+    r_main.provenance = Some(crate::job::provenance::JobProvenance {
+        tool_version: "0.5.4".into(),
+        git: None,
+        image_refs: BTreeMap::from([
+            ("local".into(), "/shared/local-base.sqsh".into()),
+            ("remote".into(), "docker://python:3.12".into()),
+        ]),
+        image_digests: BTreeMap::new(),
+        staged_inputs: BTreeMap::new(),
+        source_content_hash: None,
+        service_wraps: BTreeMap::new(),
+    });
+    let mut r_sibling = tracked_record(&compose, "6111", 20, "main");
+    r_sibling.cache_dir = cache_dir.clone();
+    r_sibling.cached_artifacts = vec![cache_dir.join("sib.sqsh")];
+    // r_sibling has provenance: None (legacy) with same cache_dir -> also protects r_main.cached_artifacts.
+    write_submission_record(&r_main).expect("write r_main");
+    write_submission_record(&r_sibling).expect("write r_sibling");
+    let protected = protected_image_paths(&r_main).expect("protected paths");
+    assert!(protected.contains(&cache_dir.join("sib.sqsh")));
+    assert!(protected.contains(&PathBuf::from("/shared/local-base.sqsh")));
+    assert!(!protected.contains(&PathBuf::from("docker://python:3.12")));
+    assert!(protected.contains(&cache_dir.join("main.sqsh")));
+
+    let mut mutated = r_main.clone();
+    mutated.submitted_at += 5;
+    assert!(
+        protected_image_paths(&mutated)
+            .expect_err("mutated record must fail cache purge")
+            .to_string()
+            .contains("changed during teardown")
+    );
+    let untracked = tracked_record(&compose, "6999", 99, "main");
+    assert!(
+        protected_image_paths(&untracked)
+            .expect_err("untracked record must fail cache purge")
+            .to_string()
+            .contains("is no longer tracked")
+    );
+
+    // remove_submission_record removes managed batch log and archived script; missing record fails.
+    let managed_log = persisted.batch_log.clone();
+    fs::create_dir_all(managed_log.parent().expect("log parent")).expect("mkdir log parent");
+    fs::write(&managed_log, "batch log").expect("write batch log");
+    remove_submission_record(&persisted).expect("remove persisted");
+    assert!(!managed_log.exists());
+    assert!(!archived.exists());
+    assert!(
+        remove_submission_record(&persisted)
+            .expect_err("removing already-deleted record must fail")
+            .to_string()
+            .contains("missing or is not a regular file")
+    );
+
+    // Non-regular file (directory) at canonical record path fails write_submission_record.
+    let dir_rec = tracked_record(&compose, "6120", 30, "main");
+    fs::create_dir_all(jobs_dir_for(&compose).join("6120.json")).expect("mkdir dir record");
+    assert!(
+        write_submission_record(&dir_rec)
+            .expect_err("directory at record path must fail")
+            .to_string()
+            .contains("not a regular file")
+    );
+    fs::remove_dir(jobs_dir_for(&compose).join("6120.json")).expect("rm dir record");
+
+    // load_submission_record_optional(None) degrades to None when metadata root is broken.
+    let broken_dir = root.join("broken-proj");
+    fs::create_dir_all(&broken_dir).expect("mkdir broken");
+    let broken_compose = broken_dir.join("compose.yaml");
+    fs::write(&broken_compose, "services: {}\n").expect("write broken compose");
+    // Place a regular file where `.hpc-compose` dir should be -> managed_directory_exists errors -> None.
+    fs::write(metadata_root_for(&broken_compose), b"not-a-dir").expect("file as meta root");
+    assert!(load_submission_record_optional(&broken_compose, None).is_none());
+}
+
+#[test]
+fn validation_location_locks_attempts_and_bounded_paths_cover_edge_cases() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let root = tmp.path();
+    let compose = root.join("proj/compose.yaml");
+    let other_compose = root.join("other/compose.yaml");
+    fs::create_dir_all(compose.parent().expect("proj")).expect("mkdir proj");
+    fs::create_dir_all(other_compose.parent().expect("other")).expect("mkdir other");
+    let meta = metadata_root_for(&compose);
+    let jobs = jobs_dir_for(&compose);
+    fs::create_dir_all(&jobs).expect("mkdir jobs");
+
+    // 1. MetadataRootMismatch, wrong job filename, and unowned managed batch_log.
+    let other_rec = tracked_record(&other_compose, "701", 10, "main");
+    let err = validate_submission_record_location(&other_rec, &jobs.join("701.json"), &meta, true)
+        .expect_err("metadata root mismatch");
+    assert!(
+        err.downcast_ref::<SubmissionRecordLocationError>()
+            .is_some_and(|e| matches!(
+                e,
+                SubmissionRecordLocationError::MetadataRootMismatch { .. }
+            ))
+    );
+
+    let rec = tracked_record(&compose, "701", 10, "main");
+    assert!(
+        validate_submission_record_location(&rec, &jobs.join("wrong.json"), &meta, true)
+            .expect_err("wrong filename")
+            .to_string()
+            .contains("tracked filename must be")
+    );
+
+    let mut bad_batch = rec.clone();
+    bad_batch.batch_log_managed = true;
+    bad_batch.batch_log = root.join("elsewhere.out");
+    assert!(
+        validate_submission_record_location(&bad_batch, &jobs.join("701.json"), &meta, true)
+            .expect_err("bad managed batch log")
+            .to_string()
+            .contains("marks batch log")
+    );
+
+    // 2. lock_latest_pointer and lock_latest_index reject non-regular lock paths (directory).
+    let latest_path = latest_record_path_for(&compose);
+    let latest_lock = latest_pointer_lock_path(&latest_path);
+    fs::create_dir_all(&latest_lock).expect("dir as latest lock");
+    assert!(
+        lock_latest_pointer(&latest_path)
+            .expect_err("dir lock must fail")
+            .to_string()
+            .contains("not a regular file")
+    );
+    fs::remove_dir(&latest_lock).expect("rm dir lock");
+
+    let idx_lock = meta.join(format!("{LATEST_INDEX_FILE_NAME}.lock"));
+    fs::create_dir_all(&idx_lock).expect("dir as index lock");
+    assert!(
+        lock_latest_index(&meta)
+            .expect_err("dir index lock must fail")
+            .to_string()
+            .contains("not a regular file")
+    );
+    fs::remove_dir(&idx_lock).expect("rm dir index lock");
+
+    // 3. log_dir_for_record (empty vs populated service_logs), active_job_runtime_dir_for_record,
+    //    attempt_events_path_for_record_bounded, and *_bounded helpers.
+    let job_root = runtime_job_root_for_record(&rec);
+    assert_eq!(log_dir_for_record(&rec), job_root.join("logs"));
+    let mut with_log = rec.clone();
+    with_log
+        .service_logs
+        .insert("api".into(), root.join("custom-logs/api.log"));
+    assert_eq!(log_dir_for_record(&with_log), root.join("custom-logs"));
+
+    assert_eq!(active_job_runtime_dir_for_record(&rec), job_root);
+    assert_eq!(
+        attempt_events_path_for_record_bounded(&rec, 2, Some(root)),
+        None
+    );
+
+    let attempts = job_root.join("attempts");
+    fs::create_dir_all(attempts.join("not-a-number")).expect("mkdir non-num");
+    fs::create_dir_all(attempts.join("1")).expect("mkdir att 1");
+    fs::create_dir_all(attempts.join("3")).expect("mkdir att 3");
+    let att3_events = attempts.join("3/events.jsonl");
+    fs::write(&att3_events, "{}\n").expect("write att3 events");
+    assert_eq!(active_job_runtime_dir_for_record(&rec), attempts.join("3"));
+    assert_eq!(
+        attempt_events_path_for_record_bounded(&rec, 3, Some(root)),
+        Some(att3_events)
+    );
+    assert_eq!(
+        attempt_events_path_for_record_bounded(&rec, 3, Some(&root.join("other"))),
+        None
+    );
+    assert_eq!(
+        state_path_for_record_bounded(&rec, Some(root)),
+        attempts.join("3/state.json")
+    );
+    assert_eq!(
+        events_path_for_record_bounded(&rec, Some(root)),
+        attempts.join("3/events.jsonl")
+    );
+    assert_eq!(
+        app_metrics_path_for_record_bounded(&rec, Some(root)),
+        attempts.join("3/app_metrics.jsonl")
+    );
+
+    // 4. Direct symlink escaping archive boundary with NO attempts returns sentinel;
+    //    broken direct symlink falls back to highest numeric attempt.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        // Broken direct symlink falls back to attempts/3/state.json.
+        symlink("/nonexistent/moved/state.json", job_root.join("state.json")).expect("broken");
+        assert_eq!(
+            latest_or_attempt_child_bounded(&job_root, Some(root), "state.json"),
+            attempts.join("3/state.json")
+        );
+
+        // Escaping direct symlink with no attempts returns `.outside-archive-state.json`.
+        let solo_root = root.join("proj/.hpc-compose/702");
+        fs::create_dir_all(&solo_root).expect("mkdir solo");
+        let outside = tmp.path().join("outside-secret.json");
+        fs::write(&outside, "{}").expect("outside");
+        symlink(&outside, solo_root.join("state.json")).expect("escaping direct");
+        assert_eq!(
+            latest_or_attempt_child_bounded(&solo_root, Some(&root.join("proj")), "state.json"),
+            solo_root.join(".outside-archive-state.json")
+        );
+
+        // Escaping attempts/ symlink causes latest_attempt_dir to return None.
+        let esc_attempts_root = root.join("proj/.hpc-compose/703");
+        fs::create_dir_all(&esc_attempts_root).expect("mkdir 703");
+        let ext_attempts = tmp.path().join("ext-attempts");
+        fs::create_dir_all(ext_attempts.join("5")).expect("mkdir ext 5");
+        symlink(&ext_attempts, esc_attempts_root.join("attempts")).expect("escaping attempts");
+        assert_eq!(
+            latest_attempt_dir(&esc_attempts_root, Some(&root.join("proj"))),
+            None
+        );
+
+        // validate_owned_removal_parents rejects a symlinked managed batch log parent.
+        let mut sym_batch_rec = tracked_record(&compose, "704", 10, "main");
+        sym_batch_rec.batch_log_managed = true;
+        sym_batch_rec.batch_log = root.join("proj/.hpc-compose/logs/hpc-compose-704.out");
+        let ext_logs = tmp.path().join("ext-logs");
+        fs::create_dir_all(&ext_logs).expect("ext logs");
+        symlink(&ext_logs, root.join("proj/.hpc-compose/logs")).expect("sym logs");
+        assert!(
+            validate_owned_removal_parents(&sym_batch_rec, &jobs.join("704.json"))
+                .expect_err("symlinked batch log parent must fail")
+                .to_string()
+                .contains("batch log parent")
+        );
+    }
+}

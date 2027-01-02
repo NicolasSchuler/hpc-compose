@@ -10,7 +10,8 @@ use super::series::{
     nearest_distance, prebucket_aligned_ticks,
 };
 use super::uptime::{
-    SAMPLER_STALL_REASON, UNOBSERVED_TAIL_REASON, build_coverage_windows, longest_outage_seconds,
+    SAMPLER_STALL_REASON, UNOBSERVED_TAIL_REASON, build_coverage_windows,
+    build_cpu_coverage_windows, longest_outage_seconds,
 };
 use super::*;
 use crate::job::{

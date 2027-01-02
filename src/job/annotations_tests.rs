@@ -887,3 +887,128 @@ fn phase_total_requires_lower_bound_handles_matrix_conservation_and_missing_pare
         &matrix_facts
     ));
 }
+
+#[test]
+fn annotations_operator_notes_format_parsing_and_partial_scope_qualifiers() {
+    let facts = serde_json::json!({
+        "summary": {
+            "gpu_energy_wh": 41.25,
+            "gpu_energy_joules": 148500.0,
+            "idle_gpu_seconds": 15.0,
+            "loss_fraction": 0.25,
+            "hit_rate": 0.80,
+            "eval_accuracy": 0.91,
+            "ratio": 0.50,
+            "allocation_evidence": "partial_node_scope",
+            "supports_allocation_conclusions": false
+        },
+        "phases": {
+            "phases": [
+                { "degraded_coverage": true, "coverage_ratio": 1.0, "idle_gpu_seconds": 12.0, "declared_idle_gpu_seconds": 8.0, "undeclared_idle_gpu_seconds": 4.0, "gpu_energy_joules": 1000.0 },
+                { "unobserved": true, "coverage_ratio": 1.0, "gpu_energy_wh": 5.0 },
+                { "uncovered_seconds": 3.0, "coverage_ratio": 1.0, "gpu_energy_wh": 6.0 }
+            ],
+            "conservation": {
+                "gpu_energy_wh_total": 11.0,
+                "partial_coverage_residual_gpu_energy_wh": 1.2
+            }
+        }
+    });
+
+    // 1. Human operator Note & Snooze with Declared provenance are exempt from the bare-digit wall.
+    for kind in [AnnotationKind::Note, AnnotationKind::Snooze] {
+        let mut op = sample_triage_record("Reviewed 2026 run: 4 GPUs idle for 30s.");
+        op.kind = kind;
+        op.provenance = ProvenanceClass::Declared;
+        op.citations.clear();
+        let res = verify_annotation_numbers_by_reference(&op, Some(&facts));
+        assert!(
+            res.valid,
+            "{kind:?} should allow operator bare digits: {res:?}"
+        );
+    }
+
+    // 2. Unclosed `[ref:unterminated` stays literal and trailing punctuation on bare digits trims cleanly.
+    let mut unclosed = sample_triage_record("Saw [ref:unterminated with 42., 7-, and 9, end");
+    unclosed.citations.clear();
+    let res = verify_annotation_numbers_by_reference(&unclosed, Some(&facts));
+    assert!(!res.valid);
+    assert_eq!(res.unbound_numbers, vec!["42", "7", "9"]);
+
+    // 3. extract_formatted_numbers: non-exponent 'e', non-thousands commas, sign after alnum.
+    let parsed = extract_formatted_numbers("42 eV, 1,2 and 1,2345 on node-1 and -7.5")
+        .expect("parse edge tokens");
+    let vals: Vec<f64> = parsed.iter().map(|p| p.value).collect();
+    assert_eq!(vals, vec![42.0, 1.0, 2.0, 1.0, 2345.0, 1.0, -7.5]);
+
+    // 4. is_ratio_pointer recognizes ratio, _fraction, _rate, and _accuracy; has_lower_bound_qualifier variants.
+    for ptr in [
+        "/summary/ratio",
+        "/summary/loss_fraction",
+        "/summary/hit_rate",
+        "/summary/eval_accuracy",
+    ] {
+        assert!(is_ratio_pointer(ptr), "{ptr}");
+    }
+    assert!(!is_ratio_pointer("/summary/gpu_energy_wh"));
+    for q in [
+        "≥ 10",
+        ">= 10",
+        "at least 10",
+        "lower bound 10",
+        "lower-bound 10",
+    ] {
+        assert!(has_lower_bound_qualifier(q), "{q}");
+    }
+
+    // 5. partial_node_scope rejects allocation totals even with a lower-bound qualifier.
+    let mut partial_cit = AnnotationCitation {
+        token: "e".into(),
+        call_id: "stats".into(),
+        json_pointer: "/summary/gpu_energy_wh".into(),
+        provenance: ProvenanceClass::Measured,
+        resolved_value: serde_json::json!(41.25),
+        formatted: "lower-bound 41.25 Wh".into(),
+    };
+    assert!(
+        validate_citation_formatted(&partial_cit, &facts)
+            .expect_err("partial_node_scope must reject allocation totals")
+            .contains("unsupported under partial_node_scope")
+    );
+    partial_cit.json_pointer = "/summary/idle_gpu_seconds".into();
+    partial_cit.resolved_value = serde_json::json!(15.0);
+    partial_cit.formatted = "at least 15 s".into();
+    assert!(
+        validate_citation_formatted(&partial_cit, &facts)
+            .expect_err("partial_node_scope rejects idle_gpu_seconds")
+            .contains("unsupported under partial_node_scope")
+    );
+
+    // 6. phase_total_requires_lower_bound across degraded_coverage, unobserved, uncovered_seconds,
+    //    and conservation residual fields.
+    let complete_summary_facts = serde_json::json!({
+        "summary": { "coverage_ratio": 1.0, "allocation_evidence": "complete" },
+        "phases": facts["phases"].clone()
+    });
+    for ptr in [
+        "/phases/phases/0/idle_gpu_seconds",
+        "/phases/phases/0/declared_idle_gpu_seconds",
+        "/phases/phases/0/undeclared_idle_gpu_seconds",
+        "/phases/phases/0/gpu_energy_joules",
+        "/phases/phases/1/gpu_energy_wh",
+        "/phases/phases/2/gpu_energy_wh",
+        "/phases/conservation/gpu_energy_wh_total",
+    ] {
+        assert!(
+            phase_total_requires_lower_bound(ptr, &complete_summary_facts),
+            "expected lower-bound requirement for {ptr}"
+        );
+    }
+    assert!(summary_is_partial(&facts["summary"]));
+    assert!(summary_is_partial(&serde_json::json!({
+        "supports_allocation_conclusions": false
+    })));
+    assert!(summary_is_partial(&serde_json::json!({
+        "uncovered_seconds": 2.0
+    })));
+}

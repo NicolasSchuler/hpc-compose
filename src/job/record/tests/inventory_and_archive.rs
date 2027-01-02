@@ -912,3 +912,124 @@ fn inventory_helpers_protected_images_repo_lookup_and_display_name_extraction() 
         Some("top-only".into())
     );
 }
+
+#[test]
+fn archive_root_layouts_rebasing_and_inventory_disk_usage_cover_all_fallbacks() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+
+    // 1. Flat single-job archive with include_disk_usage=true, artifacts/payload, resume_dir,
+    //    cache_dir under submit_dir, batch_log in submit_dir, and archived script in job root.
+    let flat = tmp.path().join("flat-rich");
+    fs::create_dir_all(flat.join("artifacts/payload")).expect("payload");
+    fs::create_dir_all(flat.join("resume-data")).expect("resume");
+    fs::create_dir_all(flat.join("my-cache")).expect("cache");
+    fs::write(flat.join("state.json"), r#"{"job_status":"COMPLETED"}"#).expect("state");
+    fs::write(flat.join("401.sbatch"), "#!/bin/bash\necho ok\n").expect("sbatch");
+    fs::write(flat.join("hpc-compose-401.out"), "batch output\n").expect("batch log");
+
+    let mut flat_rec = tracked_record(
+        &PathBuf::from("/orig/proj/compose.yaml"),
+        "401",
+        100,
+        "main",
+    );
+    flat_rec.submit_dir = PathBuf::from("/orig/proj");
+    flat_rec.cache_dir = PathBuf::from("/orig/proj/my-cache");
+    flat_rec.resume_dir = Some(PathBuf::from("/orig/proj/resume-data"));
+    flat_rec.batch_log = PathBuf::from("/orig/proj/hpc-compose-401.out");
+    flat_rec
+        .service_logs
+        .insert("api".into(), PathBuf::from("/")); // invalid filename -> fallback
+    flat_rec.compose_file = PathBuf::from("/"); // invalid filename -> fallback compose.yaml
+    write_json(&flat.join("record.json"), &flat_rec).expect("write flat record");
+
+    let rebased = load_submission_record_from_archive_root(&flat, Some("401")).expect("load flat");
+    let flat_canon = canonical_archive_root(&flat).expect("canon flat");
+    assert_eq!(rebased.compose_file, flat_canon.join("compose.yaml"));
+    assert_eq!(rebased.cache_dir, flat_canon.join("my-cache"));
+    assert_eq!(rebased.resume_dir, Some(flat_canon.join("resume-data")));
+    assert_eq!(rebased.batch_log, flat_canon.join("hpc-compose-401.out"));
+    assert_eq!(
+        rebased.archived_script_path,
+        Some(flat_canon.join("401.sbatch"))
+    );
+    assert_eq!(rebased.script_path, flat_canon.join("401.sbatch"));
+    assert_eq!(
+        rebased.artifact_export_dir.as_deref(),
+        Some(
+            flat_canon
+                .join("artifacts/payload")
+                .to_string_lossy()
+                .as_ref()
+        )
+    );
+    assert!(
+        rebased
+            .service_logs
+            .get("api")
+            .is_some_and(|p| p.ends_with("api.log"))
+    );
+
+    let flat_inv = scan_job_inventory_from_archive_root(&flat, true).expect("flat inv");
+    assert_eq!(flat_inv.jobs.len(), 1);
+    assert!(flat_inv.jobs[0].disk_usage_bytes.is_some());
+
+    // 2. Archive with `latest.json` at root, `<id>/record.json`, external cache/resume cleared,
+    //    missing artifacts payload clearing artifact_export_dir, and non-dir `jobs` file skipped.
+    let arch2 = tmp.path().join("arch2");
+    fs::create_dir_all(arch2.join("402")).expect("mkdir 402");
+    fs::write(arch2.join("jobs"), b"not-a-directory").expect("file named jobs");
+    let mut r402 = tracked_record(
+        &PathBuf::from("/elsewhere/compose.yaml"),
+        "402",
+        200,
+        "main",
+    );
+    r402.submit_dir = PathBuf::from("/elsewhere");
+    r402.cache_dir = PathBuf::from("/other-fs/cache");
+    r402.resume_dir = Some(PathBuf::from("/other-fs/resume"));
+    r402.artifact_export_dir = Some("/other-fs/exports".into());
+    r402.batch_log = PathBuf::from("/");
+    write_json(&arch2.join("402/record.json"), &r402).expect("write 402/record.json");
+    write_json(&arch2.join("latest.json"), &r402).expect("write latest.json");
+
+    let loaded_latest = load_submission_record_from_archive_root(&arch2, None).expect("latest");
+    let arch2_canon = canonical_archive_root(&arch2).expect("canon arch2");
+    assert_eq!(loaded_latest.job_id, "402");
+    assert_eq!(loaded_latest.cache_dir, arch2_canon.join(".cache"));
+    assert_eq!(loaded_latest.resume_dir, None);
+    assert_eq!(loaded_latest.artifact_export_dir, None);
+    assert_eq!(loaded_latest.archived_script_path, None);
+    assert!(loaded_latest.batch_log.ends_with("hpc-compose-402.out"));
+
+    // Explicit job_id finds `<id>/record.json`.
+    let loaded_by_id =
+        load_submission_record_from_archive_root(&arch2, Some("402")).expect("load 402");
+    assert_eq!(loaded_by_id.job_id, "402");
+
+    // 3. Archive with `.hpc-compose/latest.json`, `.hpc-compose/<id>/record.json`, and
+    //    escaping symlinked `jobs` directory skipped with warning.
+    let arch3 = tmp.path().join("arch3");
+    fs::create_dir_all(arch3.join(".hpc-compose/403")).expect("mkdir .hpc-compose/403");
+    let r403 = tracked_record(&arch3.join("compose.yaml"), "403", 300, "main");
+    write_json(&arch3.join(".hpc-compose/403/record.json"), &r403).expect("write 403");
+    write_json(&arch3.join(".hpc-compose/latest.json"), &r403).expect("write meta latest");
+    let loaded_meta_latest =
+        load_submission_record_from_archive_root(&arch3, None).expect("meta latest");
+    assert_eq!(loaded_meta_latest.job_id, "403");
+    let loaded_meta_id =
+        load_submission_record_from_archive_root(&arch3, Some("403")).expect("meta id");
+    assert_eq!(loaded_meta_id.job_id, "403");
+
+    #[cfg(unix)]
+    {
+        let outside = tmp.path().join("outside-jobs");
+        fs::create_dir_all(&outside).expect("outside jobs");
+        write_json(&outside.join("999.json"), &r403).expect("outside 999");
+        std::os::unix::fs::symlink(&outside, arch3.join("jobs")).expect("symlink jobs");
+        // Scanning skips the escaping jobs symlink and falls back cleanly to latest.json.
+        let scanned = scan_submission_records_from_archive_root(&arch3).expect("scan arch3");
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].job_id, "403");
+    }
+}

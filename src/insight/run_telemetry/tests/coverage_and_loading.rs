@@ -893,3 +893,138 @@ fn totals_evidence_overall_and_coverage_at_follow_strict_ordering() {
     assert_eq!(coverage_at(&windows, 150).map(|w| w.start_unix), Some(140));
     assert!(coverage_at(&windows, 161).is_none());
 }
+
+#[test]
+fn compute_telemetry_uptime_covers_single_tick_duplicates_rolling_tail_and_gpu_cpu_fallbacks() {
+    let cov = |ts: u64, collector: &str, expected: u32, observed: u32| CoverageEvent {
+        ts,
+        collector: collector.to_string(),
+        scope: CollectorCoverageScope::Allocation,
+        expected_nodes: expected,
+        observed_nodes: observed,
+        degraded: observed < expected,
+        reason: None,
+    };
+
+    // 1. Single coverage event (ticks.len() == 1) with partial fraction 1/2.
+    let single = vec![cov(T0, "gpu", 2, 1)];
+    let u_single_wall = compute_telemetry_uptime(&[], &[], &single, Some(5), None, Some(20), false)
+        .expect("single tick with wall");
+    assert_eq!(u_single_wall.observed_seconds, 10.0);
+    assert_eq!(u_single_wall.uncovered_seconds, 10.0);
+    assert_eq!(u_single_wall.floored_pct, 50.0);
+
+    let u_single_open = compute_telemetry_uptime(&[], &[], &single, Some(5), None, None, false)
+        .expect("single tick rolling");
+    assert_eq!(u_single_open.observed_seconds, 2.5);
+    assert_eq!(u_single_open.uncovered_seconds, 2.5);
+
+    // 2. Duplicate coverage timestamps take conservative minimum fraction, zero-observed GPU
+    //    falls back to active CPU, and rolling tail (wall_seconds=None) credits final tick.
+    let multi_cov = vec![
+        cov(T0, "gpu", 2, 0),
+        cov(T0, "cpu", 2, 2),
+        cov(T0, "cpu", 2, 1), // duplicate ts -> min(1.0, 0.5) = 0.5
+        cov(T0 + 5, "cpu", 2, 2),
+        cov(T0 + 10, "cpu", 2, 2),
+    ];
+    let rolling = compute_telemetry_uptime(&[], &[], &multi_cov, Some(5), None, None, false)
+        .expect("rolling cpu coverage");
+    // [0,5]: 5*0.5 obs + 2.5 uncov; [5,10]: 5 obs; tail: 5*1.0 obs => 12.5 / 15.0 = 83.3%
+    assert_eq!(rolling.observed_seconds, 12.5);
+    assert_eq!(rolling.uncovered_seconds, 2.5);
+    assert_eq!(rolling.floored_pct, 83.3);
+
+    // Closed span larger than accounted stretch adds trailing time to uncovered.
+    let closed_short =
+        compute_telemetry_uptime(&[], &[], &multi_cov, Some(5), None, Some(25), false)
+            .expect("closed stretch");
+    assert_eq!(closed_short.observed_seconds, 7.5);
+    assert_eq!(closed_short.uncovered_seconds, 17.5);
+
+    // 3. GPU sample-timestamp fallback (legacy runs without coverage.jsonl):
+    //    single valid tick -> 100%, single invalid tick -> 0%.
+    let one_gpu_ok = vec![gpu_row(&iso(0), "n1", "g1", "75")];
+    let u_gpu1 = compute_telemetry_uptime(&one_gpu_ok, &[], &[], Some(5), None, Some(10), false)
+        .expect("single gpu ok");
+    assert_eq!(u_gpu1.floored_pct, 100.0);
+    let one_gpu_na = vec![gpu_row(&iso(0), "n1", "g1", "[N/A]")];
+    let u_gpu_na = compute_telemetry_uptime(&one_gpu_na, &[], &[], Some(5), None, None, false)
+        .expect("single gpu na");
+    assert_eq!(u_gpu_na.floored_pct, 0.0);
+
+    // Multi-sample GPU fallback with invalid timestamp skipped, duplicate timestamp OR-merged,
+    // an invalid-util tick, a stall gap (>2x interval), and both closed and rolling tails.
+    let gpu_series = vec![
+        gpu_row("not-a-timestamp", "n1", "g1", "50"),
+        gpu_row(&iso(0), "n1", "g1", "[N/A]"),
+        gpu_row(&iso(0), "n1", "g2", "80"), // merges with ts=0 -> true
+        gpu_row(&iso(5), "n1", "g1", "[N/A]"), // start_ok = false
+        gpu_row(&iso(25), "n1", "g1", "60"), // 20s stretch (>10s) -> 5s credited (false) + 15s stall
+        gpu_row(&iso(30), "n1", "g1", "[N/A]"), // rolling tail with last ok=false
+    ];
+    let gpu_closed =
+        compute_telemetry_uptime(&gpu_series, &[], &[], Some(5), None, Some(40), false)
+            .expect("gpu closed");
+    assert_eq!(gpu_closed.observed_seconds, 10.0);
+    assert_eq!(gpu_closed.uncovered_seconds, 30.0);
+    assert_eq!(gpu_closed.floored_pct, 25.0);
+
+    let gpu_rolling = compute_telemetry_uptime(&gpu_series, &[], &[], Some(5), None, None, false)
+        .expect("gpu rolling");
+    assert_eq!(gpu_rolling.observed_seconds, 10.0);
+    assert_eq!(gpu_rolling.uncovered_seconds, 25.0);
+
+    // 4. CPU sample fallback when GPU rows are empty.
+    let cpu_row = |at: Option<&str>, pct: Option<f64>| -> CpuSampleRow {
+        serde_json::from_value(serde_json::json!({
+            "sampled_at": at,
+            "node": "n1",
+            "cpu_util_pct": pct
+        }))
+        .expect("cpu row")
+    };
+    let cpu_rows = vec![
+        cpu_row(None, Some(50.0)),
+        cpu_row(Some(&iso(0)), Some(40.0)),
+        cpu_row(Some(&iso(5)), None),
+        cpu_row(Some(&iso(10)), Some(60.0)),
+    ];
+    // Disabled CPU fallback returns None; enabled computes uptime with rolling ok tail.
+    assert!(compute_telemetry_uptime(&[], &cpu_rows, &[], Some(5), None, None, false).is_none());
+    assert!(compute_telemetry_uptime(&[], &[], &[], Some(5), None, None, true).is_none());
+    let cpu_u = compute_telemetry_uptime(&[], &cpu_rows, &[], Some(5), None, None, true)
+        .expect("cpu fallback uptime");
+    // [0,5]: 5 obs; [5,10]: 5 uncov; rolling tail at 10 (ok=true): 5 obs => 10 / 15 = 66.6%
+    assert_eq!(cpu_u.observed_seconds, 10.0);
+    assert_eq!(cpu_u.uncovered_seconds, 5.0);
+    assert_eq!(cpu_u.floored_pct, 66.6);
+
+    // 5. build_cpu_coverage_windows isolates CPU collector events and emits stalls/tails;
+    //    longest_outage_seconds tracks a later longer outage.
+    let mixed_events = vec![
+        cov(T0, "gpu", 1, 1),
+        cov(T0, "cpu", 1, 1),
+        cov(T0 + 25, "cpu", 1, 1), // 20s stall after 5s credit
+    ];
+    let cpu_windows = build_cpu_coverage_windows(&mixed_events, T0, T0 + 50, Some(5));
+    assert!(cpu_windows.iter().all(|w| w.collector == "cpu"));
+    assert!(
+        cpu_windows
+            .iter()
+            .any(|w| w.reason.as_deref() == Some(SAMPLER_STALL_REASON))
+    );
+    assert!(
+        cpu_windows
+            .iter()
+            .any(|w| w.reason.as_deref() == Some(UNOBSERVED_TAIL_REASON))
+    );
+    assert!(build_cpu_coverage_windows(&[cov(T0, "gpu", 1, 1)], T0, T0 + 10, Some(5)).is_empty());
+
+    let outages = [
+        coverage_window(0.0, 5.0, 0.0),
+        coverage_window(5.0, 10.0, 1.0),
+        coverage_window(10.0, 30.0, 0.0),
+    ];
+    assert_eq!(longest_outage_seconds(&outages), 20.0);
+}
