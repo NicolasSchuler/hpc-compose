@@ -221,12 +221,14 @@ fn run_doctor_subcommand(
                 resolve_command_context(options, options.files.clone(), binary_overrides, None)?;
             doctor::doctor_mpi_smoke(
                 context,
-                args.format.or(parent_format),
-                args.service,
-                args.submit,
-                args.script_out,
-                timeout_seconds,
-                options.quiet,
+                doctor::MpiSmokeOptions {
+                    format: args.format.or(parent_format),
+                    service_name: args.service,
+                    submit: args.submit,
+                    script_out: args.script_out,
+                    timeout_seconds,
+                    quiet: options.quiet,
+                },
             )
         }
         DoctorCommands::FabricSmoke(args) => {
