@@ -718,7 +718,7 @@ fn top_level_modules_form_strict_acyclic_dag() {
     );
 }
 
-/// Top-level module layer assignments matching `ARCHITECTURE.md` (`ARCH-05`).
+/// Top-level module layer assignments matching `ARCHITECTURE.md`.
 ///
 /// Layer index mapping:
 /// - `0`: Pure leaves, zero crate deps (`Layer 0`)

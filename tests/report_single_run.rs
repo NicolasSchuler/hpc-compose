@@ -1569,7 +1569,7 @@ function textOf(node) {{
     )
 }
 
-/// Regression test for B7: clicking a verified `[ref:...]` citation targeting
+/// Regression test: clicking a verified `[ref:...]` citation targeting
 /// a KPI tile highlights the tile, and clicking one targeting a row inside the
 /// hidden `#hpc-table-view` reveals `#hpc-table-view`, sets `aria-pressed`,
 /// updates `#hpc-toggle-table` text to `"Hide table view"`, and never throws
@@ -1615,7 +1615,7 @@ fn citation_click_highlights_kpi_and_reveals_hidden_table_view_without_reference
 
     let annotation = json!({
         "schema_version": 1,
-        "id": "ann-b7",
+        "id": "ann-citation",
         "created_at_unix": T0 + 70,
         "author": "hpc-compose-mcp",
         "kind": "triage",
@@ -1744,7 +1744,7 @@ console.log(JSON.stringify({{ citeCount: cites.length, afterWall, afterPhase }})
     );
 }
 
-/// Regression test for H16: `integrateRun` classifies window-level allocation
+/// Regression test: `integrateRun` classifies window-level allocation
 /// evidence so a brush window over a partial-node stretch reports
 /// `partial_node_scope`, a window over a gap/stall reports `lower_bound`, and
 /// a cleanly covered window reports `complete`.

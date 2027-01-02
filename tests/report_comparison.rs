@@ -1135,7 +1135,7 @@ fn comparison_of_an_exported_bundle_renders_the_same_bytes_wherever_the_bundle_s
     );
 }
 
-/// Regression test for B8: passing duplicate job IDs (such as
+/// Regression test: passing duplicate job IDs (such as
 /// `--jobs A,A,A,B,B,B`) is rejected before loading records or writing a
 /// report, for both archive replays and live comparisons.
 #[test]
@@ -1199,7 +1199,7 @@ fn duplicate_job_ids_are_rejected_for_archive_and_live_comparisons() {
     assert!(!live_html.exists(), "no report should be written on error");
 }
 
-/// Regression test for H15 & overlay anchor handling:
+/// Regression test for pairwise confounders, lower-bound energy, and overlay anchor handling:
 /// 1. In a 3-level comparison where only level 3 uses an older GPU driver, the
 ///    baseline-vs-first-treatment pair `(1, 2)` is NOT falsely confounded by
 ///    level 3's driver.

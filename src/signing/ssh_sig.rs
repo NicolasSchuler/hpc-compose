@@ -51,7 +51,7 @@ impl DiscoveryEnv<'_> {
     }
 }
 
-/// Smart SSH signing key auto-discovery chain (§7.1):
+/// Smart SSH signing key auto-discovery chain:
 ///
 /// 1. Explicit `--sign-key <PATH>`
 /// 2. `HPC_COMPOSE_SIGNING_KEY` or `[defaults.trust].signing_key` (unless `"auto"`)

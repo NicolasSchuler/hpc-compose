@@ -416,7 +416,7 @@ pub(crate) struct ReportServiceCustody {
 }
 
 /// Non-circular provenance & chain-of-custody metadata rendered inside
-/// single-run and comparison HTML reports (§7.4).
+/// single-run and comparison HTML reports.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub(crate) struct ReportChainOfCustody {
     #[serde(default, skip_serializing_if = "Option::is_none")]

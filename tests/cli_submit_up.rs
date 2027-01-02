@@ -840,7 +840,7 @@ echo "Submitted batch job 12345"
     let out = stdout_text(&submit);
     assert_submitted(&submit, "12345");
     // Default cwd compose file + latest job omit redundant `-f` and `--job-id`
-    // flags (`CLI-07`). This fixture has no artifact export directory, so a
+    // flags. This fixture has no artifact export directory, so a
     // pull hint would be a dead end.
     let hints = out.split("Next:\n").nth(1).expect("next-step hints");
     assert!(hints.contains("hpc-compose status"), "{hints}");
@@ -4109,7 +4109,7 @@ fn offline_status_and_debug_verdict_and_duplicate_up_warning_work_end_to_end() {
     );
     assert_success(&submit1);
 
-    // CLI-18: `--offline status` must succeed locally without calling squeue.
+    // `--offline status` must succeed locally without calling squeue.
     let offline_status = run_cli(
         tmpdir.path(),
         &[
@@ -4132,7 +4132,7 @@ fn offline_status_and_debug_verdict_and_duplicate_up_warning_work_end_to_end() {
         "--offline status must not invoke squeue"
     );
 
-    // CLI-21: submitting a second job while 12345 is still RUNNING warns on
+    // Submitting a second job while 12345 is still RUNNING warns on
     // non-TTY stderr and mentions `hpc-compose watch`.
     let sbatch2 = tmpdir.path().join("sbatch2");
     write_script(
@@ -4166,7 +4166,7 @@ fn offline_status_and_debug_verdict_and_duplicate_up_warning_work_end_to_end() {
     );
     assert!(submit2_err.contains("hpc-compose watch"), "{submit2_err}");
 
-    // CLI-20: `debug` leads with a concise Verdict line and prints `compose file:` once.
+    // `debug` leads with a concise Verdict line and prints `compose file:` once.
     let sacct_done = tmpdir.path().join("sacct-done");
     write_script(
         &sacct_done,

@@ -20,7 +20,7 @@ fn validate_and_render_commands_work() {
     let validate_stdout = stdout_text(&validate);
     assert!(validate_stdout.contains("spec is valid"));
     // Success output points along the authoring -> run funnel, omitting
-    // redundant `-f <abs>` when the default ./compose.yaml matches cwd (`CLI-07`).
+    // redundant `-f <abs>` when the default ./compose.yaml matches cwd.
     assert!(validate_stdout.contains("Next:"));
     assert!(
         validate_stdout.contains("hpc-compose plan"),
@@ -2707,7 +2707,7 @@ fn config_variables_preserves_interpolation_and_authoring_diagnostics() {
         assert!(diagnostic.contains(expected), "{field}: {diagnostic}");
     }
 
-    // CLI-32: `config --variables` lists missing required variables with
+    // `config --variables` lists missing required variables with
     // `<missing>` markers instead of aborting on the first unset variable.
     let missing_compose = write_compose(
         tmpdir.path(),
