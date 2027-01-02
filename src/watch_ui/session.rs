@@ -18,7 +18,7 @@ use super::logs::{
 use super::model::{LogAnchor, LogViewport, STOPS_JOB_HINT, WatchFrameModel, frame_is_usable};
 use super::preferences::{QuitAction, ServiceSort, WatchPrefs};
 use super::replay::ArchiveReplayState;
-use super::sampler::SamplerTail;
+use super::sampler::SamplerGapState;
 use super::selection::{
     effective_services, first_failed_service_name, initial_selected_index, preserve_selected_index,
     selected_effective_service,
@@ -32,6 +32,7 @@ use super::telemetry::{
 use super::text::{skip_cells, strip_ansi, visible_width, wrapped_row_count};
 use super::widgets::Glyphs;
 use super::worker::{DrainedWorker, ProbeEvent, probe_failure};
+use crate::cli::HoldOnExit;
 use crate::insight::files::{
     JobFilesInventory, LogSeverity, build_job_files_inventory, build_job_files_inventory_with,
     log_severity,
@@ -51,7 +52,6 @@ use crate::job::repository::{
 use crate::output::HintContext;
 use crate::term::StyleContext;
 use anyhow::Result;
-use hpc_compose::cli::HoldOnExit;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -265,9 +265,9 @@ pub(super) struct WatchSession<'r> {
     live_run_stats: LiveRunStats,
     /// Window the telemetry charts show (`t`).
     telemetry_window: TelemetryWindow,
-    /// Tail reader of the sampler files; `None` in archive replay and once
-    /// the finished run is loaded.
-    sampler_tail: Option<SamplerTail>,
+    /// Compact `O(nodes)` per-node silence tracker streamed from the
+    /// background worker's sampler tail.
+    sampler_gap_state: SamplerGapState,
     /// The tail reader handed out a tick, so worker refreshes no longer
     /// feed the history.
     tail_has_data: bool,
@@ -429,22 +429,10 @@ impl<'r> WatchSession<'r> {
         let mut telemetry_history = Vec::with_capacity(TELEMETRY_RING_CAPACITY);
         let mut telemetry_recent = Vec::new();
         let mut live_run_stats = LiveRunStats::default();
-        let mut sampler_tail = None;
-        let mut tail_has_data = false;
-        match &finished_run {
-            Some(run) => (telemetry_history, telemetry_recent) = finished_run_history(run),
-            None if !archive_mode => {
-                // The first poll reads what the sampler wrote so far.
-                let mut tail = SamplerTail::new(record.clone());
-                for tick in tail.poll(snapshot.scheduler.terminal) {
-                    tail_has_data = true;
-                    live_run_stats.push(&tick);
-                    push_telemetry_sample(&mut telemetry_history, tick.clone());
-                    push_recent_sample(&mut telemetry_recent, tick);
-                }
-                sampler_tail = Some(tail);
-            }
-            None => {}
+        let sampler_gap_state = SamplerGapState::default();
+        let tail_has_data = false;
+        if let Some(run) = &finished_run {
+            (telemetry_history, telemetry_recent) = finished_run_history(run);
         }
         if telemetry_history.is_empty()
             && let Some(telemetry) = initial_telemetry.as_ref()
@@ -456,7 +444,7 @@ impl<'r> WatchSession<'r> {
         live_run_stats.refresh();
         let base_snapshot = snapshot.clone();
         let base_telemetry = initial_telemetry.clone();
-        let replay = if archive_mode {
+        let mut replay = if archive_mode {
             let declared_phases = load_declared_phases_for_record(None, record, true);
             if let Some(run) = finished_run.as_ref() {
                 let ev_min = events.iter().map(|e| e.ts_unix).min();
@@ -493,12 +481,9 @@ impl<'r> WatchSession<'r> {
             None
         };
         let replay_active = archive_mode && prefs.archive_replay && replay.is_some();
-        if replay_active && let Some(state) = replay.as_ref() {
-            let (hist, rec, stats, tel) = state.materialize(base_telemetry.as_ref());
-            telemetry_history = hist;
-            telemetry_recent = rec;
-            live_run_stats = stats;
-            initial_telemetry = tel;
+        if replay_active && let Some(state) = replay.as_mut() {
+            state.sync_cache();
+            initial_telemetry = state.materialize_telemetry(base_telemetry.as_ref());
             snapshot = state.materialize_snapshot(&base_snapshot);
             if let Some(job) = jobs.iter_mut().find(|job| same_job(&job.record, record)) {
                 job.state =
@@ -530,7 +515,7 @@ impl<'r> WatchSession<'r> {
             telemetry_recent,
             live_run_stats,
             telemetry_window: TelemetryWindow::default(),
-            sampler_tail,
+            sampler_gap_state,
             tail_has_data,
             finished_run,
             base_snapshot,
@@ -922,6 +907,9 @@ impl<'r> WatchSession<'r> {
                 changed = true;
             }
         }
+        if !drained.sampler_ticks.is_empty() || drained.sampler_gap_state.is_some() {
+            changed |= self.apply_sampler_ticks(drained.sampler_ticks, drained.sampler_gap_state);
+        }
         changed
     }
 
@@ -937,13 +925,11 @@ impl<'r> WatchSession<'r> {
     }
 
     fn sync_replay_projection(&mut self) {
-        if let Some(state) = self.replay.as_ref() {
-            let (hist, rec, stats, tel) = state.materialize(self.base_telemetry.as_ref());
+        if let Some(state) = self.replay.as_mut() {
+            state.sync_cache();
+            let tel = state.materialize_telemetry(self.base_telemetry.as_ref());
             let snapshot = state.materialize_snapshot(&self.base_snapshot);
             let cursor = state.cursor_unix();
-            self.telemetry_history = hist;
-            self.telemetry_recent = rec;
-            self.live_run_stats = stats;
             self.telemetry = tel;
             self.archive_time = Some(cursor);
             self.snapshot = snapshot;
@@ -1036,13 +1022,19 @@ impl<'r> WatchSession<'r> {
         }
     }
 
-    /// Reads new complete sampler ticks into the whole-run history and the
-    /// recent window; returns whether any arrived.
-    pub(super) fn poll_sampler_tail(&mut self) -> bool {
-        let Some(tail) = self.sampler_tail.as_mut() else {
+    /// Absorbs complete sampler ticks streamed from the background worker into
+    /// the whole-run history and recent window; returns whether any arrived.
+    pub(super) fn apply_sampler_ticks(
+        &mut self,
+        ticks: Vec<TelemetryTickSample>,
+        gap_state: Option<SamplerGapState>,
+    ) -> bool {
+        if self.finished_run.is_some() {
             return false;
-        };
-        let ticks = tail.poll(self.snapshot.scheduler.terminal);
+        }
+        if let Some(gap_state) = gap_state {
+            self.sampler_gap_state = gap_state;
+        }
         if ticks.is_empty() {
             return false;
         }
@@ -1101,10 +1093,10 @@ impl<'r> WatchSession<'r> {
     }
 
     /// Takes the finished run from the shared derivation (once): its chart
-    /// series replace the live history and the tail reader stops.
+    /// series replace the live history and further live ticks are ignored.
     pub(super) fn adopt_finished_run(&mut self, run: FinishedRun) {
         (self.telemetry_history, self.telemetry_recent) = finished_run_history(&run);
-        self.sampler_tail = None;
+        self.sampler_gap_state = SamplerGapState::default();
         self.live_findings.clear();
         self.finished_run = Some(run);
     }
@@ -1260,17 +1252,34 @@ impl<'r> WatchSession<'r> {
             .map(|outcome| WatchHoldState {
                 failed: matches!(outcome, WatchOutcome::Failed(_)),
             });
-        let gpu_primary = gpu_is_primary(&self.telemetry_history);
-        let newest_tick_ts = self
-            .telemetry_history
+        let (telemetry_history, telemetry_recent, active_live_stats) = if self.replay_active
+            && let Some(replay) = self.replay.as_ref()
+        {
+            (
+                replay.cached_history(),
+                replay.cached_recent(),
+                replay.cached_stats(),
+            )
+        } else {
+            (
+                self.telemetry_history.as_slice(),
+                self.telemetry_recent.as_slice(),
+                &self.live_run_stats,
+            )
+        };
+        let gpu_primary = gpu_is_primary(telemetry_history);
+        let newest_tick_ts = telemetry_history
             .last()
             .and_then(TelemetryTickSample::newest_at);
         let current_ts = (!self.snapshot.scheduler.terminal && !self.archive_mode)
             .then_some(now)
             .max(newest_tick_ts);
-        let telemetry_max_node_gap_s = self.sampler_tail.as_ref().map_or(0, |tail| {
-            tail.max_per_node_gap_seconds(gpu_primary, current_ts)
-        });
+        let telemetry_max_node_gap_s = if self.finished_run.is_none() && !self.archive_mode {
+            self.sampler_gap_state
+                .max_per_node_gap_seconds(gpu_primary, current_ts)
+        } else {
+            0
+        };
         let replay_at_end = self.replay_active
             && self
                 .replay
@@ -1290,11 +1299,11 @@ impl<'r> WatchSession<'r> {
             log_view_mode: self.log_view_mode,
             hold_state,
             telemetry: self.telemetry.as_ref(),
-            telemetry_history: &self.telemetry_history,
-            telemetry_recent: &self.telemetry_recent,
+            telemetry_history,
+            telemetry_recent,
             live_run_stats: ((self.finished_run.is_none() && !self.archive_mode)
                 || (self.replay_active && !replay_at_end))
-                .then_some(&self.live_run_stats),
+                .then_some(active_live_stats),
             telemetry_window: self.telemetry_window,
             telemetry_max_node_gap_s,
             finished: (!self.replay_active || replay_at_end)

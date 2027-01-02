@@ -10,7 +10,9 @@ use super::text::{
     ANSI_RESET_ALL, fit_line, highlight_matches, pad_line, sanitize_plain_text, skip_cells,
     strip_ansi, truncate_cell, visible_width, wrap_cells, wrap_words,
 };
-use super::widgets::{Glyphs, PaneSize, PanelChrome, RenderStyle, framed_panel};
+use super::widgets::{
+    Glyphs, PANEL_FRAME_INSET_X, PaneSize, PanelChrome, RenderStyle, framed_panel,
+};
 use crate::insight::files::{LogSeverity, log_severity};
 use crate::job::observations::PsServiceRow;
 use std::borrow::Cow;
@@ -62,7 +64,7 @@ pub(super) fn render_logs_pane(
     }
     let framed = opts.framed && height >= 3 && width >= 8;
     let (content_width, rows_available) = if framed {
-        (width - 4, height - 2)
+        (width - PANEL_FRAME_INSET_X, height - 2)
     } else {
         (width, height - 1)
     };

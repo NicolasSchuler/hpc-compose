@@ -11,15 +11,14 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use hpc_compose::cli::{ColorPolicy, WatchGlyphMode};
-use hpc_compose::job::observations::{SchedulerOptions, ServiceRuntimeStateFile};
-use hpc_compose::job::repository::SubmissionRecord;
 
 use super::frame::render_watch_frame_model;
 use super::liveness::{LivenessBadge, LivenessState};
 use super::preferences::WatchPrefs;
 use super::session::{WatchLoopConfig, WatchSession};
-use crate::job::observations::walltime_progress;
+use crate::cli::{ColorPolicy, WatchGlyphMode};
+use crate::job::observations::{SchedulerOptions, ServiceRuntimeStateFile, walltime_progress};
+use crate::job::repository::SubmissionRecord;
 use crate::term::{StyleContext, current_color_policy};
 
 /// Upper bound on keyframes emitted into one `.cast` recording so even long
@@ -342,7 +341,7 @@ mod tests {
         run.gpus = 2;
         write_tracked_job(tmp.path(), &run);
         let canonical = std::fs::canonicalize(tmp.path()).expect("canon");
-        let record = hpc_compose::job::repository::load_submission_record_from_archive_root(
+        let record = crate::job::repository::load_submission_record_from_archive_root(
             &canonical,
             Some("99201"),
         )
@@ -458,11 +457,9 @@ mod tests {
     #[test]
     fn export_cast_job_205_replays_live_lifecycle_and_ascii_mode_is_pure_ascii() {
         let root = run_receipts_fixture_root();
-        let record = hpc_compose::job::repository::load_submission_record_from_archive_root(
-            &root,
-            Some("205"),
-        )
-        .expect("job 205 fixture record");
+        let record =
+            crate::job::repository::load_submission_record_from_archive_root(&root, Some("205"))
+                .expect("job 205 fixture record");
 
         // 1. UTF-8 cast: first replay frame shows live RUNNING + vllm starting +
         //    client waiting + model_load active (never final COMPLETED/DONE/STOP).
@@ -530,7 +527,7 @@ mod tests {
         //    gaps + findings) must emit strictly pure ASCII bytes (zero U+00B7
         //    middle dots or any other non-ASCII byte).
         for job_id in ["205", "194"] {
-            let rec = hpc_compose::job::repository::load_submission_record_from_archive_root(
+            let rec = crate::job::repository::load_submission_record_from_archive_root(
                 &root,
                 Some(job_id),
             )

@@ -21,7 +21,7 @@ pub(super) const ANSI_RESET_ALL: &str = "\x1b[0m";
 ///   (cursor movement, screen clears, OSC 52 clipboard writes, DCS, ...) and
 ///   all other C0/C1 control characters are removed.
 /// - Lines longer than [`MAX_LOG_LINE_CHARS`] visible characters are cut and
-///   marked with `…`.
+///   marked with `...`.
 pub(super) fn sanitize_log_line(raw: &str) -> String {
     let mut blank = None;
     for part in raw.rsplit('\r').filter(|part| !part.is_empty()) {
@@ -253,7 +253,7 @@ pub(super) fn sanitize_log_segment(segment: &str) -> String {
         // Only visible characters count toward the cap, so a trailing color
         // reset after exactly the limit does not mark the line as cut.
         if visible >= MAX_LOG_LINE_CHARS {
-            out.push('\u{2026}');
+            out.push_str("...");
             break;
         }
         if ch == '\t' {

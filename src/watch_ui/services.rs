@@ -10,8 +10,9 @@ use super::text::{
     fit_line, pad_line, sanitize_plain_text, strip_ansi, visible_width, yes_no_short,
 };
 use super::widgets::{
-    Glyphs, PaneSize, PanelChrome, RenderStyle, ellipsize, ellipsize_middle, ellipsize_start,
-    format_compact_duration, framed_panel, gauge_bar, memory_usage_text, mib_to_gib,
+    Glyphs, PANEL_FRAME_INSET_X, PaneSize, PanelChrome, RenderStyle, ellipsize, ellipsize_middle,
+    ellipsize_start, format_compact_duration, framed_panel, gauge_bar, memory_usage_text,
+    mib_to_gib,
 };
 use crate::design_tokens::design_tokens;
 use crate::insight::service_graph::{service_was_launched, unmet_dependencies};
@@ -210,7 +211,7 @@ pub(super) fn left_pane_width(
         + optional(service_node_width(effective))
         + optional(UP_COLUMN_WIDTH)
         + if ends { ENDS_JOB_LABEL.len() + 1 } else { 0 };
-    let natural = table + if framed { 4 } else { 0 };
+    let natural = table + if framed { PANEL_FRAME_INSET_X } else { 0 };
     // The split follows the content: the table as wide as its columns
     // need, the rest to the log, which keeps a useful minimum.
     let log_min = LOG_PANE_MIN_USEFUL_WIDTH.max(width / 2);
@@ -521,7 +522,7 @@ pub(super) fn render_services_column(
     }
     let title = services_title(m, g, effective.len());
     if opts.framed && height >= 3 {
-        let inner = width.saturating_sub(4);
+        let inner = width.saturating_sub(PANEL_FRAME_INSET_X);
         let rows = height - 2;
         let content = services_table_lines(
             m,

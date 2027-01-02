@@ -1,10 +1,10 @@
 //! Display preferences and refresh intervals.
 
+use crate::cli::WatchGlyphMode;
 use crate::job::observations::{JobState, SchedulerStatus};
 use crate::job::repository::SubmissionRecord;
 use crate::output::HintContext;
 use crate::term::{StyleContext, TerminalNotificationMode};
-use hpc_compose::cli::WatchGlyphMode;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -122,7 +122,7 @@ impl Default for WatchPrefs {
 
 impl WatchPrefs {
     /// Resolves prefs from settings, with env vars taking precedence.
-    pub(super) fn resolve(settings: &hpc_compose::context::WatchSettings) -> Self {
+    pub(super) fn resolve(settings: &crate::context::WatchSettings) -> Self {
         Self {
             sort: match settings.sort.as_deref() {
                 Some("triage") => ServiceSort::Triage,
@@ -156,10 +156,10 @@ impl WatchPrefs {
         }
     }
 
-    /// Resolves prefs from a full [`ResolvedContext`](hpc_compose::context::ResolvedContext),
+    /// Resolves prefs from a full [`ResolvedContext`](crate::context::ResolvedContext),
     /// threading its configured `sstat` and `scancel` binary overrides into the
     /// background metrics probe and the withdrawal of a queued job.
-    pub(crate) fn from_context(context: &hpc_compose::context::ResolvedContext) -> Self {
+    pub(crate) fn from_context(context: &crate::context::ResolvedContext) -> Self {
         let mut prefs = Self::resolve(&context.watch);
         prefs.sstat_bin = context.binaries.sstat.value.clone();
         prefs.scancel_bin = context.binaries.scancel.value.clone();

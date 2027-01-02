@@ -10,8 +10,8 @@ use super::telemetry::{
 };
 use super::text::{pad_line, sanitize_plain_text, visible_width};
 use super::widgets::{
-    Glyphs, PaneSize, PanelChrome, RenderStyle, Tint, compose_left_right, ellipsize,
-    ellipsize_start, framed_panel, gauge_bar,
+    Glyphs, PANEL_FRAME_INSET_X, PaneSize, PanelChrome, RenderStyle, Tint, compose_left_right,
+    ellipsize, ellipsize_start, framed_panel, gauge_bar,
 };
 use crate::insight::run_telemetry::{
     RunHealthInput, RunHealthTone, best_observed_fraction, derive_run_health, percentile_linear,
@@ -844,7 +844,7 @@ pub(super) fn render_telemetry_panel(
     let view = chart_view(m);
     let samples = view.samples.as_ref();
     let settled = m.finished.is_some();
-    let inner = width.saturating_sub(4);
+    let inner = width.saturating_sub(PANEL_FRAME_INSET_X);
     const METER: usize = 10;
     const LABEL_MIN: usize = 6;
     const LABEL_MAX: usize = 10;

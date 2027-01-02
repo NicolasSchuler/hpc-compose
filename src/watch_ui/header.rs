@@ -5,7 +5,7 @@ use super::footer::{last_known_state, queued_banner};
 use super::input::BandMode;
 use super::jobs::{ListedJob, same_job};
 use super::liveness::{LivenessBadge, LivenessState};
-use super::model::{WatchFrameModel, job_is_queued};
+use super::model::{COMPACT_ATTENTION_MIN_HEIGHT, WatchFrameModel, job_is_queued};
 use super::sampler::DEFAULT_SAMPLER_INTERVAL_SECONDS;
 use super::selection::service_matches_failure;
 use super::services::{service_display_label, waiting_for};
@@ -14,8 +14,8 @@ use super::telemetry::{
 };
 use super::text::{fit_line, pad_line, sanitize_plain_text, visible_width, wrap_words};
 use super::widgets::{
-    Glyphs, Tint, compose_left_right, ellipsize, fit_segments, format_compact_duration, gauge_bar,
-    memory_usage_text, mib_to_gib,
+    GAUGE_DANGER_PERCENT, GAUGE_WARN_PERCENT, Glyphs, Tint, compose_left_right, ellipsize,
+    fit_segments, format_compact_duration, gauge_bar, memory_usage_text, mib_to_gib,
 };
 use crate::insight::run_telemetry::{
     RunHealthInput, RunHealthTone, RunTelemetryHeadline, derive_run_health,
@@ -106,7 +106,7 @@ pub(super) fn header_title_row(
     if m.readonly && !m.archive_mode {
         tail.push_str(&format!(" {}", style.muted("[RO]")));
     }
-    if height < 9 {
+    if height < COMPACT_ATTENTION_MIN_HEIGHT {
         let alerts = collect_attention_alert_count(m);
         if alerts > 0 {
             tail.push_str(&format!(
@@ -280,9 +280,9 @@ pub(super) fn metrics_current_limit(m: &WatchFrameModel<'_>) -> u64 {
 
 /// Threshold color for gauges where high is bad (walltime, memory).
 fn gauge_tone(percent: u64) -> Tint {
-    if percent >= 90 {
+    if percent >= GAUGE_DANGER_PERCENT {
         StyleContext::danger
-    } else if percent >= 75 {
+    } else if percent >= GAUGE_WARN_PERCENT {
         StyleContext::warning
     } else {
         StyleContext::success
@@ -609,7 +609,7 @@ fn collect_attention_alert_count(m: &WatchFrameModel<'_>) -> usize {
         count += 1;
     }
     if m.walltime_progress
-        .is_some_and(|progress| walltime_progress_percent(progress) >= 90)
+        .is_some_and(|progress| walltime_progress_percent(progress) >= GAUGE_DANGER_PERCENT)
     {
         count += 1;
     }
@@ -870,7 +870,7 @@ pub(super) fn header_attention_row(
             return toned_lead_row(g.fail, &text, StyleContext::danger, style, width, g);
         }
         // Colour marks the outcome glyph only; the facts stay plain text.
-        // Shared health reducer (`VIS-1`): 0% telemetry, <95% uptime, partial
+        // Shared health reducer: 0% telemetry, <95% uptime, partial
         // node scope, or major GPU waste use amber `▲`; `complete` with a small
         // tail stays green `✓`.
         let lead = match health.tone {
@@ -962,7 +962,7 @@ pub(super) fn header_attention_row(
     // repeating it here would hide telemetry warnings and service counts).
     if !full_chrome && let Some(progress) = m.walltime_progress {
         let pct = walltime_progress_percent(progress);
-        if pct >= 90 {
+        if pct >= GAUGE_DANGER_PERCENT {
             // Past the limit the job runs on in Slurm's grace time: say by
             // how much, never "0s left".
             let over = job_elapsed_seconds(m)

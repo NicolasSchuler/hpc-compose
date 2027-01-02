@@ -9,6 +9,17 @@ use unicode_width::UnicodeWidthStr;
 /// A [`StyleContext`] token, passed to widgets drawn in a caller's color.
 pub(super) type Tint = fn(&StyleContext, &str) -> String;
 
+/// Horizontal cells spent by a [`framed_panel`]'s borders and 1-cell padding
+/// (`│ ` on the left and ` │` on the right).
+pub(super) const PANEL_FRAME_INSET_X: usize = 4;
+/// Horizontal cells spent by a centered modal box's borders, inner padding,
+/// and outer margin.
+pub(super) const OVERLAY_FRAME_INSET_X: usize = 6;
+/// Percentage threshold at which high-is-bad gauges switch to warning tone.
+pub(super) const GAUGE_WARN_PERCENT: u64 = 75;
+/// Percentage threshold at which high-is-bad gauges switch to danger tone.
+pub(super) const GAUGE_DANGER_PERCENT: u64 = 90;
+
 /// Glyph set chosen once per frame: UTF-8 on capable terminals, ASCII
 /// otherwise.
 #[derive(Debug, Clone, Copy)]
@@ -251,7 +262,7 @@ pub(super) fn framed_panel(
             style.muted(text)
         }
     };
-    let inner = width - 4;
+    let inner = width - PANEL_FRAME_INSET_X;
     // `╭─ ` + title + ` ` + fill + ` right ` + `─╮`
     let available = width - 5;
     let mut right_part = if chrome.right.is_empty() {
@@ -420,7 +431,7 @@ pub(super) fn memory_usage_text(
     text: &str,
     g: &Glyphs,
 ) -> String {
-    if percent >= 90 {
+    if percent >= GAUGE_DANGER_PERCENT {
         format!("{} {text}", style.danger(g.warn))
     } else {
         text.to_string()

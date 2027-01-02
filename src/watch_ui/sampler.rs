@@ -183,7 +183,7 @@ fn read_sampler_interval_from_meta(dir: &Path) -> Option<u64> {
 }
 
 /// Incremental byte-offset reader for the background watch worker's periodic
-/// live-stats projection (`PERF-09`). Keeps one [`SamplerFileCursor`] per
+/// live-stats projection. Keeps one [`SamplerFileCursor`] per
 /// sampler file (`gpu.jsonl`, `cpu.jsonl`, `coverage.jsonl`, `slurm.jsonl`) and
 /// caches `meta.json` by `(len, mtime)` so steady-state 5 s watch ticks only
 /// read newly appended bytes instead of re-reading multi-MB tails.
@@ -281,36 +281,21 @@ impl WatchMetricsTail {
 
     fn read_appended(&mut self, dir: &Path, now_unix: u64) -> bool {
         let limit = self.max_read_bytes;
-        let SamplerFileRead::Lines(gpu_lines) = read_sampler_lines_with_limit(
-            &MetricsFile::Gpu.path_in(dir),
-            &mut self.gpu,
-            limit,
-            true,
-        ) else {
+        let read = |file: MetricsFile, cursor: &mut SamplerFileCursor| {
+            read_sampler_lines_with_limit(&file.path_in(dir), cursor, limit, true)
+        };
+        let SamplerFileRead::Lines(gpu_lines) = read(MetricsFile::Gpu, &mut self.gpu) else {
             return false;
         };
-        let SamplerFileRead::Lines(cpu_lines) = read_sampler_lines_with_limit(
-            &MetricsFile::Cpu.path_in(dir),
-            &mut self.cpu,
-            limit,
-            true,
-        ) else {
+        let SamplerFileRead::Lines(cpu_lines) = read(MetricsFile::Cpu, &mut self.cpu) else {
             return false;
         };
-        let SamplerFileRead::Lines(coverage_lines) = read_sampler_lines_with_limit(
-            &MetricsFile::Coverage.path_in(dir),
-            &mut self.coverage,
-            limit,
-            true,
-        ) else {
+        let SamplerFileRead::Lines(coverage_lines) =
+            read(MetricsFile::Coverage, &mut self.coverage)
+        else {
             return false;
         };
-        let SamplerFileRead::Lines(slurm_lines) = read_sampler_lines_with_limit(
-            &MetricsFile::Slurm.path_in(dir),
-            &mut self.slurm,
-            limit,
-            true,
-        ) else {
+        let SamplerFileRead::Lines(slurm_lines) = read(MetricsFile::Slurm, &mut self.slurm) else {
             return false;
         };
         if gpu_lines.is_empty()
@@ -443,74 +428,66 @@ impl PendingSamplerTick {
     }
 }
 
-/// Reads complete sampler ticks from the job's `coverage.jsonl`,
-/// `gpu.jsonl`, and `cpu.jsonl` as the sampler appends them, with one byte
-/// cursor per file, independent of the scheduler and `sstat` refreshes.
-///
-/// Staggered GPU, CPU, and coverage lines belonging to the same sampling cycle
-/// (within `interval / 2`) are coalesced onto one tick, and coverage-only rows
-/// with `observed_nodes > 0` never materialize as phantom empty gap ticks.
-/// Pending lag is bounded at `2 * interval` so a stalled `coverage.jsonl`
-/// cannot pin `pending` indefinitely, and even terminal `flush` never advances
-/// `last_emitted` past chunks not yet read from larger files.
-pub(super) struct SamplerTail {
-    pub(super) record: SubmissionRecord,
-    pub(super) dir: Option<PathBuf>,
-    pub(super) coverage: SamplerFileCursor,
-    pub(super) gpu: SamplerFileCursor,
-    pub(super) cpu: SamplerFileCursor,
-    pub(super) pending: BTreeMap<u64, PendingSamplerTick>,
-    /// Collectors that wrote a coverage row so far.
-    pub(super) collectors: BTreeSet<String>,
-    /// Newest tick handed out.
-    pub(super) last_emitted: Option<u64>,
-    /// Largest observed node share of any tick so far: a tick with fewer
-    /// nodes is partial, as the shared `window_is_partial` rule says.
-    best_fraction: f64,
-    /// Configured or observed sampler cadence, in seconds.
+/// Compact per-node telemetry silence state (`O(nodes)`), streamed from the
+/// background worker's [`SamplerTail`] so the UI thread computes live uptime
+/// gaps without opening sampler files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SamplerGapState {
     pub(super) interval_seconds: u64,
-    /// Last expected allocation node count observed from `coverage.jsonl`.
-    last_expected_nodes: usize,
-    /// Per-node last-seen timestamp for GPU readings (O(nodes), survives compaction).
     gpu_node_last_seen: BTreeMap<String, u64>,
-    /// Per-node last-seen timestamp for CPU readings (O(nodes), survives compaction).
     cpu_node_last_seen: BTreeMap<String, u64>,
-    /// Longest observed per-node GPU telemetry gap, in seconds.
     gpu_max_node_gap_s: u64,
-    /// Longest observed per-node CPU telemetry gap, in seconds.
     cpu_max_node_gap_s: u64,
 }
 
-impl SamplerTail {
-    /// A reader for the sampler files of `record`'s latest attempt.
-    pub(super) fn new(record: SubmissionRecord) -> Self {
-        let interval_seconds =
-            spec_sampler_interval(&record).unwrap_or(DEFAULT_SAMPLER_INTERVAL_SECONDS);
+impl Default for SamplerGapState {
+    fn default() -> Self {
         Self {
-            record,
-            dir: None,
-            coverage: SamplerFileCursor::default(),
-            gpu: SamplerFileCursor::default(),
-            cpu: SamplerFileCursor::default(),
-            pending: BTreeMap::new(),
-            collectors: BTreeSet::new(),
-            last_emitted: None,
-            best_fraction: 0.0,
-            interval_seconds,
-            last_expected_nodes: 0,
+            interval_seconds: DEFAULT_SAMPLER_INTERVAL_SECONDS,
             gpu_node_last_seen: BTreeMap::new(),
             cpu_node_last_seen: BTreeMap::new(),
             gpu_max_node_gap_s: 0,
             cpu_max_node_gap_s: 0,
         }
     }
+}
 
-    fn coalesce_tolerance(&self) -> u64 {
-        self.interval_seconds / 2
+impl SamplerGapState {
+    fn new(interval_seconds: u64) -> Self {
+        Self {
+            interval_seconds,
+            ..Self::default()
+        }
     }
 
-    /// Longest per-node telemetry silence observed so far (O(nodes), survives
-    /// history compaction), including any node currently silent at `current_ts`.
+    fn reset_nodes(&mut self) {
+        self.gpu_node_last_seen.clear();
+        self.cpu_node_last_seen.clear();
+        self.gpu_max_node_gap_s = 0;
+        self.cpu_max_node_gap_s = 0;
+    }
+
+    fn record_nodes(
+        seen: &mut BTreeMap<String, u64>,
+        max_gap: &mut u64,
+        nodes: BTreeSet<String>,
+        ts: u64,
+        interval: u64,
+    ) {
+        let threshold = interval.saturating_mul(2);
+        for node in nodes {
+            if let Some(prev) = seen.insert(node, ts) {
+                let delta = ts.saturating_sub(prev);
+                if delta > threshold {
+                    *max_gap = (*max_gap).max(delta.saturating_sub(interval));
+                }
+            }
+        }
+    }
+
+    /// Longest per-node telemetry silence observed so far (`O(nodes)`,
+    /// survives history compaction), including any node currently silent at
+    /// `current_ts`.
     pub(super) fn max_per_node_gap_seconds(
         &self,
         gpu_primary: bool,
@@ -535,6 +512,79 @@ impl SamplerTail {
         }
         max_gap
     }
+}
+
+/// Reads complete sampler ticks from the job's `coverage.jsonl`,
+/// `gpu.jsonl`, and `cpu.jsonl` as the sampler appends them, with one byte
+/// cursor per file, independent of the scheduler and `sstat` refreshes.
+///
+/// Staggered GPU, CPU, and coverage lines belonging to the same sampling cycle
+/// (within `interval / 2`) are coalesced onto one tick, and coverage-only rows
+/// with `observed_nodes > 0` never materialize as phantom empty gap ticks.
+/// Pending lag is bounded at `2 * interval` so a stalled `coverage.jsonl`
+/// cannot pin `pending` indefinitely, and even terminal `flush` never advances
+/// `last_emitted` past chunks not yet read from larger files.
+pub(super) struct SamplerTail {
+    pub(super) record: SubmissionRecord,
+    pub(super) dir: Option<PathBuf>,
+    pub(super) coverage: SamplerFileCursor,
+    pub(super) gpu: SamplerFileCursor,
+    pub(super) cpu: SamplerFileCursor,
+    pub(super) pending: BTreeMap<u64, PendingSamplerTick>,
+    /// Collectors that wrote a coverage row so far.
+    pub(super) collectors: BTreeSet<String>,
+    /// Newest tick handed out.
+    pub(super) last_emitted: Option<u64>,
+    /// Largest observed node share of any tick so far: a tick with fewer
+    /// nodes is partial, as the shared `window_is_partial` rule says.
+    best_fraction: f64,
+    /// Last expected allocation node count observed from `coverage.jsonl`.
+    last_expected_nodes: usize,
+    /// Per-node silence tracking and sampler cadence.
+    pub(super) gap_state: SamplerGapState,
+}
+
+impl SamplerTail {
+    /// A reader for the sampler files of `record`'s latest attempt.
+    pub(super) fn new(record: SubmissionRecord) -> Self {
+        let interval_seconds =
+            spec_sampler_interval(&record).unwrap_or(DEFAULT_SAMPLER_INTERVAL_SECONDS);
+        Self {
+            record,
+            dir: None,
+            coverage: SamplerFileCursor::default(),
+            gpu: SamplerFileCursor::default(),
+            cpu: SamplerFileCursor::default(),
+            pending: BTreeMap::new(),
+            collectors: BTreeSet::new(),
+            last_emitted: None,
+            best_fraction: 0.0,
+            last_expected_nodes: 0,
+            gap_state: SamplerGapState::new(interval_seconds),
+        }
+    }
+
+    /// Snapshot of the `O(nodes)` per-node gap tracker for the UI thread.
+    pub(super) fn gap_state(&self) -> SamplerGapState {
+        self.gap_state.clone()
+    }
+
+    fn coalesce_tolerance(&self) -> u64 {
+        self.gap_state.interval_seconds / 2
+    }
+
+    /// Longest per-node telemetry silence observed so far (`O(nodes)`,
+    /// survives history compaction), including any node currently silent at
+    /// `current_ts`.
+    #[cfg(test)]
+    pub(super) fn max_per_node_gap_seconds(
+        &self,
+        gpu_primary: bool,
+        current_ts: Option<u64>,
+    ) -> u64 {
+        self.gap_state
+            .max_per_node_gap_seconds(gpu_primary, current_ts)
+    }
 
     /// Forgets every cursor and collected row, keeping what was handed out.
     fn restart(&mut self) {
@@ -553,16 +603,13 @@ impl SamplerTail {
         if self.dir.as_ref() != Some(&dir) {
             // A requeue attempt writes into its own directory.
             self.restart();
-            self.gpu_node_last_seen.clear();
-            self.cpu_node_last_seen.clear();
-            self.gpu_max_node_gap_s = 0;
-            self.cpu_max_node_gap_s = 0;
+            self.gap_state.reset_nodes();
             if let Some(interval) = read_sampler_interval_from_meta(&dir) {
-                self.interval_seconds = interval;
+                self.gap_state.interval_seconds = interval;
             }
             self.dir = Some(dir.clone());
         } else if let Some(interval) = read_sampler_interval_from_meta(&dir) {
-            self.interval_seconds = interval;
+            self.gap_state.interval_seconds = interval;
         }
         if !self.read_files(&dir) {
             self.restart();
@@ -749,7 +796,7 @@ impl SamplerTail {
         // Bound pending lag: if coverage stalls while GPU/CPU data continues
         // advancing past `2 * interval`, emit older pending ticks as
         // incomplete instead of letting `pending` grow unboundedly.
-        let max_lag = self.interval_seconds.saturating_mul(2).max(1);
+        let max_lag = self.gap_state.interval_seconds.saturating_mul(2).max(1);
         let newest_data = self.gpu.newest_ts.max(self.cpu.newest_ts);
         let data_lag_exceeded =
             newest_data.is_some_and(|newest| newest.saturating_sub(ts) > max_lag);
@@ -766,7 +813,7 @@ impl SamplerTail {
         let cpu_name = MetricsCollector::Cpu.as_str();
         let gpu = tick.coverage.get(gpu_name);
         if self.gpu.newest_ts.is_none()
-            && self.gpu_node_last_seen.is_empty()
+            && self.gap_state.gpu_node_last_seen.is_empty()
             && tick.gpu_rows.is_empty()
             && gpu.is_none_or(|&(observed, _)| observed == 0)
             && (self.cpu.newest_ts.is_some() || tick.coverage.contains_key(cpu_name))
@@ -774,7 +821,7 @@ impl SamplerTail {
             return tick.coverage.get(cpu_name).copied();
         }
         if self.gpu.newest_ts.is_some()
-            || !self.gpu_node_last_seen.is_empty()
+            || !self.gap_state.gpu_node_last_seen.is_empty()
             || !tick.gpu_rows.is_empty()
             || self.collectors.contains(gpu_name)
         {
@@ -903,29 +950,24 @@ impl SamplerTail {
             }
         }
         // Update O(nodes) per-node gap tracking using the unified > 2× nominal threshold.
-        let interval = self.interval_seconds.max(1);
-        let gap_threshold = interval.saturating_mul(2);
-        for node in gpu_seen_nodes {
-            if let Some(prev) = self.gpu_node_last_seen.insert(node, ts) {
-                let delta = ts.saturating_sub(prev);
-                if delta > gap_threshold {
-                    self.gpu_max_node_gap_s =
-                        self.gpu_max_node_gap_s.max(delta.saturating_sub(interval));
-                }
-            }
-        }
-        for node in cpu_seen_nodes {
-            if let Some(prev) = self.cpu_node_last_seen.insert(node, ts) {
-                let delta = ts.saturating_sub(prev);
-                if delta > gap_threshold {
-                    self.cpu_max_node_gap_s =
-                        self.cpu_max_node_gap_s.max(delta.saturating_sub(interval));
-                }
-            }
-        }
+        let interval = self.gap_state.interval_seconds.max(1);
+        SamplerGapState::record_nodes(
+            &mut self.gap_state.gpu_node_last_seen,
+            &mut self.gap_state.gpu_max_node_gap_s,
+            gpu_seen_nodes,
+            ts,
+            interval,
+        );
+        SamplerGapState::record_nodes(
+            &mut self.gap_state.cpu_node_last_seen,
+            &mut self.gap_state.cpu_max_node_gap_s,
+            cpu_seen_nodes,
+            ts,
+            interval,
+        );
         let coverage = self.primary_coverage(tick);
         let gpu_primary = self.gpu.newest_ts.is_some()
-            || !self.gpu_node_last_seen.is_empty()
+            || !self.gap_state.gpu_node_last_seen.is_empty()
             || !tick.gpu_rows.is_empty();
         let missing_coverage = !self.collectors.is_empty() && coverage.is_none();
         let (nodes_reporting, nodes_expected) = match coverage {
@@ -936,7 +978,7 @@ impl SamplerTail {
             None => {
                 let expected = if gpu_primary {
                     self.last_expected_nodes
-                        .max(self.gpu_node_last_seen.len())
+                        .max(self.gap_state.gpu_node_last_seen.len())
                         .max(nodes.len())
                 } else {
                     self.last_expected_nodes.max(nodes.len())

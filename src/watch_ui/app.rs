@@ -21,6 +21,7 @@ use super::terminal::{
 use super::text::{ANSI_RESET_ALL, sanitize_plain_text, strip_ansi};
 use super::widgets::Glyphs;
 use super::worker::WatchWorker;
+use crate::cli::HoldOnExit;
 use crate::job::lifecycle::withdraw_queued_job;
 use crate::job::observations::{
     SchedulerOptions, SchedulerStatus, ServiceRuntimeStateFile, WalltimeProgress, WatchOutcome,
@@ -29,11 +30,10 @@ use crate::job::observations::{
 use crate::job::repository::SubmissionRecord;
 use crate::term::{JobTransitionNotifier, StyleContext};
 use anyhow::{Result, bail};
-use hpc_compose::cli::HoldOnExit;
 use std::time::{Duration, Instant};
 
 const LOG_TAIL_INTERVAL: Duration = Duration::from_millis(250);
-
+const REPLAY_TICK_INTERVAL: Duration = Duration::from_millis(80);
 const INPUT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(crate) fn run_watch_ui(
@@ -423,7 +423,7 @@ fn run_watch_session<'a>(
             return Err(anyhow::Error::new(WatchTerminatedBySignal { signum }));
         }
         let replay_dt = last_replay_tick.elapsed();
-        if replay_dt >= Duration::from_millis(80) {
+        if replay_dt >= REPLAY_TICK_INTERVAL {
             last_replay_tick = Instant::now();
             dirty |= session.advance_replay(replay_dt);
         }
@@ -459,7 +459,6 @@ fn run_watch_session<'a>(
         if last_tail.elapsed() >= LOG_TAIL_INTERVAL {
             last_tail = Instant::now();
             dirty |= session.tail_logs();
-            dirty |= session.poll_sampler_tail();
         }
         dirty |= session.refresh_live_findings(Instant::now());
         let now = session.observation_time();
@@ -485,9 +484,7 @@ fn run_watch_session<'a>(
         if !was_held && session.terminal_outcome.is_some() {
             dirty = true;
             if !session.archive_mode {
-                // Capture the final ticks once. Preserve the live history if
-                // the recorded summary cannot be read.
-                session.poll_sampler_tail();
+                // Preserve the live history if the recorded summary cannot be read.
                 if let Some(run) = load_finished_run(record, None) {
                     session.adopt_finished_run(run);
                 }

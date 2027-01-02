@@ -1,8 +1,8 @@
 //! Probe scheduling, message delivery and worker shutdown. No terminal access.
 
 use super::preferences::{RefreshCadence, WatchPrefs};
-use super::sampler::WatchMetricsTail;
-use super::telemetry::{WatchTelemetry, watch_telemetry_from_stats};
+use super::sampler::{SamplerGapState, SamplerTail, WatchMetricsTail};
+use super::telemetry::{TelemetryTickSample, WatchTelemetry, watch_telemetry_from_stats};
 use crate::job::measurements::{StatsOptions, StatsSnapshot};
 use crate::job::observations::{
     JobObservation, JobState, PsSnapshot, QueueDiagnostics, SchedulerOptions, SchedulerStatus,
@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 /// `sstat` is a scheduler RPC; never run it more often than this.
 const SSTAT_MIN_INTERVAL: Duration = Duration::from_secs(30);
+/// How often the worker tails sampler JSONL files for live telemetry ticks.
+const SAMPLER_TAIL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// How often the background probe worker wakes to check its refresh timers and
 /// the shutdown flag between probes. Small enough that quit is observed
@@ -36,6 +38,13 @@ pub(super) enum ProbeEvent {
     Finished { error: Option<String> },
 }
 
+/// Complete sampler ticks plus updated `O(nodes)` gap state streamed from the
+/// background worker to the UI thread.
+pub(super) struct SamplerTailBatch {
+    pub(super) ticks: Vec<TelemetryTickSample>,
+    pub(super) gap_state: SamplerGapState,
+}
+
 /// A refresh produced by the background probe worker and handed to the UI
 /// thread over an [`mpsc`] channel.
 pub(super) enum WatchWorkerMsg {
@@ -46,31 +55,36 @@ pub(super) enum WatchWorkerMsg {
     Probe(ProbeEvent),
     /// Refreshed telemetry, or `None` when nothing is available.
     Telemetry(Option<Box<WatchTelemetry>>),
+    /// Newly complete sampler ticks tailed on the background worker thread.
+    SamplerTicks(SamplerTailBatch),
 }
 
 /// Everything drained from the worker channel in one UI tick: the freshest
 /// snapshot and telemetry (last write wins, so a backlog never rewinds the
-/// view) and every probe event in order.
+/// view), every probe event in order, and all newly streamed sampler ticks.
+#[derive(Default)]
 pub(super) struct DrainedWorker {
     pub(super) snapshot: Option<Result<Box<PsSnapshot>, String>>,
     pub(super) telemetry: Option<Option<Box<WatchTelemetry>>>,
     pub(super) probes: Vec<ProbeEvent>,
+    pub(super) sampler_ticks: Vec<TelemetryTickSample>,
+    pub(super) sampler_gap_state: Option<SamplerGapState>,
 }
 
 pub(super) fn drain_worker_messages<I>(messages: I) -> DrainedWorker
 where
     I: IntoIterator<Item = WatchWorkerMsg>,
 {
-    let mut drained = DrainedWorker {
-        snapshot: None,
-        telemetry: None,
-        probes: Vec::new(),
-    };
+    let mut drained = DrainedWorker::default();
     for message in messages {
         match message {
             WatchWorkerMsg::Snapshot(snapshot) => drained.snapshot = Some(snapshot),
             WatchWorkerMsg::Telemetry(telemetry) => drained.telemetry = Some(telemetry),
             WatchWorkerMsg::Probe(event) => drained.probes.push(event),
+            WatchWorkerMsg::SamplerTicks(batch) => {
+                drained.sampler_ticks.extend(batch.ticks);
+                drained.sampler_gap_state = Some(batch.gap_state);
+            }
         }
     }
     drained
@@ -348,6 +362,9 @@ pub(super) fn run_watch_worker(
     let mut last_sstat_attempt: Option<Instant> = None;
     let mut final_metrics_sent = false;
     let mut metrics_tail = WatchMetricsTail::new(record.clone());
+    let mut sampler_tail = SamplerTail::new(record.clone());
+    let mut last_sampler_tail: Option<Instant> = None;
+    let mut final_sampler_flushed = false;
     while !shutdown.load(Ordering::Relaxed) {
         if paused.load(Ordering::SeqCst) {
             std::thread::sleep(WORKER_POLL_INTERVAL);
@@ -462,6 +479,32 @@ pub(super) fn run_watch_worker(
                 update_final_metrics_sent(&mut final_metrics_sent, terminal_confirmed, false);
             }
         }
+        if !queued
+            && !final_sampler_flushed
+            && (forced
+                || terminal_confirmed
+                || last_sampler_tail.is_none_or(|at| at.elapsed() >= SAMPLER_TAIL_INTERVAL))
+        {
+            let ticks = sampler_tail.poll(terminal_confirmed);
+            last_sampler_tail = Some(Instant::now());
+            if terminal_confirmed {
+                final_sampler_flushed = true;
+            }
+            if !ticks.is_empty()
+                && !send(
+                    &tx,
+                    WatchWorkerMsg::SamplerTicks(SamplerTailBatch {
+                        ticks,
+                        gap_state: sampler_tail.gap_state(),
+                    }),
+                )
+            {
+                return;
+            }
+            if shutdown.load(Ordering::Relaxed) {
+                return;
+            }
+        }
         std::thread::sleep(WORKER_POLL_INTERVAL);
     }
 }
@@ -478,8 +521,150 @@ fn update_final_metrics_sent(
 
 #[cfg(test)]
 mod tests {
-    use super::{WatchWorker, WorkerSignals, update_final_metrics_sent};
+    use super::{
+        SamplerTailBatch, WatchWorker, WatchWorkerMsg, WorkerSignals, drain_worker_messages,
+        update_final_metrics_sent,
+    };
+    use crate::watch_ui::sampler::SamplerGapState;
+    use crate::watch_ui::telemetry::TelemetryTickSample;
     use std::sync::mpsc;
+
+    #[test]
+    fn drain_worker_messages_concatenates_sampler_tick_batches_and_keeps_latest_gap_state() {
+        let mut g1 = SamplerGapState::default();
+        g1.interval_seconds = 5;
+        let mut g2 = SamplerGapState::default();
+        g2.interval_seconds = 10;
+        let t1 = TelemetryTickSample {
+            at: Some(1_000),
+            gpu_util_pct: Some(40.0),
+            ..TelemetryTickSample::default()
+        };
+        let t2 = TelemetryTickSample {
+            at: Some(1_005),
+            gpu_util_pct: Some(80.0),
+            ..TelemetryTickSample::default()
+        };
+        let drained = drain_worker_messages([
+            WatchWorkerMsg::SamplerTicks(SamplerTailBatch {
+                ticks: vec![t1.clone()],
+                gap_state: g1,
+            }),
+            WatchWorkerMsg::SamplerTicks(SamplerTailBatch {
+                ticks: vec![t2.clone()],
+                gap_state: g2.clone(),
+            }),
+        ]);
+        assert_eq!(drained.sampler_ticks, vec![t1, t2]);
+        assert_eq!(drained.sampler_gap_state, Some(g2));
+    }
+
+    #[test]
+    fn worker_streams_sampler_ticks_without_ui_thread_disk_io() {
+        use super::{WorkerConfig, run_watch_worker};
+        use crate::job::measurements::{StatsOptions, metrics_dir_for_record};
+        use crate::job::observations::{SchedulerOptions, SchedulerStatus};
+        use crate::job::repository::{
+            SchedulerSource, SubmissionBackend, SubmissionKind, SubmissionRecord,
+        };
+        use crate::watch_ui::preferences::RefreshCadence;
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        let record = SubmissionRecord {
+            schema_version: 3,
+            backend: SubmissionBackend::Local,
+            kind: SubmissionKind::Main,
+            job_id: "local-worker-stream".to_string(),
+            submitted_at: 1_765_100_000,
+            compose_file: root.join("compose.yaml"),
+            overlay_files: Vec::new(),
+            submit_dir: root.to_path_buf(),
+            script_path: root.join("job.sbatch"),
+            cache_dir: root.join("cache"),
+            runtime_root: Some(root.join("runtime")),
+            batch_log: root.join("batch.out"),
+            batch_log_managed: false,
+            service_logs: BTreeMap::new(),
+            artifact_export_dir: None,
+            resume_dir: None,
+            service_name: None,
+            command_override: None,
+            requested_walltime: None,
+            slurm_array: None,
+            config_snapshot_yaml: None,
+            cached_artifacts: Vec::new(),
+            provenance: None,
+            script_sha256: None,
+            archived_script_path: None,
+            lineage: None,
+            cluster_profile: None,
+        };
+        let metrics_dir = metrics_dir_for_record(&record);
+        std::fs::create_dir_all(&metrics_dir).expect("metrics dir");
+        std::fs::write(
+            metrics_dir.join("gpu.jsonl"),
+            concat!(
+                "{\"sampled_at\":\"2025-12-07T09:33:20Z\",\"node\":\"n1\",\"index\":\"0\",\"uuid\":\"GPU-1\",\"utilization_gpu\":\"55\",\"memory_used_mib\":\"1024\",\"memory_total_mib\":\"81920\",\"power_draw_w\":\"150.0\",\"power_limit_w\":\"400.0\"}\n",
+                "{\"sampled_at\":\"2025-12-07T09:33:25Z\",\"node\":\"n1\",\"index\":\"0\",\"uuid\":\"GPU-1\",\"utilization_gpu\":\"75\",\"memory_used_mib\":\"2048\",\"memory_total_mib\":\"81920\",\"power_draw_w\":\"220.0\",\"power_limit_w\":\"400.0\"}\n"
+            ),
+        )
+        .expect("write gpu.jsonl");
+        let (tx, rx) = mpsc::channel();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let signals = WorkerSignals {
+            shutdown: Arc::clone(&shutdown),
+            refresh: Arc::new(AtomicBool::new(false)),
+            paused: Arc::new(AtomicBool::new(false)),
+        };
+        let config = WorkerConfig {
+            record,
+            stats_options: StatsOptions {
+                scheduler: SchedulerOptions::default(),
+                ..StatsOptions::default()
+            },
+            cadence: RefreshCadence::from_prefs(&crate::watch_ui::preferences::WatchPrefs {
+                data_refresh: Some(Duration::from_secs(60)),
+                ..crate::watch_ui::preferences::WatchPrefs::default()
+            }),
+            metrics_refresh: Duration::from_secs(60),
+            initial_scheduler: SchedulerStatus {
+                state: "RUNNING".to_string(),
+                source: SchedulerSource::LocalOnly,
+                terminal: false,
+                failed: false,
+                detail: None,
+            },
+            initial_queue: None,
+        };
+        let handle = std::thread::spawn(move || run_watch_worker(config, tx, signals));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut streamed_ticks = Vec::new();
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(WatchWorkerMsg::SamplerTicks(batch)) => {
+                    streamed_ticks.extend(batch.ticks);
+                    if !streamed_ticks.is_empty() {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        shutdown.store(true, Ordering::SeqCst);
+        handle.join().expect("worker exits");
+        assert!(
+            !streamed_ticks.is_empty(),
+            "worker must stream sampler ticks over WatchWorkerMsg::SamplerTicks"
+        );
+        assert_eq!(streamed_ticks[0].gpu_util_pct, Some(55.0));
+    }
 
     #[test]
     fn final_metrics_sent_waits_for_successful_read_so_transient_errors_retry() {

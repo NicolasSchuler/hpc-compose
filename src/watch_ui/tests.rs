@@ -8,7 +8,7 @@ use super::app::{
 use super::charts::{
     floor_percent, floor_uptime_percent, render_telemetry_digest, telemetry_nodes_text,
 };
-use super::display::FrameRenderer;
+use super::display::{FrameRenderer, test_hooks as display_test_hooks};
 use super::footer::footer_status;
 use super::frame::{render_watch_frame, render_watch_frame_model};
 use super::header::{data_state_badge, factual_service_counts, headline_segments, liveness_text};
@@ -66,6 +66,10 @@ use super::terminal::exit_status_for_signal;
 use super::terminal::signal_bit;
 #[cfg(unix)]
 use super::terminal::signal_from_mask;
+use super::terminal::test_hooks::{
+    ScriptedPager, set_terminal_size as set_watch_test_terminal_size, take_pager_requests,
+    with_scripted_pager,
+};
 use super::terminal::{
     DEFAULT_HEIGHT, DEFAULT_WIDTH, PagerOutcome, TERMINAL_RESTORE_ARMED, TerminalGuard,
     WatchTerminatedBySignal, fallback_terminal_size, finish_post_entry_result,
@@ -83,6 +87,7 @@ use super::worker::{
     WorkerSignals, drain_worker_channel, drain_worker_messages, metrics_refresh_due, probe_failure,
     run_watch_worker, stats_may_have_run_sstat,
 };
+use crate::cli::HoldOnExit;
 use crate::insight::files::{JobFilesInventory, LogSeverity, log_severity};
 use crate::insight::run_telemetry::{
     CoverageWindow, PhaseInterval, RunTelemetryHeadline, load_run_telemetry, percentile_linear,
@@ -100,20 +105,19 @@ use crate::job::observations::{
 use crate::job::repository::{
     SchedulerSource, SubmissionBackend, SubmissionRecord, runtime_job_root_for_record,
 };
-use crate::output::HintContext;
-use crate::term::StyleContext;
-use crate::time_util::parse_rfc3339_utc_unix;
-use anyhow::Result;
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
-use hpc_compose::cli::HoldOnExit;
-use hpc_compose::job::{
+use crate::job::{
     CollectorCoverage, CollectorCoverageScope, CollectorStatus, CpuNodeSample, CpuSnapshot,
     CpuSummary, RequestedWalltime, SamplerSnapshot, SlurmSamplerSnapshot, StepStats,
     SubmissionKind, WatchdogClassification, WatchdogObservation, WatchdogResource,
     WatchdogSnapshot, WatchdogStatus, build_submission_record_with_backend, state_path_for_record,
     write_submission_record,
 };
-use hpc_compose::spec::WatchdogAction;
+use crate::output::HintContext;
+use crate::spec::WatchdogAction;
+use crate::term::StyleContext;
+use crate::time_util::parse_rfc3339_utc_unix;
+use anyhow::Result;
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::ffi::OsStr;
@@ -124,70 +128,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------------------
-// Test plumbing shared with the production module
+// Test display helper wired to terminal and display test hooks
 // ---------------------------------------------------------------------------
-
-struct WatchTestDisplay {
-    size: (usize, usize),
-    frames: Vec<String>,
-}
-
-/// What the test pager reports back to the watch loop.
-#[derive(Debug, Clone)]
-enum ScriptedPager {
-    Outcome(PagerOutcome),
-    TerminalError(&'static str),
-}
-
-thread_local! {
-    static WATCH_TEST_DISPLAY: RefCell<Option<WatchTestDisplay>> = const { RefCell::new(None) };
-    static PAGER_REQUESTS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
-    static PAGER_SCRIPT: RefCell<Option<ScriptedPager>> = const { RefCell::new(None) };
-}
-
-pub(super) fn watch_test_terminal_size() -> Option<(usize, usize)> {
-    WATCH_TEST_DISPLAY.with(|display| display.borrow().as_ref().map(|display| display.size))
-}
-
-pub(super) fn capture_watch_test_frame(frame: &str) -> bool {
-    WATCH_TEST_DISPLAY.with(|display| {
-        let mut display = display.borrow_mut();
-        let Some(display) = display.as_mut() else {
-            return false;
-        };
-        display.frames.push(frame.to_string());
-        true
-    })
-}
-
-/// Records the pager request and returns the scripted result (by default the
-/// pager closes normally).
-pub(super) fn record_pager_request(path: &Path) -> Result<PagerOutcome> {
-    PAGER_REQUESTS.with(|requests| requests.borrow_mut().push(path.to_path_buf()));
-    match PAGER_SCRIPT.with(|script| script.borrow().clone()) {
-        None => Ok(PagerOutcome::Closed),
-        Some(ScriptedPager::Outcome(outcome)) => Ok(outcome),
-        Some(ScriptedPager::TerminalError(message)) => Err(anyhow::anyhow!(message)),
-    }
-}
-
-fn take_pager_requests() -> Vec<PathBuf> {
-    PAGER_REQUESTS.with(|requests| std::mem::take(&mut *requests.borrow_mut()))
-}
-
-/// Scripts the test pager for the duration of `action`.
-fn with_scripted_pager<T>(script: ScriptedPager, action: impl FnOnce() -> T) -> T {
-    struct ResetScript;
-    impl Drop for ResetScript {
-        fn drop(&mut self) {
-            PAGER_SCRIPT.with(|script| *script.borrow_mut() = None);
-        }
-    }
-
-    PAGER_SCRIPT.with(|slot| *slot.borrow_mut() = Some(script));
-    let _reset = ResetScript;
-    action()
-}
 
 fn with_watch_test_display<T>(
     size: (usize, usize),
@@ -196,27 +138,16 @@ fn with_watch_test_display<T>(
     struct ResetDisplay;
     impl Drop for ResetDisplay {
         fn drop(&mut self) {
-            WATCH_TEST_DISPLAY.with(|display| *display.borrow_mut() = None);
+            set_watch_test_terminal_size(None);
+            display_test_hooks::clear_capture();
         }
     }
 
-    WATCH_TEST_DISPLAY.with(|display| {
-        let mut display = display.borrow_mut();
-        assert!(display.is_none(), "watch test displays cannot be nested");
-        *display = Some(WatchTestDisplay {
-            size,
-            frames: Vec::new(),
-        });
-    });
+    display_test_hooks::begin_capture();
+    set_watch_test_terminal_size(Some(size));
     let _reset = ResetDisplay;
     let result = action();
-    let frames = WATCH_TEST_DISPLAY.with(|display| {
-        display
-            .borrow_mut()
-            .take()
-            .expect("watch test display")
-            .frames
-    });
+    let frames = display_test_hooks::take_capture();
     (result, frames)
 }
 
@@ -808,8 +739,9 @@ fn live_tail_keeps_progress_text_when_the_erase_arrives_in_its_own_read() {
 #[test]
 fn sanitize_log_line_caps_line_length() {
     let long = sanitize_log_line(&"x".repeat(MAX_LOG_LINE_CHARS + 100));
-    assert_eq!(long.chars().count(), MAX_LOG_LINE_CHARS + 1);
-    assert!(long.ends_with('\u{2026}'));
+    assert_eq!(long.chars().count(), MAX_LOG_LINE_CHARS + 3);
+    assert!(long.ends_with("..."));
+    assert!(!long.contains('\u{2026}'));
     // Color codes do not count toward the cap.
     let colored = format!("\x1b[32m{}\x1b[0m", "y".repeat(MAX_LOG_LINE_CHARS));
     assert_eq!(sanitize_log_line(&colored), colored);
@@ -892,7 +824,8 @@ fn unterminated_output_without_carriage_returns_is_bounded() {
     let mut tail = LogTail::new(path);
     let read = tail.poll().expect("poll");
     assert_eq!(read.lines.len(), 1, "oversized partial is committed");
-    assert!(read.lines[0].ends_with('\u{2026}'));
+    assert!(read.lines[0].ends_with("..."));
+    assert!(!read.lines[0].contains('\u{2026}'));
     assert_eq!(read.partial, None);
     assert!(tail.pending.is_empty());
 }
@@ -931,7 +864,7 @@ fn seed_log_tail_bounds_newline_free_logs_and_resumes_at_eof() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let path = tmpdir.path().join("service.log");
     let skipped_note = format!(
-        "\u{2026} older output not shown: seeded from the last {} KiB of this log",
+        "... older output not shown: seeded from the last {} KiB of this log",
         MAX_SEED_BYTES / 1024
     );
 
@@ -2468,8 +2401,7 @@ fn worker_errors_keep_the_last_state_and_raise_a_banner() {
     let changed = session.apply_worker(
         DrainedWorker {
             snapshot: Some(Err("state.json is unreadable".into())),
-            telemetry: None,
-            probes: Vec::new(),
+            ..DrainedWorker::default()
         },
         now,
     );
@@ -2493,8 +2425,7 @@ fn worker_errors_keep_the_last_state_and_raise_a_banner() {
     session.apply_worker(
         DrainedWorker {
             snapshot: Some(Ok(Box::new(snapshot))),
-            telemetry: None,
-            probes: Vec::new(),
+            ..DrainedWorker::default()
         },
         now,
     );
@@ -2506,9 +2437,8 @@ fn worker_errors_keep_the_last_state_and_raise_a_banner() {
         ..WatchTelemetry::default()
     };
     let drained = || DrainedWorker {
-        snapshot: None,
         telemetry: Some(Some(Box::new(telemetry.clone()))),
-        probes: Vec::new(),
+        ..DrainedWorker::default()
     };
     assert!(session.apply_worker(drained(), now));
     assert!(
@@ -3395,7 +3325,7 @@ fn env_refresh_interval_opt_parses_and_clamps() {
 
 #[test]
 fn watch_prefs_resolve_reads_settings_and_defaults_to_adaptive_refresh() {
-    use hpc_compose::context::WatchSettings;
+    use crate::context::WatchSettings;
     let prefs = WatchPrefs::resolve(&WatchSettings {
         sort: Some("triage".into()),
         wrap: Some(true),
@@ -3942,8 +3872,8 @@ fn golden_frames_cover_short_narrow_standard_wide_and_ascii_breakpoints() {
         warnings: vec!["TELEMETRY DEGRADED: gpu covers 2/3 nodes".into()],
         collector_coverages: vec![CollectorCoverageSummary {
             collector: "gpu".into(),
-            coverage: hpc_compose::job::CollectorCoverage {
-                scope: hpc_compose::job::CollectorCoverageScope::Allocation,
+            coverage: crate::job::CollectorCoverage {
+                scope: crate::job::CollectorCoverageScope::Allocation,
                 expected_nodes: 3,
                 observed_nodes: 2,
                 degraded: true,
@@ -4071,20 +4001,20 @@ fn power_navigation_keys_jump_pause_toggle_evidence_and_cycle_band() {
 fn render_phase_strip_displays_declared_phases_overruns_and_overlays() {
     let mut model = sample_watch_model();
     model.band_mode = BandMode::On;
-    model.snapshot.phase_strip = Some(hpc_compose::job::LivePhaseStrip {
+    model.snapshot.phase_strip = Some(crate::job::LivePhaseStrip {
         main_phases: vec![
-            hpc_compose::job::LivePhaseStripItem {
+            crate::job::LivePhaseStripItem {
                 name: "model_load".into(),
-                state: hpc_compose::job::LivePhaseStripItemState::Completed,
+                state: crate::job::LivePhaseStripItemState::Completed,
                 iteration: 1,
                 expected_count: None,
                 elapsed_seconds: Some(18),
                 expect_seconds: Some(60),
                 warn_after_seconds: Some(300),
             },
-            hpc_compose::job::LivePhaseStripItem {
+            crate::job::LivePhaseStripItem {
                 name: "epoch".into(),
-                state: hpc_compose::job::LivePhaseStripItemState::Overrun,
+                state: crate::job::LivePhaseStripItemState::Overrun,
                 iteration: 3,
                 expected_count: Some(10),
                 elapsed_seconds: Some(612),
@@ -4092,7 +4022,7 @@ fn render_phase_strip_displays_declared_phases_overruns_and_overlays() {
                 warn_after_seconds: Some(600),
             },
         ],
-        active_overlays: vec![hpc_compose::job::LivePhaseOverlayItem {
+        active_overlays: vec![crate::job::LivePhaseOverlayItem {
             track: "io".into(),
             name: "checkpoint_flush".into(),
             elapsed_seconds: 5,
@@ -4114,8 +4044,8 @@ fn render_phase_strip_displays_declared_phases_overruns_and_overlays() {
 }
 
 /// Declared phases of a training run: two done, one running, one to come.
-fn train_phase_strip() -> hpc_compose::job::LivePhaseStrip {
-    use hpc_compose::job::{LivePhaseStripItem, LivePhaseStripItemState as State};
+fn train_phase_strip() -> crate::job::LivePhaseStrip {
+    use crate::job::{LivePhaseStripItem, LivePhaseStripItemState as State};
     let phase = |name: &str, state, elapsed, expect| LivePhaseStripItem {
         name: name.into(),
         state,
@@ -4125,7 +4055,7 @@ fn train_phase_strip() -> hpc_compose::job::LivePhaseStrip {
         expect_seconds: Some(expect),
         warn_after_seconds: None,
     };
-    hpc_compose::job::LivePhaseStrip {
+    crate::job::LivePhaseStrip {
         main_phases: vec![
             phase("stage_weights", State::Completed, Some(238), 300),
             phase("warmup_compile", State::Completed, Some(1_210), 1_800),
@@ -4770,7 +4700,7 @@ fn gauges_count_devices_exactly_and_hide_an_unlimited_wall_once_final() {
 
 #[test]
 fn phase_strip_marks_a_completed_overrun_phase_in_amber() {
-    use hpc_compose::job::{LivePhaseStrip, LivePhaseStripItem, LivePhaseStripItemState};
+    use crate::job::{LivePhaseStrip, LivePhaseStripItem, LivePhaseStripItemState};
     let mut model = sample_watch_model();
     model.snapshot.phase_strip = Some(LivePhaseStrip {
         main_phases: vec![LivePhaseStripItem {
@@ -6912,7 +6842,7 @@ fn sampler_tail_flush_does_not_advance_last_emitted_past_unread_chunks() {
     let tmp = tempfile::tempdir().expect("tmpdir");
     let record = write_local_watch_job(tmp.path(), "COMPLETED", None);
     let mut tail = SamplerTail::new(record);
-    tail.interval_seconds = 5;
+    tail.gap_state.interval_seconds = 5;
     tail.collectors.insert("gpu".into());
     // Simulate a small coverage file already at EOF (ts=1020) while a >16 MiB
     // gpu.jsonl only finished its first chunk up to ts=1005 (`at_end = false`).
@@ -7289,7 +7219,7 @@ fn per_node_gap_survives_compaction_and_live_uptime_detects_stalls_and_floors_10
 fn valid_reading_gpu_util_denominator_and_current_vs_historical_evidence_gating() {
     // 1. Valid-reading denominator: node1 has 4 GPUs (only 1 valid = 40%), node2
     //    has 1 GPU (valid = 100%) -> valid-reading mean is 70.0% (not 52.0%).
-    let dev = |node: &str, idx: &str, util: Option<&str>| hpc_compose::job::GpuDeviceSample {
+    let dev = |node: &str, idx: &str, util: Option<&str>| crate::job::GpuDeviceSample {
         node: Some(node.into()),
         rank: None,
         local_rank: None,
@@ -7719,11 +7649,7 @@ impl WatchEventSource for ResizingEvents {
         loop {
             match self.steps.pop_front() {
                 Some(Step::Resize(width, height)) => {
-                    WATCH_TEST_DISPLAY.with(|display| {
-                        if let Some(display) = display.borrow_mut().as_mut() {
-                            display.size = (width, height);
-                        }
-                    });
+                    set_watch_test_terminal_size(Some((width, height)));
                 }
                 Some(Step::Idle) => return Ok(None),
                 Some(Step::Key(input)) => return Ok(Some(input)),
@@ -8157,8 +8083,7 @@ fn an_unreadable_state_read_keeps_the_last_snapshot_and_blocks_actions() {
     session.apply_worker(
         DrainedWorker {
             snapshot: Some(Err("state.json could not be read: EOF".into())),
-            telemetry: None,
-            probes: Vec::new(),
+            ..DrainedWorker::default()
         },
         now,
     );
@@ -8190,8 +8115,7 @@ fn an_unreadable_state_read_keeps_the_last_snapshot_and_blocks_actions() {
     session.apply_worker(
         DrainedWorker {
             snapshot: Some(Ok(Box::new(snapshot))),
-            telemetry: None,
-            probes: Vec::new(),
+            ..DrainedWorker::default()
         },
         now,
     );
@@ -8888,9 +8812,8 @@ fn transient_telemetry_error_preserves_prior_telemetry_and_terminal_summary() {
     };
     assert!(session.apply_worker(
         DrainedWorker {
-            snapshot: None,
             telemetry: Some(Some(Box::new(good.clone()))),
-            probes: Vec::new(),
+            ..DrainedWorker::default()
         },
         now,
     ));
@@ -8898,9 +8821,8 @@ fn transient_telemetry_error_preserves_prior_telemetry_and_terminal_summary() {
     // latched terminal summary.
     assert!(!session.apply_worker(
         DrainedWorker {
-            snapshot: None,
             telemetry: Some(None),
-            probes: Vec::new(),
+            ..DrainedWorker::default()
         },
         now,
     ));
@@ -8961,7 +8883,7 @@ fn transient_telemetry_error_preserves_prior_telemetry_and_terminal_summary() {
             match rx.recv_timeout(Duration::from_millis(200)) {
                 Ok(WatchWorkerMsg::Telemetry(_)) => saw_telemetry = true,
                 Ok(WatchWorkerMsg::Snapshot(_)) => break,
-                Ok(WatchWorkerMsg::Probe(_)) => {}
+                Ok(WatchWorkerMsg::Probe(_) | WatchWorkerMsg::SamplerTicks(_)) => {}
                 Err(_) => {}
             }
         }
@@ -9386,7 +9308,7 @@ fn sub_half_second_unobserved_time_never_claims_no_gaps_or_complete() {
     assert!(!evidence_text.contains("no gaps"), "{evidence_text}");
 
     // 3. The digest states sub-0.5s missing time without alarm, as the shared
-    //    run health does (`VIS-19`); reporting < expected still warns.
+    //    run health does; reporting < expected still warns.
     let colored = StyleContext::for_test(true, true);
     let colored_g = Glyphs::for_style(&colored);
     live_model.style = colored;
@@ -9686,7 +9608,7 @@ fn replay_session_job_205_reconstructs_full_lifecycle_from_events_and_falls_back
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run-receipts"),
     )
     .expect("canonical run-receipts fixture");
-    let record = hpc_compose::job::repository::load_submission_record_from_archive_root(
+    let record = crate::job::repository::load_submission_record_from_archive_root(
         &fixture_root,
         Some("205"),
     )
@@ -9696,7 +9618,7 @@ fn replay_session_job_205_reconstructs_full_lifecycle_from_events_and_falls_back
         archive_replay: true,
         readonly: true,
         archive_root: Some(fixture_root.clone()),
-        glyphs: hpc_compose::cli::WatchGlyphMode::Utf8,
+        glyphs: crate::cli::WatchGlyphMode::Utf8,
         ..WatchPrefs::default()
     };
     let options = SchedulerOptions::default();
@@ -9998,7 +9920,7 @@ fn mid_replay_wide_frame_plots_left_aligned_without_false_not_observed_gaps() {
 fn terminal_header_uses_shared_run_health_verdict_and_jobs_strip_uses_fail_glyph() {
     use crate::insight::run_telemetry::RunTelemetryHeadline;
 
-    // 1. 0% telemetry warns with amber ▲ (`VIS-1`).
+    // 1. 0% telemetry warns with amber ▲.
     let mut zero_model = sample_watch_model();
     zero_model.style = StyleContext::for_test(true, true);
     zero_model.snapshot = completed(zero_model.snapshot);
@@ -10035,7 +9957,7 @@ fn terminal_header_uses_shared_run_health_verdict_and_jobs_strip_uses_fail_glyph
         "0% telemetry must warn with amber ▲: {zero_row:?}"
     );
 
-    // 2. <95% uptime (71%) warns with amber ▲ (`VIS-1`).
+    // 2. <95% uptime (71%) warns with amber ▲.
     let mut partial_model = zero_model.clone();
     partial_model
         .finished
@@ -10056,7 +9978,7 @@ fn terminal_header_uses_shared_run_health_verdict_and_jobs_strip_uses_fail_glyph
         "<95% uptime must warn with amber ▲: {partial_row:?}"
     );
 
-    // 3. `complete` with a small tail (96.8%, 4s tail) stays green ✓ (`VIS-1`).
+    // 3. `complete` with a small tail (96.8%, 4s tail) stays green ✓.
     let mut complete_model = zero_model.clone();
     let run = complete_model.finished.as_mut().unwrap();
     run.headline.telemetry_uptime_pct = Some(96.8);
@@ -10072,7 +9994,7 @@ fn terminal_header_uses_shared_run_health_verdict_and_jobs_strip_uses_fail_glyph
         "complete run with small tail must stay green ✓: {complete_row:?}"
     );
 
-    // 4. Failed job uses ✗ (not ▲) in the jobs strip (`VIS-1`).
+    // 4. Failed job uses ✗ (not ▲) in the jobs strip.
     assert_eq!(
         ListedJobState::Failed.glyph(&Glyphs::for_style(&StyleContext::for_test(false, true))),
         "\u{2717}"
@@ -10783,8 +10705,7 @@ fn newly_ready_highlight_prunes_failed_services_and_preserves_staggered_ready() 
     session.apply_worker(
         super::worker::DrainedWorker {
             snapshot: Some(Ok(Box::new(snap1.clone()))),
-            telemetry: None,
-            probes: Vec::new(),
+            ..super::worker::DrainedWorker::default()
         },
         t0,
     );
@@ -10796,8 +10717,7 @@ fn newly_ready_highlight_prunes_failed_services_and_preserves_staggered_ready() 
     session.apply_worker(
         super::worker::DrainedWorker {
             snapshot: Some(Ok(Box::new(snap2.clone()))),
-            telemetry: None,
-            probes: Vec::new(),
+            ..super::worker::DrainedWorker::default()
         },
         t0 + Duration::from_millis(500),
     );
@@ -10813,8 +10733,7 @@ fn newly_ready_highlight_prunes_failed_services_and_preserves_staggered_ready() 
     session.apply_worker(
         super::worker::DrainedWorker {
             snapshot: Some(Ok(Box::new(snap3))),
-            telemetry: None,
-            probes: Vec::new(),
+            ..super::worker::DrainedWorker::default()
         },
         t0 + Duration::from_millis(700),
     );
@@ -10987,9 +10906,9 @@ fn withdraw_already_ended_and_overlay_only_phase_strip_render_cleanly() {
     );
 
     let mut model = sample_watch_model();
-    model.snapshot.phase_strip = Some(hpc_compose::job::LivePhaseStrip {
+    model.snapshot.phase_strip = Some(crate::job::LivePhaseStrip {
         main_phases: Vec::new(),
-        active_overlays: vec![hpc_compose::job::LivePhaseOverlayItem {
+        active_overlays: vec![crate::job::LivePhaseOverlayItem {
             track: "io".into(),
             name: "checkpoint".into(),
             elapsed_seconds: 12,
@@ -11216,6 +11135,7 @@ fn session_key_handling_overlays_search_navigation_confirm_and_worker_updates() 
                 ..WatchTelemetry::default()
             }))),
             probes: vec![ProbeEvent::Started],
+            ..DrainedWorker::default()
         },
         now,
     );
@@ -11228,8 +11148,7 @@ fn session_key_handling_overlays_search_navigation_confirm_and_worker_updates() 
     assert!(session.apply_worker(
         DrainedWorker {
             snapshot: Some(Err("state unreadable".into())),
-            telemetry: None,
-            probes: Vec::new(),
+            ..DrainedWorker::default()
         },
         now + Duration::from_secs(1),
     ));
@@ -11336,8 +11255,8 @@ fn session_live_sampler_tail_eviction_findings_and_archive_replay_lifecycle() {
     let snapshot = local_snapshot(tmpdir.path());
     let record = snapshot.record.clone();
 
-    // 1. Write sampler metrics before WatchSession::new so initial poll sets tail_has_data,
-    //    then append more ticks for poll_sampler_tail and refresh_live_findings.
+    // 1. Stream sampler ticks via SamplerTail -> WatchWorkerMsg -> apply_worker,
+    //    then append more ticks and verify refresh_live_findings.
     let metrics_dir = metrics_dir_for_record(&record);
     fs::create_dir_all(&metrics_dir).unwrap();
     let gpu_path = metrics_dir.join("gpu.jsonl");
@@ -11346,8 +11265,9 @@ fn session_live_sampler_tail_eviction_findings_and_archive_replay_lifecycle() {
         "{\"sampled_at\":\"2025-12-07T09:33:20Z\",\"node\":\"n1\",\"index\":\"0\",\"uuid\":\"GPU-1\",\"utilization_gpu\":\"0\",\"memory_used_mib\":\"100\",\"memory_total_mib\":\"81920\",\"power_draw_w\":\"40.0\",\"power_limit_w\":\"400.0\"}\n",
     )
     .unwrap();
+    let mut tail = SamplerTail::new(record.clone());
     let mut session = session_for(&record, snapshot.clone());
-    // Append new lines so poll_sampler_tail reads fresh ticks and marks live_findings_stale.
+    // Append new lines so SamplerTail emits fresh ticks and apply_worker marks live_findings_stale.
     let mut more = String::new();
     for i in 1..=25u64 {
         let secs = 20 + i * 5;
@@ -11358,8 +11278,17 @@ fn session_live_sampler_tail_eviction_findings_and_archive_replay_lifecycle() {
         ));
     }
     append_log(&gpu_path, &more);
-    assert!(session.poll_sampler_tail());
+    let streamed = tail.poll(false);
+    assert!(!streamed.is_empty());
     let now = Instant::now();
+    assert!(session.apply_worker(
+        DrainedWorker {
+            sampler_ticks: streamed,
+            sampler_gap_state: Some(tail.gap_state()),
+            ..DrainedWorker::default()
+        },
+        now,
+    ));
     let _ = session.refresh_live_findings(now);
     // Immediate second call is throttled / not stale.
     assert!(!session.refresh_live_findings(now));
@@ -11558,7 +11487,7 @@ fn replay_materialize_snapshot_phase_strip_step_keyframes_and_summary_text() {
         ),
     ];
 
-    let declared: Vec<hpc_compose::spec::PhaseSpec> = vec![
+    let declared: Vec<crate::spec::PhaseSpec> = vec![
         serde_json::from_value(serde_json::json!({
             "name": "load",
             "enter": {"type": "marker"},
@@ -11605,10 +11534,12 @@ fn replay_materialize_snapshot_phase_strip_step_keyframes_and_summary_text() {
     state.seek_to_unix(1028, 1.0);
     let s_phase = state.materialize_snapshot(&base);
     let strip = s_phase.phase_strip.as_ref().expect("phase strip");
-    assert!(strip.main_phases.iter().any(|p| p.name == "load"
-        && p.state == hpc_compose::job::LivePhaseStripItemState::CompletedOverrun));
+    assert!(
+        strip.main_phases.iter().any(|p| p.name == "load"
+            && p.state == crate::job::LivePhaseStripItemState::CompletedOverrun)
+    );
     assert!(strip.main_phases.iter().any(|p| p.name == "train"
-        && p.state == hpc_compose::job::LivePhaseStripItemState::Active
+        && p.state == crate::job::LivePhaseStripItemState::Active
         && p.elapsed_seconds == Some(6)));
     assert!(
         strip

@@ -10,8 +10,8 @@ use super::services::{
 };
 use super::text::{fit_line, pad_line, sanitize_plain_text, visible_width};
 use super::widgets::{
-    Glyphs, PaneSize, PanelChrome, RenderStyle, ellipsize, ellipsize_middle, ellipsize_start,
-    format_compact_duration, framed_panel,
+    Glyphs, PANEL_FRAME_INSET_X, PaneSize, PanelChrome, RenderStyle, ellipsize, ellipsize_middle,
+    ellipsize_start, format_compact_duration, framed_panel,
 };
 use crate::design_tokens::design_tokens;
 use crate::job::observations::PsServiceRow;
@@ -51,7 +51,7 @@ pub(super) fn render_dag_view(
         return Vec::new();
     }
     let style = &m.style;
-    let inner = width.saturating_sub(4);
+    let inner = width.saturating_sub(PANEL_FRAME_INSET_X);
     let queued = job_is_queued(&m.snapshot.scheduler);
     let row_for = |name: &str| {
         m.snapshot

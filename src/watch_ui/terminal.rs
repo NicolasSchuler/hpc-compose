@@ -1,7 +1,5 @@
 //! Alternate screen, signal restoration, pager handoff and terminal capabilities.
 
-#[cfg(test)]
-use super::tests;
 use anyhow::{Context, Result};
 #[cfg(not(test))]
 use crossterm::event::EnableMouseCapture;
@@ -486,11 +484,11 @@ mod signal_restore {
 mod signal_restore {
     pub(super) fn install() {}
     pub(super) fn remove() {}
-    #[allow(dead_code)]
+    #[cfg(not(test))]
     pub(super) fn clear_pending_interrupt() {}
-    #[allow(dead_code)]
+    #[cfg(not(test))]
     pub(super) fn set_pager_pid(_pid: u32) {}
-    #[allow(dead_code)]
+    #[cfg(unix)]
     pub(super) fn record_terminal_lost() {}
 }
 
@@ -575,7 +573,7 @@ mod terminal_liveness {
 
     /// Whether the terminal hung up, without consuming input (safe from a
     /// thread other than the one reading the terminal).
-    #[cfg_attr(test, allow(dead_code))]
+    #[cfg(not(test))]
     pub(super) fn terminal_hung_up() -> bool {
         let Some(fd) = terminal_input_fd() else {
             return false;
@@ -804,7 +802,7 @@ pub(super) fn open_log_in_pager(path: &Path, mouse: bool) -> Result<PagerOutcome
 
 #[cfg(test)]
 pub(super) fn open_log_in_pager(path: &Path, _mouse: bool) -> Result<PagerOutcome> {
-    tests::record_pager_request(path)
+    test_hooks::record_pager_request(path)
 }
 
 pub(crate) fn can_use_watch_ui() -> bool {
@@ -850,7 +848,7 @@ pub(super) fn watch_ui_available(
 
 pub(super) fn terminal_size() -> (usize, usize) {
     #[cfg(test)]
-    if let Some(size) = tests::watch_test_terminal_size() {
+    if let Some(size) = test_hooks::terminal_size() {
         return size;
     }
     if let Ok((cols, rows)) = terminal::size() {
@@ -915,6 +913,67 @@ pub(super) fn read_terminal_event(timeout: Duration) -> Result<Option<Event>> {
     event::read()
         .context("failed to read watch UI input")
         .map(Some)
+}
+
+#[cfg(test)]
+pub(super) mod test_hooks {
+    use super::PagerOutcome;
+    use anyhow::Result;
+    use std::cell::{Cell, RefCell};
+    use std::path::{Path, PathBuf};
+
+    /// What the test pager reports back to the watch loop.
+    #[derive(Debug, Clone)]
+    pub(in super::super) enum ScriptedPager {
+        Outcome(PagerOutcome),
+        TerminalError(&'static str),
+    }
+
+    thread_local! {
+        static TEST_TERMINAL_SIZE: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+        static PAGER_REQUESTS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+        static PAGER_SCRIPT: RefCell<Option<ScriptedPager>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn terminal_size() -> Option<(usize, usize)> {
+        TEST_TERMINAL_SIZE.with(Cell::get)
+    }
+
+    pub(in super::super) fn set_terminal_size(size: Option<(usize, usize)>) {
+        TEST_TERMINAL_SIZE.with(|slot| slot.set(size));
+    }
+
+    /// Records the pager request and returns the scripted result (by default
+    /// the pager closes normally).
+    pub(super) fn record_pager_request(path: &Path) -> Result<PagerOutcome> {
+        PAGER_REQUESTS.with(|requests| requests.borrow_mut().push(path.to_path_buf()));
+        match PAGER_SCRIPT.with(|script| script.borrow().clone()) {
+            None => Ok(PagerOutcome::Closed),
+            Some(ScriptedPager::Outcome(outcome)) => Ok(outcome),
+            Some(ScriptedPager::TerminalError(message)) => Err(anyhow::anyhow!(message)),
+        }
+    }
+
+    pub(in super::super) fn take_pager_requests() -> Vec<PathBuf> {
+        PAGER_REQUESTS.with(|requests| std::mem::take(&mut *requests.borrow_mut()))
+    }
+
+    /// Scripts the test pager for the duration of `action`.
+    pub(in super::super) fn with_scripted_pager<T>(
+        script: ScriptedPager,
+        action: impl FnOnce() -> T,
+    ) -> T {
+        struct ResetScript;
+        impl Drop for ResetScript {
+            fn drop(&mut self) {
+                PAGER_SCRIPT.with(|script| *script.borrow_mut() = None);
+            }
+        }
+
+        PAGER_SCRIPT.with(|slot| *slot.borrow_mut() = Some(script));
+        let _reset = ResetScript;
+        action()
+    }
 }
 
 #[cfg(test)]

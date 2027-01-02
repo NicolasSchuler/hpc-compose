@@ -12,8 +12,8 @@ use super::log_pane::{LogPaneOpts, render_logs_pane};
 #[cfg(test)]
 use super::model::WatchModel;
 use super::model::{
-    LogViewport, MIN_USABLE_HEIGHT, MIN_USABLE_WIDTH, RenderedFrame, STOPS_JOB_HINT,
-    WatchFrameModel, frame_is_usable, live_telemetry_view,
+    COMPACT_ATTENTION_MIN_HEIGHT, LogViewport, MIN_USABLE_HEIGHT, MIN_USABLE_WIDTH, RenderedFrame,
+    STOPS_JOB_HINT, WatchFrameModel, frame_is_usable, live_telemetry_view,
 };
 use super::overlays::{
     overlay_confirm, overlay_copy_menu, overlay_evidence, overlay_files_drawer, overlay_help,
@@ -25,7 +25,9 @@ use super::services::{
     ServicePaneOpts, left_pane_width, render_service_detail, render_services_column,
 };
 use super::text::{fit_line, pad_line, sanitize_plain_text, sanitize_rendered_row, visible_width};
-use super::widgets::{Glyphs, PaneSize, PanelChrome, RenderStyle, framed_panel};
+use super::widgets::{
+    Glyphs, PANEL_FRAME_INSET_X, PaneSize, PanelChrome, RenderStyle, framed_panel,
+};
 use crate::job::observations::PsServiceRow;
 use std::borrow::Cow;
 
@@ -137,7 +139,7 @@ pub(super) fn render_watch_frame_model(
         } else if extra_rows > 0 && show_telemetry_digest(m, width, height) {
             rows.push(fit_line(&render_telemetry_digest(m, &g, width), width));
         }
-    } else if height >= 9 && !m.show_help {
+    } else if height >= COMPACT_ATTENTION_MIN_HEIGHT && !m.show_help {
         rows.push(fit_line(&header_attention_row(m, &g, width, false), width));
         attention_rendered = true;
     }
@@ -156,7 +158,7 @@ pub(super) fn render_watch_frame_model(
         match selected.filter(|_| m.show_detail) {
             Some(service) => {
                 let detail = if full_chrome {
-                    let inner = width.saturating_sub(4);
+                    let inner = width.saturating_sub(PANEL_FRAME_INSET_X);
                     let title = format!(
                         "Service {} {}",
                         g.dot,

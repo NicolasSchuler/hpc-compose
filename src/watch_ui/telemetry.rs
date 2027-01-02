@@ -541,7 +541,7 @@ pub(super) fn live_uptime(history: &[TelemetryTickSample], interval: u64) -> Opt
 
 /// Telemetry uptime over `history`, delegating uptime and stall-gap
 /// integration to [`compute_telemetry_uptime`] and
-/// [`coverage_event_credited_seconds`] (`ARCH-01`), while incorporating
+/// [`coverage_event_credited_seconds`], while incorporating
 /// optional job start time (`origin`), live wall-clock time (`now_if_live`),
 /// and the longest per-node gap tracked incrementally by [`SamplerTail`]
 /// (`max_per_node_gap_s`).
@@ -1124,7 +1124,7 @@ pub(super) fn push_recent_sample(
     }
 }
 
-/// O(1)-eviction `VecDeque` variant of [`push_recent_sample`] (`PERF-11`).
+/// O(1)-eviction `VecDeque` variant of [`push_recent_sample`].
 pub(super) fn push_recent_sample_deque(
     recent: &mut VecDeque<TelemetryTickSample>,
     sample: TelemetryTickSample,

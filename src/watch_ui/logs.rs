@@ -344,7 +344,7 @@ pub(super) fn seed_log_tail(path: &Path, max_lines: usize) -> Result<(Vec<String
         lines.insert(
             0,
             format!(
-                "\u{2026} older output not shown: seeded from the last {} KiB of this log",
+                "... older output not shown: seeded from the last {} KiB of this log",
                 MAX_SEED_BYTES / 1024
             ),
         );

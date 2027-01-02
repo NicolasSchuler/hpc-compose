@@ -21,8 +21,8 @@ use super::text::{
     wrap_words,
 };
 use super::widgets::{
-    Glyphs, PaneSize, PanelChrome, RenderStyle, ellipsize, ellipsize_command, ellipsize_middle,
-    framed_panel,
+    Glyphs, OVERLAY_FRAME_INSET_X, PANEL_FRAME_INSET_X, PaneSize, PanelChrome, RenderStyle,
+    ellipsize, ellipsize_command, ellipsize_middle, framed_panel,
 };
 use crate::insight::files::{JobFileEntry, JobFilesInventory};
 use crate::insight::patterns::{PatternFinding, PatternSeverity};
@@ -337,7 +337,7 @@ pub(super) fn overlay_help(
         lines.resize_with(height, || pad_line("", width));
         return (lines, scroll);
     }
-    let max_inner = width.saturating_sub(6);
+    let max_inner = width.saturating_sub(OVERLAY_FRAME_INSET_X);
     let max_rows = height - 2;
     let wide = width >= HELP_TWO_COLUMN_MIN_WIDTH;
     let layouts = [(wide, true), (wide, false), (!wide, true), (!wide, false)]
@@ -432,7 +432,7 @@ fn overlay_centered_box(
         lines.resize_with(height, || pad_line("", width));
         return lines;
     }
-    let max_inner = width.saturating_sub(6);
+    let max_inner = width.saturating_sub(OVERLAY_FRAME_INSET_X);
     let inner = content_lines
         .iter()
         .map(|l| visible_width(l))
@@ -565,7 +565,7 @@ pub(super) fn overlay_confirm(
         return (body, false);
     }
     // A framed box: borders and one cell of padding on each side.
-    let framed_inner = width.saturating_sub(6).min(60);
+    let framed_inner = width.saturating_sub(OVERLAY_FRAME_INSET_X).min(60);
     if width >= 28 && framed_inner >= 16 {
         let lines = confirm_lines(m, action, framed_inner);
         if lines.required_rows() + 2 <= height {
@@ -703,7 +703,7 @@ pub(super) fn overlay_evidence(
     chart_seconds_per_column: Option<u64>,
 ) -> (Vec<String>, usize) {
     let style = &m.style;
-    let inner = width.saturating_sub(6);
+    let inner = width.saturating_sub(OVERLAY_FRAME_INSET_X);
     let sep = format!(" {} ", g.dot);
     let running = !m.snapshot.scheduler.terminal && !m.archive_mode;
     let mut lines = Vec::new();
@@ -1060,7 +1060,7 @@ pub(super) fn overlay_files_drawer(
     if height < 4 {
         return (body, 0);
     }
-    let inner = width.saturating_sub(4);
+    let inner = width.saturating_sub(PANEL_FRAME_INSET_X);
     let drawer_height = height.min((height * 3 / 5).max(8));
     let rows = drawer_height.saturating_sub(2);
 
@@ -1218,7 +1218,9 @@ pub(super) fn overlay_copy_menu(
     const LABEL: usize = 10;
     let style = &m.style;
     let service = selected.map(|service| service.service_name.as_str());
-    let preview_width = width.saturating_sub(6 + 2 + LABEL + 1).clamp(16, 96);
+    let preview_width = width
+        .saturating_sub(OVERLAY_FRAME_INSET_X + 2 + LABEL + 1)
+        .clamp(16, 96);
     let export_label = if m.hint_context.archive_root.is_some() {
         "verify"
     } else {
@@ -1396,7 +1398,9 @@ pub(super) fn overlay_job_picker(
         .map(|age| visible_width(&age))
         .max()
         .unwrap_or(0);
-    let room = width.saturating_sub(6).saturating_sub(row_cells);
+    let room = width
+        .saturating_sub(OVERLAY_FRAME_INSET_X)
+        .saturating_sub(row_cells);
     let age_prefix = if widest_age + 7 <= room {
         Some(" as of ")
     } else if widest_age < room {

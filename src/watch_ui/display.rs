@@ -1,7 +1,5 @@
 //! Buffer terminal updates and redraw changed rows.
 
-#[cfg(test)]
-use super::tests;
 use super::text::{ANSI_RESET_ALL, sanitize_rendered_row};
 use anyhow::{Context, Result};
 use crossterm::cursor::MoveTo;
@@ -44,7 +42,7 @@ impl FrameRenderer {
     pub(super) fn render(&mut self, frame: &str, size: (usize, usize)) -> Result<()> {
         let lines: Vec<Cow<'_, str>> = frame.split('\n').map(sanitize_rendered_row).collect();
         #[cfg(test)]
-        if tests::capture_watch_test_frame(&lines.join("\n")) {
+        if test_hooks::capture_frame(&lines.join("\n")) {
             self.previous_lines = lines.into_iter().map(Cow::into_owned).collect();
             self.last_size = Some(size);
             self.needs_full_redraw = false;
@@ -101,5 +99,41 @@ impl FrameRenderer {
         self.previous_lines = lines.into_iter().map(Cow::into_owned).collect();
         self.needs_full_redraw = false;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(super) mod test_hooks {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static CAPTURED_FRAMES: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn capture_frame(frame: &str) -> bool {
+        CAPTURED_FRAMES.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let Some(frames) = slot.as_mut() else {
+                return false;
+            };
+            frames.push(frame.to_string());
+            true
+        })
+    }
+
+    pub(in super::super) fn begin_capture() {
+        CAPTURED_FRAMES.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            assert!(slot.is_none(), "watch test displays cannot be nested");
+            *slot = Some(Vec::new());
+        });
+    }
+
+    pub(in super::super) fn take_capture() -> Vec<String> {
+        CAPTURED_FRAMES.with(|slot| slot.borrow_mut().take().unwrap_or_default())
+    }
+
+    pub(in super::super) fn clear_capture() {
+        CAPTURED_FRAMES.with(|slot| *slot.borrow_mut() = None);
     }
 }

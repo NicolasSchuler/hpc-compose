@@ -64,6 +64,9 @@ pub(super) const MIN_USABLE_WIDTH: usize = 20;
 // that, a dedicated resize/quit view is more honest than partially rendering an
 // interaction whose controls or selected content may be invisible.
 pub(super) const MIN_USABLE_HEIGHT: usize = 7;
+/// Minimum terminal height at which compact chrome still draws a dedicated
+/// attention row; below this height, alert counts move into the title chip.
+pub(super) const COMPACT_ATTENTION_MIN_HEIGHT: usize = 9;
 
 /// Whether a `width` x `height` terminal shows the watch screen. Below this
 /// the dedicated resize view replaces it, and no mutating action may be armed

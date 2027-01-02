@@ -14,7 +14,6 @@ use crate::job::measurements::reconstruct_phase_strip;
 use crate::job::observations::{JobEvent, JobState, PsServiceRow, PsSnapshot};
 use crate::spec::PhaseSpec;
 use crate::time_util::format_duration_human;
-use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
@@ -52,8 +51,8 @@ impl ReplayBadge {
     }
 }
 
-/// Incremental materialization state cached across forward DVR replay steps
-/// (`PERF-11`), avoiding O(ticks) history rebuilds on every playback frame.
+/// Incremental materialization state cached across forward DVR replay steps,
+/// avoiding O(ticks) history rebuilds on every playback frame.
 #[derive(Debug, Clone, Default)]
 struct ReplayMaterializeCache {
     materialized_count: usize,
@@ -78,7 +77,7 @@ pub(super) struct ArchiveReplayState {
     playing: bool,
     speed_index: usize,
     speed_override: Option<f64>,
-    cache: RefCell<ReplayMaterializeCache>,
+    cache: ReplayMaterializeCache,
 }
 
 impl ArchiveReplayState {
@@ -110,7 +109,7 @@ impl ArchiveReplayState {
             playing: autoplay && end > t0_unix,
             speed_index: DEFAULT_SPEED_INDEX,
             speed_override: None,
-            cache: RefCell::new(ReplayMaterializeCache::default()),
+            cache: ReplayMaterializeCache::default(),
         }
     }
 
@@ -313,54 +312,65 @@ impl ArchiveReplayState {
         }
     }
 
-    /// Builds sliced `(history, recent, live_stats, latest_telemetry_override)`
-    /// as of the current playback cursor, extending cached state incrementally
-    /// on forward playback and rebuilding from tick 0 only on backward seeks
-    /// (`PERF-11`).
+    /// Synchronizes the cached history, recent window, and live-run statistics
+    /// up to the current playback cursor, extending incrementally on forward
+    /// playback and rebuilding from tick 0 only on backward seeks.
+    pub(super) fn sync_cache(&mut self) {
+        let count = self.visible_tick_count();
+        if count < self.cache.materialized_count {
+            self.cache.history.clear();
+            self.cache.recent.clear();
+            self.cache.stats = LiveRunStats::default();
+            self.cache.materialized_count = 0;
+            #[cfg(test)]
+            {
+                self.cache.rebuilds += 1;
+            }
+        }
+        if count > self.cache.materialized_count {
+            let start = self.cache.materialized_count;
+            for tick in &self.full_ticks[start..count] {
+                self.cache.stats.push(tick);
+                push_telemetry_sample(&mut self.cache.history, tick.clone());
+                push_recent_sample_deque(&mut self.cache.recent, tick.clone());
+            }
+            self.cache.materialized_count = count;
+            self.cache.stats.refresh();
+        } else if count == 0 {
+            self.cache.stats.refresh();
+        }
+        self.cache.recent.make_contiguous();
+    }
+
     #[must_use]
-    pub(super) fn materialize(
+    pub(super) fn cached_history(&self) -> &[TelemetryTickSample] {
+        &self.cache.history
+    }
+
+    #[must_use]
+    pub(super) fn cached_recent(&self) -> &[TelemetryTickSample] {
+        self.cache.recent.as_slices().0
+    }
+
+    #[must_use]
+    pub(super) fn cached_stats(&self) -> &LiveRunStats {
+        &self.cache.stats
+    }
+
+    /// Builds the current-cursor telemetry override without cloning the
+    /// materialized history, recent window, or run statistics.
+    #[must_use]
+    pub(super) fn materialize_telemetry(
         &self,
         base_telemetry: Option<&WatchTelemetry>,
-    ) -> (
-        Vec<TelemetryTickSample>,
-        Vec<TelemetryTickSample>,
-        LiveRunStats,
-        Option<WatchTelemetry>,
-    ) {
+    ) -> Option<WatchTelemetry> {
         let cutoff = self.cursor_unix();
         let count = self.visible_tick_count();
-        let (history, recent, stats) = {
-            let mut cache = self.cache.borrow_mut();
-            if count < cache.materialized_count {
-                cache.history.clear();
-                cache.recent.clear();
-                cache.stats = LiveRunStats::default();
-                cache.materialized_count = 0;
-                #[cfg(test)]
-                {
-                    cache.rebuilds += 1;
-                }
-            }
-            if count > cache.materialized_count {
-                let start = cache.materialized_count;
-                for tick in &self.full_ticks[start..count] {
-                    cache.stats.push(tick);
-                    push_telemetry_sample(&mut cache.history, tick.clone());
-                    push_recent_sample_deque(&mut cache.recent, tick.clone());
-                }
-                cache.materialized_count = count;
-                cache.stats.refresh();
-            } else if count == 0 {
-                cache.stats.refresh();
-            }
-            let recent_vec: Vec<TelemetryTickSample> = cache.recent.iter().cloned().collect();
-            (cache.history.clone(), recent_vec, cache.stats.clone())
-        };
         let latest_tick = count
             .checked_sub(1)
             .and_then(|idx| self.full_ticks.get(idx));
         let at_end = cutoff >= self.t_end_unix;
-        let telemetry = base_telemetry.cloned().map(|mut tel| {
+        base_telemetry.cloned().map(|mut tel| {
             tel.terminal_summary = None;
             if !at_end {
                 // Suppress future/final-run coverage warnings and final peak
@@ -413,8 +423,28 @@ impl ArchiveReplayState {
                 tel.gpu_nodes.clear();
             }
             tel
-        });
-        (history, recent, stats, telemetry)
+        })
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(super) fn materialize(
+        &mut self,
+        base_telemetry: Option<&WatchTelemetry>,
+    ) -> (
+        &[TelemetryTickSample],
+        &[TelemetryTickSample],
+        &LiveRunStats,
+        Option<WatchTelemetry>,
+    ) {
+        self.sync_cache();
+        let telemetry = self.materialize_telemetry(base_telemetry);
+        (
+            self.cached_history(),
+            self.cached_recent(),
+            self.cached_stats(),
+            telemetry,
+        )
     }
 
     /// Reconstructs job scheduler state, per-service states/readiness/uptimes/exits,
@@ -855,22 +885,23 @@ mod tests {
             assert_eq!(hist.last().unwrap().gpu_util_pct, Some((step * 2) as f64));
         }
         assert_eq!(
-            replay.cache.borrow().rebuilds,
-            0,
+            replay.cache.rebuilds, 0,
             "forward playback must materialize incrementally with zero rebuilds"
         );
 
         // Backward seek triggers exactly one rebuild and matches a fresh replay at that cursor.
         replay.seek_to_unix(1_000 + 10 * 5, 10.0);
         let (hist_back, recent_back, stats_back, _) = replay.materialize(None);
-        assert_eq!(replay.cache.borrow().rebuilds, 1);
+        let (hist_back, recent_back, stats_back) =
+            (hist_back.to_vec(), recent_back.to_vec(), stats_back.clone());
+        assert_eq!(replay.cache.rebuilds, 1);
 
         let mut fresh = ArchiveReplayState::new(ticks, Vec::new(), Vec::new(), 1_000, 1_245, true);
         fresh.seek_to_unix(1_000 + 10 * 5, 10.0);
         let (hist_fresh, recent_fresh, stats_fresh, _) = fresh.materialize(None);
-        assert_eq!(hist_back, hist_fresh);
-        assert_eq!(recent_back, recent_fresh);
-        assert_eq!(stats_back, stats_fresh);
+        assert_eq!(hist_back.as_slice(), hist_fresh);
+        assert_eq!(recent_back.as_slice(), recent_fresh);
+        assert_eq!(&stats_back, stats_fresh);
     }
 
     #[test]
@@ -924,7 +955,7 @@ mod tests {
         let mut fallback_tick = sample_tick(1000, 25.0, 150.0);
         fallback_tick.vram_used_mib = Some(8_192.0);
         fallback_tick.vram_total_mib = Some(163_840.0);
-        let replay = ArchiveReplayState::new(
+        let mut replay = ArchiveReplayState::new(
             vec![fallback_tick],
             Vec::new(),
             Vec::new(),
@@ -950,7 +981,7 @@ mod tests {
             make_node("node-01", 50.0, 10_000),
             make_node("node-02", 30.0, 12_000),
         ];
-        let replay_nodes = ArchiveReplayState::new(
+        let mut replay_nodes = ArchiveReplayState::new(
             vec![per_node_tick],
             Vec::new(),
             Vec::new(),
