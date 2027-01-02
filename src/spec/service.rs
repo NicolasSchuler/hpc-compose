@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use super::env::{EnvFileSpec, EnvironmentSpec, ModuleEnvSpec, SoftwareEnvConfig};
 use super::healthcheck::ReadinessSpec;
 use super::interpolate::{
-    InterpolationVars, ParseEnvFileError, interpolate_optional_string, interpolate_string,
-    interpolate_vec_strings, job_time_variable_reference, parse_env_file,
+    InterpolationMode, InterpolationVars, ParseEnvFileError, interpolate_optional_string,
+    interpolate_string, interpolate_vec_strings, job_time_variable_reference, parse_env_file,
 };
 use super::slurm::ServiceSlurmConfig;
 use super::validation::{
@@ -427,8 +427,14 @@ impl ServiceSpec {
         SoftwareEnvConfig::from_v2_fields(&self.modules, self.spack.as_deref(), &self.slurm.env)
     }
 
-    pub(super) fn interpolate(&mut self, vars: &InterpolationVars) -> Result<()> {
-        self.reject_job_time_variables()?;
+    pub(super) fn interpolate(
+        &mut self,
+        vars: &InterpolationVars,
+        mode: InterpolationMode,
+    ) -> Result<()> {
+        if mode == InterpolationMode::Strict {
+            self.reject_job_time_variables()?;
+        }
         interpolate_optional_string(&mut self.image, vars)
             .context("failed to interpolate image")?;
         if let Some(command) = &mut self.command {

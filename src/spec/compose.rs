@@ -1,9 +1,13 @@
 use std::collections::BTreeMap;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::env::{EnvironmentSpec, ModuleEnvSpec, SoftwareEnvConfig};
+use super::interpolate::{
+    InterpolationMode, InterpolationVars, interpolate_optional_string, interpolate_vec_strings,
+    job_time_variable_reference,
+};
 use super::observability::{PhaseServiceEvent, PhaseTriggerSpec};
 use super::service::ServiceSpec;
 use super::slurm::SlurmConfig;
@@ -334,6 +338,39 @@ pub enum RuntimeGpuPolicy {
 }
 
 impl ComposeSpec {
+    fn reject_job_time_variables(&self) -> Result<()> {
+        self.software_env().reject_job_time_variables("slurm.env")?;
+        for (key, value) in self.environment.to_pairs()? {
+            if let Some(var) = job_time_variable_reference(&value) {
+                bail!(
+                    "environment.{key} references ${var}, which is set only inside the running job, but this field is interpolated on the submission host when the spec is loaded and passed to the job literally; read ${var} at run time in a string-form command or script (for example `python train.py --rank ${var}`) or in the program itself"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn interpolate(
+        &mut self,
+        vars: &InterpolationVars,
+        mode: InterpolationMode,
+    ) -> Result<()> {
+        interpolate_optional_string(&mut self.name, vars)?;
+        if mode == InterpolationMode::Strict {
+            self.reject_job_time_variables()?;
+        }
+        interpolate_vec_strings(&mut self.modules.load, vars)?;
+        interpolate_optional_string(&mut self.spack, vars)?;
+        self.environment.interpolate_values(vars)?;
+        self.slurm.interpolate(vars)?;
+        for (name, service) in &mut self.services {
+            service
+                .interpolate(vars, mode)
+                .with_context(|| format!("failed to interpolate service '{name}'"))?;
+        }
+        Ok(())
+    }
+
     /// Returns the normalized top-level host-side software environment assembled
     /// from `modules`, `spack`, and `slurm.env`.
     #[must_use]

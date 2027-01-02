@@ -15,6 +15,19 @@ use crate::spec_error::SpecError;
 #[cfg(test)]
 use crate::dotenv::DotenvLineErrorKind;
 
+/// Controls whether submit-host interpolation rejects job-time variables
+/// (`SLURM_PROCID`, `CUDA_VISIBLE_DEVICES`, etc.) or permits them during
+/// variable-usage discovery passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InterpolationMode {
+    /// Enforce load-time checks, rejecting job-time variables in
+    /// submit-host-interpolated fields.
+    Strict,
+    /// Discover referenced and missing-defaulted variables without failing on
+    /// job-time variables.
+    DiscoverUsage,
+}
+
 /// Diagnostic passes use the same typed field traversal and branch selection
 /// as loading. A missing required variable is reported by the normal loader,
 /// so discovery can continue past it to collect the remaining inputs.

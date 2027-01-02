@@ -6,14 +6,12 @@ use anyhow::{Context, Result, ensure};
 
 use super::compose::{ComposeSpec, SecretSpec};
 use super::interpolate::{
-    InterpolationUsage, InterpolationVars, interpolate_optional_string, interpolate_vec_strings,
-    interpolation_vars, track_interpolation_usage,
+    InterpolationMode, InterpolationUsage, interpolation_vars, track_interpolation_usage,
 };
 use super::parse::{
     LoadSession, OverlayProvenance, load_raw_spec, load_raw_spec_from_str,
     load_raw_specs_with_provenance,
 };
-use super::service::{CommandSpec, ServiceSpec};
 use crate::spec_error::mark_spec_validation_error;
 
 /// The input of a single command. Resolve secret declarations, diagnostics and
@@ -133,7 +131,9 @@ fn interpolation_usage(
     mut spec: ComposeSpec,
     vars: &BTreeMap<String, String>,
 ) -> Result<InterpolationUsage> {
-    track_interpolation_usage(vars, true, |inputs| spec.interpolate_for_usage(inputs))
+    track_interpolation_usage(vars, true, |inputs| {
+        spec.interpolate(inputs, InterpolationMode::DiscoverUsage)
+    })
 }
 
 /// Returns variables that consumed `${VAR:-default}` or `${VAR-default}`
@@ -362,9 +362,10 @@ impl ComposeSpec {
         mut spec: Self,
         vars: &BTreeMap<String, String>,
     ) -> Result<(Self, InterpolationUsage)> {
-        let usage =
-            track_interpolation_usage(vars, false, |inputs| spec.interpolate_with_vars(inputs))
-                .with_context(|| format!("failed to interpolate spec at {}", path.display()))?;
+        let usage = track_interpolation_usage(vars, false, |inputs| {
+            spec.interpolate(inputs, InterpolationMode::Strict)
+        })
+        .with_context(|| format!("failed to interpolate spec at {}", path.display()))?;
         // Fold top-level `environment:` defaults (lowest precedence) and each
         // service's `env_file:` into its `environment` before validation so
         // merged keys are name-checked and the planner, redaction, and `config`
@@ -380,78 +381,6 @@ impl ComposeSpec {
         spec.validate_with_pending_profile(spec.slurm.resources.is_some())?;
         Ok((spec, usage))
     }
-
-    fn interpolate_for_usage(&mut self, vars: &InterpolationVars) -> Result<()> {
-        interpolate_optional_string(&mut self.name, vars)?;
-        interpolate_vec_strings(&mut self.modules.load, vars)?;
-        interpolate_optional_string(&mut self.spack, vars)?;
-        self.environment.interpolate_values(vars)?;
-        self.slurm.interpolate(vars)?;
-        for (name, service) in &mut self.services {
-            interpolate_service_for_usage(service, vars)
-                .with_context(|| format!("failed to interpolate service '{name}'"))?;
-        }
-        Ok(())
-    }
-
-    fn interpolate_with_vars(&mut self, vars: &InterpolationVars) -> Result<()> {
-        interpolate_optional_string(&mut self.name, vars)?;
-        self.software_env().reject_job_time_variables("slurm.env")?;
-        for (key, value) in self.environment.to_pairs()? {
-            if let Some(var) = super::interpolate::job_time_variable_reference(&value) {
-                anyhow::bail!(
-                    "environment.{key} references ${var}, which is set only inside the running job, but this field is interpolated on the submission host when the spec is loaded and passed to the job literally; read ${var} at run time in a string-form command or script (for example `python train.py --rank ${var}`) or in the program itself"
-                );
-            }
-        }
-        interpolate_vec_strings(&mut self.modules.load, vars)?;
-        interpolate_optional_string(&mut self.spack, vars)?;
-        self.environment.interpolate_values(vars)?;
-        self.slurm.interpolate(vars)?;
-        for (name, service) in &mut self.services {
-            service
-                .interpolate(vars)
-                .with_context(|| format!("failed to interpolate service '{name}'"))?;
-        }
-        Ok(())
-    }
-}
-
-/// Mirrors `ServiceSpec::interpolate` for discovery passes (`allow_missing = true`)
-/// without rejecting job-time variables (`SLURM_PROCID`, `CUDA_VISIBLE_DEVICES`),
-/// so variable-discovery helpers succeed on specs that contain them while normal
-/// loading (`finish_with_usage`) still rejects them.
-fn interpolate_service_for_usage(
-    service: &mut ServiceSpec,
-    vars: &InterpolationVars,
-) -> Result<()> {
-    interpolate_optional_string(&mut service.image, vars).context("failed to interpolate image")?;
-    if let Some(CommandSpec::Vec(items)) = &mut service.command {
-        interpolate_vec_strings(items, vars).context("failed to interpolate command")?;
-    }
-    if let Some(CommandSpec::Vec(items)) = &mut service.entrypoint {
-        interpolate_vec_strings(items, vars).context("failed to interpolate entrypoint")?;
-    }
-    service.environment.interpolate_values(vars)?;
-    if let Some(env_file) = &mut service.env_file {
-        env_file.interpolate_paths(vars)?;
-    }
-    interpolate_vec_strings(&mut service.modules.load, vars)?;
-    interpolate_optional_string(&mut service.spack, vars)?;
-    interpolate_vec_strings(&mut service.volumes, vars)?;
-    interpolate_optional_string(&mut service.working_dir, vars)?;
-    if let Some(readiness) = &mut service.readiness {
-        readiness.interpolate(vars)?;
-    }
-    if let Some(assertions) = &mut service.assertions {
-        assertions.interpolate(vars)?;
-    }
-    service.slurm.interpolate(vars)?;
-    if let Some(prepare) = &mut service.prepare {
-        interpolate_vec_strings(&mut prepare.mounts, vars)?;
-        prepare.env.interpolate_values(vars)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -510,5 +439,75 @@ services:
         let error = missing_defaulted_variables(&path, &BTreeMap::new())
             .expect_err("unterminated expression");
         assert!(format!("{error:#}").contains("unterminated variable expression"));
+    }
+
+    #[test]
+    fn usage_discovery_covers_service_wrap_and_defers_job_time_rejection_to_strict_load() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let path = tmpdir.path().join("compose.yaml");
+        fs::write(
+            &path,
+            r#"
+services:
+  profiler_str:
+    image: alpine:3.20
+    wrap: "nsys profile -o ${WRAP_STR_OUT:-/scratch/rep} --tag=${WRAP_STR_TAG}"
+    command: ["true"]
+  profiler_vec:
+    image: alpine:3.20
+    wrap: ["perf", "stat", "-o", "${WRAP_VEC_OUT:-perf.out}", "--"]
+    command: ["true"]
+"#,
+        )
+        .expect("compose");
+
+        let vars = BTreeMap::from([("WRAP_STR_TAG".to_string(), "run1".to_string())]);
+        let referenced = referenced_variables(&path, &vars).expect("referenced");
+        assert_eq!(
+            referenced,
+            BTreeSet::from([
+                "WRAP_STR_OUT".to_string(),
+                "WRAP_STR_TAG".to_string(),
+                "WRAP_VEC_OUT".to_string(),
+            ])
+        );
+        let missing = missing_defaulted_variables(&path, &vars).expect("missing defaults");
+        assert_eq!(
+            missing,
+            BTreeSet::from(["WRAP_STR_OUT".to_string(), "WRAP_VEC_OUT".to_string()])
+        );
+
+        // Job-time variables in `wrap` or top-level `environment` succeed in
+        // discovery mode but are still rejected during strict load.
+        let job_time_path = tmpdir.path().join("job_time.yaml");
+        fs::write(
+            &job_time_path,
+            r#"
+environment:
+  TOP_RANK: "${SLURM_PROCID}"
+services:
+  app:
+    image: alpine:3.20
+    wrap: "nsys profile -o ${OUT_PREFIX}_${SLURM_PROCID}"
+    command: ["true"]
+"#,
+        )
+        .expect("job_time compose");
+        let discovered =
+            referenced_variables(&job_time_path, &BTreeMap::new()).expect("discovery succeeds");
+        assert_eq!(
+            discovered,
+            BTreeSet::from(["OUT_PREFIX".to_string(), "SLURM_PROCID".to_string()])
+        );
+
+        let strict_err = ComposeSpec::load_with_interpolation_vars(
+            &job_time_path,
+            &BTreeMap::from([
+                ("OUT_PREFIX".to_string(), "rep".to_string()),
+                ("SLURM_PROCID".to_string(), "0".to_string()),
+            ]),
+        )
+        .expect_err("strict load must reject job-time variable");
+        assert!(format!("{strict_err:#}").contains("SLURM_PROCID"));
     }
 }
