@@ -10,103 +10,15 @@ use anyhow::{Context, Result, bail};
 use super::options::{ArtifactAction, ArtifactStatus, PrepareReporter};
 use crate::cache::{
     CacheEntryKind, acquire_image_artifact_build_lock_with_wait_notice,
-    image_artifact_is_committed, touch_manifest_returning_digests,
-    upsert_base_manifest_with_digest, upsert_prepared_manifest_with_digest,
+    image_artifact_is_committed, remove_artifact_digest_cache_if_exists,
+    touch_manifest_returning_digests, upsert_base_manifest_with_digest,
+    upsert_prepared_manifest_with_digest, write_artifact_digest_cache,
 };
 use crate::planner::PreparedImageSpec;
 use crate::runtime_plan::{RuntimePlan, RuntimeService};
 use crate::time_util::unix_timestamp_nanos;
+#[cfg(test)]
 use crate::tracked_paths::artifact_digest_cache_path;
-
-/// Persisted `(path, size, mtime, dev, ino, ctime) -> sha256` cache sidecar
-/// written alongside prepared container artifacts so `runtime.verify.at_launch`
-/// can reuse the digest without re-hashing unchanged multi-GB images on every
-/// render (`PERF-17`).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct ArtifactDigestCacheEntry {
-    path: String,
-    size_bytes: u64,
-    mtime_secs: u64,
-    mtime_nanos: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    dev: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ino: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ctime_secs: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ctime_nanos: Option<i64>,
-    sha256: String,
-}
-
-fn artifact_mtime(meta: &fs::Metadata) -> Option<(u64, u32)> {
-    let modified = meta.modified().ok()?;
-    let dur = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
-    Some((dur.as_secs(), dur.subsec_nanos()))
-}
-
-fn artifact_unix_identity(
-    meta: &fs::Metadata,
-) -> (Option<u64>, Option<u64>, Option<i64>, Option<i64>) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        (
-            Some(meta.dev()),
-            Some(meta.ino()),
-            Some(meta.ctime()),
-            Some(meta.ctime_nsec()),
-        )
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        (None, None, None, None)
-    }
-}
-
-fn canonical_or_display_path(path: &Path) -> String {
-    fs::canonicalize(path)
-        .unwrap_or_else(|_| path.to_path_buf())
-        .display()
-        .to_string()
-}
-
-pub(super) fn write_artifact_digest_cache(target: &Path, sha256: &str) {
-    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return;
-    }
-    let Ok(meta) = fs::metadata(target) else {
-        return;
-    };
-    if !meta.is_file() {
-        return;
-    }
-    let Some((mtime_secs, mtime_nanos)) = artifact_mtime(&meta) else {
-        return;
-    };
-    let (dev, ino, ctime_secs, ctime_nanos) = artifact_unix_identity(&meta);
-    let entry = ArtifactDigestCacheEntry {
-        path: canonical_or_display_path(target),
-        size_bytes: meta.len(),
-        mtime_secs,
-        mtime_nanos,
-        dev,
-        ino,
-        ctime_secs,
-        ctime_nanos,
-        sha256: sha256.to_ascii_lowercase(),
-    };
-    if let Ok(bytes) = serde_json::to_vec(&entry) {
-        let cache_path = artifact_digest_cache_path(target);
-        let _ = crate::secure_io::write_atomic(&cache_path, &bytes, true);
-    }
-}
-
-fn remove_artifact_digest_cache_if_exists(target: &Path) {
-    let cache_path = artifact_digest_cache_path(target);
-    let _ = fs::remove_file(cache_path);
-}
 
 /// Phase reported while another hpc-compose process holds the build lock for
 /// the same image artifact.
@@ -298,7 +210,7 @@ pub(super) fn run_base_artifact_transaction(
     let needs_build = !committed || (force_rebuild && !refreshed.contains(target));
     let action = if needs_build {
         crate::cache::remove_manifest_if_exists(target)?;
-        remove_artifact_digest_cache_if_exists(target);
+        let _ = remove_artifact_digest_cache_if_exists(target);
         build_and_publish_artifact(target, build)?;
         refreshed.insert(target.to_path_buf());
         ArtifactAction::Built
@@ -373,7 +285,7 @@ pub(super) fn run_prepared_artifact_transaction(
     let should_rebuild = force_rebuild || forced_by_mounts || !committed;
     if should_rebuild {
         crate::cache::remove_manifest_if_exists(&service.runtime_image)?;
-        remove_artifact_digest_cache_if_exists(&service.runtime_image);
+        let _ = remove_artifact_digest_cache_if_exists(&service.runtime_image);
         build_and_publish_artifact(&service.runtime_image, build)?;
         let note = if force_rebuild {
             Some("rebuilt because --force/--force-rebuild was requested".to_string())
@@ -659,17 +571,24 @@ mod tests {
 
         let cache_path = artifact_digest_cache_path(&target);
         assert!(cache_path.is_file(), "fresh build must write digest cache");
-        let entry: ArtifactDigestCacheEntry =
+        let entry: serde_json::Value =
             serde_json::from_slice(&fs::read(&cache_path).expect("read cache")).expect("parse");
-        assert_eq!(entry.sha256, original_sha);
+        assert_eq!(entry["sha256"].as_str(), Some(original_sha.as_str()));
+        assert_eq!(
+            crate::cache::read_or_compute_artifact_sha256(&target).as_deref(),
+            Some(original_sha.as_str())
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::{MetadataExt, PermissionsExt};
             let target_meta = fs::metadata(&target).expect("target meta");
-            assert_eq!(entry.dev, Some(target_meta.dev()));
-            assert_eq!(entry.ino, Some(target_meta.ino()));
-            assert_eq!(entry.ctime_secs, Some(target_meta.ctime()));
-            assert_eq!(entry.ctime_nanos, Some(target_meta.ctime_nsec()));
+            assert_eq!(entry["dev"].as_u64(), Some(target_meta.dev()));
+            assert_eq!(entry["ino"].as_u64(), Some(target_meta.ino()));
+            assert_eq!(entry["ctime_secs"].as_i64(), Some(target_meta.ctime()));
+            assert_eq!(
+                entry["ctime_nanos"].as_i64(),
+                Some(target_meta.ctime_nsec())
+            );
             let cache_mode = fs::metadata(&cache_path)
                 .expect("cache meta")
                 .permissions()

@@ -22,9 +22,10 @@ pub use manifest::{
 pub(crate) use manifest::{
     acquire_image_artifact_build_lock_with_wait_notice, compute_prepare_recipe_sha256,
     extract_inline_registry_digest, image_artifact_is_committed, read_manifest_verification,
-    record_manifest_verification, remove_manifest_if_exists, sha256_artifact_file,
+    read_or_compute_artifact_sha256, record_manifest_verification,
+    remove_artifact_digest_cache_if_exists, remove_manifest_if_exists, sha256_artifact_file,
     touch_manifest_returning_digests, upsert_base_manifest_with_digest,
-    upsert_prepared_manifest_with_digest,
+    upsert_prepared_manifest_with_digest, write_artifact_digest_cache,
 };
 pub(crate) use prune::TrackedImagePurge;
 pub use prune::{

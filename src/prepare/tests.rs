@@ -3938,8 +3938,8 @@ fn prepare_stream_covers_utf8_chunk_boundaries_read_error_tail_truncation_and_ti
 fn prepare_transaction_covers_digest_cache_guards_staging_failures_and_trust_mismatch() {
     use super::transaction::{
         BaseArtifactTransaction, create_private_scratch_dir, run_base_artifact_transaction,
-        write_artifact_digest_cache,
     };
+    use crate::cache::write_artifact_digest_cache;
 
     let tmpdir = tempfile::tempdir().expect("tmpdir");
 

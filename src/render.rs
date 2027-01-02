@@ -18,6 +18,7 @@ mod runtime_env;
 mod sbatch;
 mod script;
 mod service;
+mod sibling_shell;
 mod software_env;
 mod stage;
 mod supervisor;
@@ -41,7 +42,9 @@ pub use script::{
     RenderedScript, render_script, render_script_annotated, render_script_for_target,
     render_script_with_options, render_structured_script,
 };
-pub use service::{SiblingShellInvocation, SiblingShellRequest, build_sibling_shell_step_args};
+pub use sibling_shell::{
+    SiblingShellInvocation, SiblingShellRequest, build_sibling_shell_step_args,
+};
 pub use text::log_file_name_for_service;
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use super::dataset;
 use super::manifest::{
     CacheEntryKind, CacheEntryManifest, acquire_image_artifact_build_lock, manifest_path_for,
-    read_manifest_file_if_exists, with_manifest_lock,
+    read_manifest_file_if_exists, remove_artifact_digest_cache_if_exists, with_manifest_lock,
 };
 use crate::planner::ImageSource;
 use crate::runtime_plan::{RuntimePlan, base_image_path_for_backend};
@@ -501,15 +501,6 @@ fn remove_manifest_and_artifact_unlocked(
     // mutual exclusion. The empty file is harmless after its entry is pruned.
     prune_empty_parents(cache_dir, artifact.parent());
     Ok(())
-}
-
-fn remove_artifact_digest_cache_if_exists(artifact: &Path) -> Result<()> {
-    let digest_cache = crate::tracked_paths::artifact_digest_cache_path(artifact);
-    match fs::remove_file(&digest_cache) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err).context(format!("failed to remove {}", digest_cache.display())),
-    }
 }
 
 /// Resolves the sidecar-manifest path for an artifact given its kind. Image

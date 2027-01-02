@@ -140,6 +140,208 @@ fn discard_prepare_values<'de, D: serde::Deserializer<'de>>(
     Ok(Vec::new())
 }
 
+const MAX_ARTIFACT_DIGEST_CACHE_BYTES: u64 = 4096;
+const MAX_ARTIFACT_MANIFEST_BYTES: u64 = 256 * 1024;
+
+#[derive(Deserialize)]
+struct ArtifactManifestDigest {
+    #[serde(default)]
+    content_digest: Option<String>,
+}
+
+/// Persisted `(path, size, mtime, dev, ino, ctime) -> sha256` sidecar written
+/// alongside cached container artifacts so launch-time verification can reuse
+/// unchanged image digests without re-hashing multi-GB files on every render.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ArtifactDigestCacheEntry {
+    path: String,
+    size_bytes: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dev: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ino: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ctime_secs: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ctime_nanos: Option<i64>,
+    sha256: String,
+}
+
+fn artifact_mtime(meta: &fs::Metadata) -> Option<(u64, u32)> {
+    let modified = meta.modified().ok()?;
+    let dur = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((dur.as_secs(), dur.subsec_nanos()))
+}
+
+fn artifact_unix_identity(
+    meta: &fs::Metadata,
+) -> (Option<u64>, Option<u64>, Option<i64>, Option<i64>) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (
+            Some(meta.dev()),
+            Some(meta.ino()),
+            Some(meta.ctime()),
+            Some(meta.ctime_nsec()),
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        (None, None, None, None)
+    }
+}
+
+fn canonical_or_display_path(path: &Path) -> String {
+    fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .display()
+        .to_string()
+}
+
+fn read_regular_bounded_file(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?;
+    let opened_meta = file.metadata().ok()?;
+    if !opened_meta.is_file() || opened_meta.len() > max_bytes {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened_meta.dev() != meta.dev() || opened_meta.ino() != meta.ino() {
+            return None;
+        }
+    }
+    let capacity = usize::try_from(opened_meta.len()).unwrap_or(0);
+    let mut raw = Vec::with_capacity(capacity);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut raw)
+        .ok()?;
+    if raw.len() as u64 > max_bytes {
+        return None;
+    }
+    Some(raw)
+}
+
+fn normalize_sha256_hex(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let hex_part = trimmed.strip_prefix("sha256:").unwrap_or(trimmed);
+    if hex_part.len() == 64 && hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(hex_part.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn read_manifest_content_digest(path: &Path) -> Option<String> {
+    let manifest_path = manifest_path_for(path);
+    let raw = read_regular_bounded_file(&manifest_path, MAX_ARTIFACT_MANIFEST_BYTES)?;
+    let manifest: ArtifactManifestDigest = serde_json::from_slice(&raw).ok()?;
+    manifest
+        .content_digest
+        .as_deref()
+        .and_then(normalize_sha256_hex)
+}
+
+fn read_cached_artifact_sha256(path: &Path, meta: &fs::Metadata) -> Option<String> {
+    let (mtime_secs, mtime_nanos) = artifact_mtime(meta)?;
+    let cache_path = crate::tracked_paths::artifact_digest_cache_path(path);
+    let raw = read_regular_bounded_file(&cache_path, MAX_ARTIFACT_DIGEST_CACHE_BYTES)?;
+    let entry: ArtifactDigestCacheEntry = serde_json::from_slice(&raw).ok()?;
+    if entry.size_bytes != meta.len()
+        || entry.mtime_secs != mtime_secs
+        || entry.mtime_nanos != mtime_nanos
+    {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        let (dev, ino, ctime_secs, ctime_nanos) = artifact_unix_identity(meta);
+        if entry.dev != dev
+            || entry.ino != ino
+            || entry.ctime_secs != ctime_secs
+            || entry.ctime_nanos != ctime_nanos
+        {
+            return None;
+        }
+    }
+    let canonical = canonical_or_display_path(path);
+    let display = path.display().to_string();
+    if entry.path != canonical && entry.path != display {
+        return None;
+    }
+    normalize_sha256_hex(&entry.sha256)
+}
+
+/// Persists an owner-only (`0600`) `.sha256-cache` sidecar recording the
+/// artifact's file identity and verified SHA-256 digest.
+pub(crate) fn write_artifact_digest_cache(target: &Path, sha256: &str) {
+    let Some(sha256) = normalize_sha256_hex(sha256) else {
+        return;
+    };
+    let Ok(meta) = fs::metadata(target) else {
+        return;
+    };
+    if !meta.is_file() {
+        return;
+    }
+    let Some((mtime_secs, mtime_nanos)) = artifact_mtime(&meta) else {
+        return;
+    };
+    let (dev, ino, ctime_secs, ctime_nanos) = artifact_unix_identity(&meta);
+    let entry = ArtifactDigestCacheEntry {
+        path: canonical_or_display_path(target),
+        size_bytes: meta.len(),
+        mtime_secs,
+        mtime_nanos,
+        dev,
+        ino,
+        ctime_secs,
+        ctime_nanos,
+        sha256,
+    };
+    if let Ok(bytes) = serde_json::to_vec(&entry) {
+        let cache_path = crate::tracked_paths::artifact_digest_cache_path(target);
+        let _ = crate::secure_io::write_atomic(&cache_path, &bytes, true);
+    }
+}
+
+/// Removes the sibling `.sha256-cache` sidecar for `artifact` when present.
+pub(crate) fn remove_artifact_digest_cache_if_exists(artifact: &Path) -> Result<()> {
+    let digest_cache = crate::tracked_paths::artifact_digest_cache_path(artifact);
+    match fs::remove_file(&digest_cache) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).context(format!("failed to remove {}", digest_cache.display())),
+    }
+}
+
+/// Returns an artifact's lowercase hex SHA-256 digest by consulting the
+/// committed sidecar manifest, then the validated `.sha256-cache` entry, and
+/// falling back to streaming the regular file on disk.
+pub(crate) fn read_or_compute_artifact_sha256(path: &Path) -> Option<String> {
+    if let Some(manifest_digest) = read_manifest_content_digest(path) {
+        return Some(manifest_digest);
+    }
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    if let Some(cached) = read_cached_artifact_sha256(path, &meta) {
+        return Some(cached);
+    }
+    sha256_artifact_file(path)
+}
+
 /// Computes the streaming lowercase hex SHA-256 digest of a regular artifact
 /// file on disk, returning `None` if the path is not a readable regular file.
 pub(crate) fn sha256_artifact_file(path: &Path) -> Option<String> {
@@ -152,7 +354,7 @@ pub(crate) fn sha256_artifact_file(path: &Path) -> Option<String> {
     }
     let mut file = fs::File::open(path).ok()?;
     let mut hasher = Sha256::new();
-    let mut buf = [0_u8; 8192];
+    let mut buf = [0_u8; 64 * 1024];
     loop {
         let n = file.read(&mut buf).ok()?;
         if n == 0 {
@@ -771,4 +973,65 @@ fn merge_service_name(service_names: &mut Vec<String>, service_name: &str) {
     }
     service_names.push(service_name.to_string());
     service_names.sort();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artifact_digest_cache_round_trips_invalidates_on_change_and_removes_cleanly() {
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let artifact = tmp.path().join("image.sqsh");
+        fs::write(&artifact, b"initial-artifact-bytes").expect("write artifact");
+
+        let computed = sha256_artifact_file(&artifact).expect("computed sha");
+        assert_eq!(
+            read_or_compute_artifact_sha256(&artifact).as_deref(),
+            Some(computed.as_str())
+        );
+
+        // Stamp a synthetic 64-hex value into the cache sidecar to prove the
+        // validated sidecar is consulted before re-hashing the backing file.
+        let synthetic = "b".repeat(64);
+        write_artifact_digest_cache(&artifact, &synthetic);
+        let cache_path = crate::tracked_paths::artifact_digest_cache_path(&artifact);
+        assert!(cache_path.is_file());
+        assert_eq!(
+            read_or_compute_artifact_sha256(&artifact).as_deref(),
+            Some(synthetic.as_str())
+        );
+
+        // Modifying the backing file invalidates the sidecar and falls back to re-hashing.
+        fs::write(&artifact, b"modified-artifact-bytes-different-length").expect("rewrite");
+        let updated = sha256_artifact_file(&artifact).expect("updated sha");
+        assert_ne!(updated, synthetic);
+        assert_eq!(
+            read_or_compute_artifact_sha256(&artifact).as_deref(),
+            Some(updated.as_str())
+        );
+
+        // Manifest digest takes precedence over both sidecar and disk hashing.
+        let manifest_sha = "c".repeat(64);
+        fs::write(
+            manifest_path_for(&artifact),
+            format!(r#"{{"content_digest":"sha256:{manifest_sha}"}}"#),
+        )
+        .expect("write manifest");
+        assert_eq!(
+            read_or_compute_artifact_sha256(&artifact).as_deref(),
+            Some(manifest_sha.as_str())
+        );
+
+        // Removal deletes the sidecar and is idempotent when already absent.
+        remove_artifact_digest_cache_if_exists(&artifact).expect("remove existing");
+        assert!(!cache_path.exists());
+        remove_artifact_digest_cache_if_exists(&artifact).expect("remove missing is ok");
+
+        // Non-existent target returns None.
+        assert_eq!(
+            read_or_compute_artifact_sha256(&tmp.path().join("missing.sqsh")),
+            None
+        );
+    }
 }
