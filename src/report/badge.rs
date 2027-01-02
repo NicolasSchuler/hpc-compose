@@ -19,6 +19,7 @@ use super::series::{
     ReportSource, SingleRunReportModel, format_duration_short,
     load_single_run_model_from_archive_with_options, major_gpu_waste_reason, run_health_for_model,
 };
+use super::xml::XmlWriter;
 
 const BADGE_HEIGHT: f64 = 22.0;
 const BADGE_RADIUS: f64 = 3.5;
@@ -31,23 +32,6 @@ enum BadgeTone {
     Failed,
     Progressing,
     Neutral,
-}
-
-fn escape_xml(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            '\t' | '\n' | '\r' => out.push(' '),
-            c if c.is_control() || matches!(c, '\u{FFFE}' | '\u{FFFF}') => {}
-            _ => out.push(ch),
-        }
-    }
-    out
 }
 
 /// Conservative proportional text width estimate for 11px sans UI font
@@ -97,12 +81,21 @@ fn render_shields_badge(right_text: &str, tone: BadgeTone, title: &str) -> Strin
     let text_y = 14.8;
 
     let mut svg = String::with_capacity(1400);
-    let _ = writeln!(
-        svg,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{total_w:.0}\" height=\"{BADGE_HEIGHT:.0}\" viewBox=\"0 0 {total_w:.0} {BADGE_HEIGHT:.0}\" role=\"img\" aria-label=\"{}\">",
-        escape_xml(title)
-    );
-    let _ = writeln!(svg, "  <title>{}</title>", escape_xml(title));
+    let width_attr = format!("{total_w:.0}");
+    let height_attr = format!("{BADGE_HEIGHT:.0}");
+    let view_box = format!("0 0 {total_w:.0} {BADGE_HEIGHT:.0}");
+    {
+        let mut xml = XmlWriter::new(&mut svg);
+        xml.open("", "svg")
+            .attr("xmlns", "http://www.w3.org/2000/svg")
+            .attr("width", &width_attr)
+            .attr("height", &height_attr)
+            .attr("viewBox", &view_box)
+            .attr("role", "img")
+            .attr("aria-label", title)
+            .finish_open();
+        xml.text_element("  ", "title", &[], title, true);
+    }
     let _ = writeln!(svg, "  <defs>");
     let _ = writeln!(
         svg,
@@ -160,19 +153,33 @@ fn render_shields_badge(right_text: &str, tone: BadgeTone, title: &str) -> Strin
         "    <rect x=\"5.6\" y=\"5.6\" width=\"4.2\" height=\"4.2\" rx=\"0.8\"/>"
     );
     let _ = writeln!(svg, "  </g>");
-    let _ = writeln!(
-        svg,
-        "  <g fill=\"#FFFFFF\" text-anchor=\"middle\" font-family=\"{sans}\" font-size=\"11\" font-weight=\"600\">"
-    );
-    let _ = writeln!(
-        svg,
-        "    <text x=\"{left_text_x:.1}\" y=\"{text_y:.1}\">{LEFT_LABEL}</text>"
-    );
-    let _ = writeln!(
-        svg,
-        "    <text x=\"{right_text_x:.1}\" y=\"{text_y:.1}\">{}</text>",
-        escape_xml(right_text)
-    );
+    let left_x_attr = format!("{left_text_x:.1}");
+    let right_x_attr = format!("{right_text_x:.1}");
+    let text_y_attr = format!("{text_y:.1}");
+    {
+        let mut xml = XmlWriter::new(&mut svg);
+        xml.open("  ", "g")
+            .attr("fill", "#FFFFFF")
+            .attr("text-anchor", "middle")
+            .attr("font-family", sans)
+            .attr("font-size", "11")
+            .attr("font-weight", "600")
+            .finish_open();
+        xml.text_element(
+            "    ",
+            "text",
+            &[("x", &left_x_attr), ("y", &text_y_attr)],
+            LEFT_LABEL,
+            true,
+        );
+        xml.text_element(
+            "    ",
+            "text",
+            &[("x", &right_x_attr), ("y", &text_y_attr)],
+            right_text,
+            true,
+        );
+    }
     let _ = writeln!(svg, "  </g>");
     svg.push_str("</svg>\n");
     svg
@@ -356,7 +363,7 @@ mod tests {
             false,
         )
         .expect("load model");
-        model.job_id = "98103\u{0000}\u{001b}[31m".to_string();
+        model.job_id = "98103\u{0000}\u{001b}[31m\u{007f}\u{009b}\u{202e}".to_string();
         model.stats_output.inner.scheduler.terminal = false;
         model.stats_output.inner.scheduler.failed = false;
         model.stats_output.inner.scheduler.state.clear();
@@ -366,6 +373,14 @@ mod tests {
         assert!(
             !svg.chars().any(|c| c != '\n' && c.is_control()),
             "SVG badge must strip XML-illegal control characters"
+        );
+        assert!(
+            !svg.contains('\u{202e}'),
+            "SVG badge must strip Unicode bidi overrides"
+        );
+        assert!(
+            svg.contains("font-family=\"SF Pro, -apple-system, BlinkMacSystemFont, Inter, &#39;Noto Sans&#39;, system-ui, sans-serif\""),
+            "SVG badge must escape font-family attributes: {svg}"
         );
         assert!(
             svg.contains("RUNNING"),

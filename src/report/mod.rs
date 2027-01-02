@@ -18,6 +18,7 @@ mod reads_tests;
 pub(crate) mod receipt;
 pub(crate) mod series;
 pub(crate) mod svg;
+pub(crate) mod xml;
 
 pub(crate) use badge::render_bundle_badge_svg;
 pub(crate) use receipt::{ReceiptBackdrop, ReceiptCharset, ReceiptLayout, ReceiptOptions};

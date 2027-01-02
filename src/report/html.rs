@@ -28,9 +28,8 @@ use crate::design_tokens::{
 
 use super::comparison::ComparisonReportModel;
 use super::series::{ReportChainOfCustody, SingleRunReportModel};
-use super::svg::{
-    render_comparison_column_svg, render_comparison_svg, render_single_run_svg, xml_escape,
-};
+use super::svg::{render_comparison_column_svg, render_comparison_svg, render_single_run_svg};
+use super::xml::{escape_xml_inline, escape_xml_text as xml_escape};
 
 const UPLOT_JS: &str = include_str!("vendor/uplot/uPlot.iife.min.js");
 const UPLOT_CSS: &str = include_str!("vendor/uplot/uPlot.min.css");
@@ -275,7 +274,7 @@ fn render_comparison_html_with_options(
         let _ = write!(
             figures,
             r#"<div class="fig-experiment hidden" data-experiment="{}">{}</div>"#,
-            group.slug,
+            escape_xml_inline(&group.slug),
             comparison_figures(&group.model, &command)
         );
     }
@@ -1731,7 +1730,7 @@ mod tests {
                 std::fs::write(&path, raw.replace("fixture-bench", "other-bench")).expect("rename");
             }
         }
-        let model = load_comparison_model_from_archive(
+        let mut model = load_comparison_model_from_archive(
             archive.path(),
             &ids,
             None,
@@ -1751,6 +1750,23 @@ mod tests {
             .nth(1)
             .expect("figures of the second experiment");
         assert!(own.contains("diff --jobs 93003,93004 --archive-root ."));
+        // Experiment slugs are escaped in HTML attributes and stripped of bidi overrides.
+        model.experiment_groups[1].slug = "evil\"<tag>\u{202e}'slug".to_string();
+        let escaped_html = render_bundle_comparison_html(
+            &model,
+            "hpc-compose diff --jobs 93001,93002,93003,93004 --archive-root .",
+        );
+        let escaped_markup = escaped_html
+            .split(r#"<script id="hpc-report-data""#)
+            .next()
+            .expect("markup before payload");
+        assert!(
+            escaped_markup.contains(
+                r#"<div class="fig-experiment hidden" data-experiment="evil&quot;&lt;tag&gt;&#39;slug">"#
+            ),
+            "experiment group slug must be XML-escaped and stripped of bidi overrides"
+        );
+        assert!(!escaped_markup.contains('\u{202e}'));
         // The runs are in the payload once, whatever number of comparisons
         // they take part in.
         let payload = payload_of(&html);

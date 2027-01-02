@@ -18,6 +18,7 @@ use super::series::{
     LANE_NOT_STARTED, ReportPhaseBand, ReportServiceLane, SingleRunReportModel, TotalsEvidence,
     format_duration_short, format_energy_wh, run_health_for_model, sampling_adequacy_for_model,
 };
+use super::xml::{XmlWriter, escape_xml_text as xml_escape};
 
 const SVG_WIDTH: f64 = 720.0;
 const PAD_LEFT: f64 = 62.0;
@@ -3140,9 +3141,12 @@ fn write_svg_frame(
         svg,
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width_mm:.0}mm" height="{height_mm:.1}mm" viewBox="0 0 {width:.0} {height:.0}" role="img">"#
     );
-    let _ = writeln!(svg, "  <title>{}</title>", xml_escape(title));
-    let _ = writeln!(svg, "  <desc>{}</desc>", xml_escape(desc));
-    let _ = writeln!(svg, "  <metadata>{}</metadata>", xml_escape(&meta_json));
+    {
+        let mut xml = XmlWriter::new(svg);
+        xml.text_element("  ", "title", &[], title, false);
+        xml.text_element("  ", "desc", &[], desc, false);
+        xml.text_element("  ", "metadata", &[], &meta_json, false);
+    }
     let _ = writeln!(
         svg,
         r#"  <style>
@@ -3764,30 +3768,6 @@ fn truncate_label(s: &str, max_chars: usize) -> String {
     format!("{prefix}…")
 }
 
-pub(crate) fn xml_escape(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            // XML 1.0 forbids C0 control characters (other than TAB/LF/CR) and
-            // the U+FFFE/U+FFFF non-characters; drop them so rendered SVGs stay
-            // well-formed even when log/metadata text contains control bytes.
-            '\u{0000}'..='\u{0008}'
-            | '\u{000B}'
-            | '\u{000C}'
-            | '\u{000E}'..='\u{001F}'
-            | '\u{FFFE}'
-            | '\u{FFFF}' => {}
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::series::PartialTelemetrySpan;
@@ -3901,7 +3881,7 @@ mod tests {
         let area =
             build_gapped_area_path(&ticks, |t| t.gpu_util_mean_pct, scale, 88.0, 108.0, 100.0);
         assert_eq!(area.matches('Z').count(), 2);
-        assert_eq!(xml_escape("a<b>&\"'"), "a&lt;b&gt;&amp;&quot;&apos;");
+        assert_eq!(xml_escape("a<b>&\"'"), "a&lt;b&gt;&amp;&quot;&#39;");
         assert_eq!(format_energy_opt(Some(1234.0)), "1.234 kWh");
         assert_eq!(format_energy_opt(Some(42.5)), "42.5 Wh");
         assert_eq!(format_energy_opt(None), "\u{2014}");
@@ -4622,8 +4602,8 @@ mod tests {
 
     #[test]
     fn xml_escape_strips_xml10_illegal_control_and_noncharacter_codepoints() {
-        let escaped = xml_escape("a\0b\x07c\x1Bd\t\n\re\u{FFFE}\u{FFFF}<&>\"'");
-        assert_eq!(escaped, "abcd\t\n\re&lt;&amp;&gt;&quot;&apos;");
+        let escaped = xml_escape("a\0b\x07c\x1Bd\t\n\re\x7f\u{009B}\u{202E}\u{FFFE}\u{FFFF}<&>\"'");
+        assert_eq!(escaped, "abcd\t\n\re&lt;&amp;&gt;&quot;&#39;");
     }
 
     #[test]

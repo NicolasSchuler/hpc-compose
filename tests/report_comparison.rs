@@ -1086,7 +1086,7 @@ fn comparison_of_an_exported_bundle_renders_the_same_bytes_wherever_the_bundle_s
         "{command}"
     );
     assert!(
-        figures[0].contains("--archive-root &apos;&lt;archive-root&gt;&apos;")
+        figures[0].contains("--archive-root &#39;&lt;archive-root&gt;&#39;")
             || figures[0].contains("--archive-root '&lt;archive-root&gt;'"),
         "the figure states the same command"
     );

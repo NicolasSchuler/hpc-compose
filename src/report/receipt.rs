@@ -29,6 +29,9 @@ use super::series::{
     WINDOW_LABEL_SEPARATOR, format_duration_short, format_energy_wh, run_health_for_model,
     sampling_adequacy_for_model,
 };
+#[cfg(test)]
+use super::xml::escape_xml_inline;
+use super::xml::{XmlWriter, is_bidi_control};
 use crate::time_util::format_gpu_time;
 
 const TEXT_INNER_WIDTH: usize = 50;
@@ -989,15 +992,6 @@ fn format_compact_float(value: f64) -> String {
     }
 }
 
-/// Bidirectional formatting characters, which can make recorded text (a
-/// service or job name) display in a different order than it is stored.
-fn is_bidi_control(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-    )
-}
-
 fn sanitize_inline(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -1309,23 +1303,6 @@ fn format_replay_target(model: &SingleRunReportModel) -> String {
     }
 }
 
-fn escape_xml(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            '\t' | '\n' | '\r' => out.push(' '),
-            c if c.is_control() || is_bidi_control(c) || matches!(c, '\u{FFFE}' | '\u{FFFF}') => {}
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 /// Generates a crisp serrated thermal-paper receipt outline path.
 fn receipt_paper_path(x: f64, y: f64, w: f64, h: f64) -> String {
     let tooth_w = 10.0;
@@ -1603,32 +1580,34 @@ impl<'a> TextStyle<'a> {
     }
 }
 
-/// Appends one text element; `content` is escaped here.
+/// Appends one text element; `content` and attributes are escaped here.
 fn push_text(out: &mut String, x: f64, y: f64, style: &TextStyle<'_>, content: &str) {
-    let _ = write!(out, "  <text x=\"{x:.1}\" y=\"{y:.1}\"");
+    let x_attr = format!("{x:.1}");
+    let y_attr = format!("{y:.1}");
+    let size_attr = px(style.size);
+    let weight_attr = (style.weight != 400).then(|| style.weight.to_string());
+    let spacing_attr = (style.letter_spacing > 0.0).then(|| px(style.letter_spacing));
+    let mut xml = XmlWriter::new(out);
+    let mut el = xml.open("  ", "text");
+    el.attr("x", &x_attr).attr("y", &y_attr);
     match style.anchor {
         TextAnchor::Start => {}
-        TextAnchor::Middle => out.push_str(" text-anchor=\"middle\""),
-        TextAnchor::End => out.push_str(" text-anchor=\"end\""),
+        TextAnchor::Middle => {
+            el.attr("text-anchor", "middle");
+        }
+        TextAnchor::End => {
+            el.attr("text-anchor", "end");
+        }
     }
-    let _ = write!(
-        out,
-        " font-family=\"{}\" font-size=\"{}\"",
-        style.family,
-        px(style.size)
-    );
-    if style.weight != 400 {
-        let _ = write!(out, " font-weight=\"{}\"", style.weight);
+    el.attr("font-family", style.family)
+        .attr("font-size", &size_attr);
+    if let Some(weight) = &weight_attr {
+        el.attr("font-weight", weight);
     }
-    if style.letter_spacing > 0.0 {
-        let _ = write!(out, " letter-spacing=\"{}\"", px(style.letter_spacing));
+    if let Some(spacing) = &spacing_attr {
+        el.attr("letter-spacing", spacing);
     }
-    let _ = writeln!(
-        out,
-        " fill=\"{}\">{}</text>",
-        style.fill,
-        escape_xml(content)
-    );
+    el.attr("fill", style.fill).finish_text(content, true);
 }
 
 /// One label tied to its right-aligned value by a dotted leader.
@@ -2147,17 +2126,26 @@ pub(crate) fn render_receipt_svg(model: &SingleRunReportModel, options: &Receipt
     let paper_path = receipt_paper_path(SVG_CARD_X, SVG_CARD_Y, SVG_CARD_W, card_h);
 
     let mut svg = String::with_capacity(header.len() + body.out.len() + 2048);
-    let _ = writeln!(
-        svg,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{SVG_OUTER_W:.0}\" height=\"{outer_h:.0}\" viewBox=\"0 0 {SVG_OUTER_W:.0} {outer_h:.0}\" role=\"img\" aria-label=\"hpc-compose run receipt for job {}\">",
-        escape_xml(&view.job_id)
+    let width_attr = format!("{SVG_OUTER_W:.0}");
+    let height_attr = format!("{outer_h:.0}");
+    let view_box = format!("0 0 {SVG_OUTER_W:.0} {outer_h:.0}");
+    let aria_label = format!("hpc-compose run receipt for job {}", view.job_id);
+    let title_text = format!(
+        "hpc-compose Run Receipt — {} (job #{})",
+        view.title, view.job_id
     );
-    let _ = writeln!(
-        svg,
-        "  <title>hpc-compose Run Receipt — {} (job #{})</title>",
-        escape_xml(&view.title),
-        escape_xml(&view.job_id)
-    );
+    {
+        let mut xml = XmlWriter::new(&mut svg);
+        xml.open("", "svg")
+            .attr("xmlns", "http://www.w3.org/2000/svg")
+            .attr("width", &width_attr)
+            .attr("height", &height_attr)
+            .attr("viewBox", &view_box)
+            .attr("role", "img")
+            .attr("aria-label", &aria_label)
+            .finish_open();
+        xml.text_element("  ", "title", &[], &title_text, true);
+    }
     let _ = writeln!(svg, "  <defs>");
     let _ = writeln!(
         svg,
@@ -3758,9 +3746,9 @@ mod tests {
             vec!["supercalifragilistic", "end"]
         );
 
-        // 2. escape_xml: XML entities, whitespace normalization, control/bidi/noncharacter stripping.
+        // 2. escape_xml_inline: XML entities, whitespace normalization, control/bidi/noncharacter stripping.
         assert_eq!(
-            escape_xml("a & b < c > \"d\" 'e'\t\n\r\u{202E}\u{0007}\u{FFFE}\u{FFFF}"),
+            escape_xml_inline("a & b < c > \"d\" 'e'\t\n\r\u{202E}\u{0007}\u{FFFE}\u{FFFF}"),
             "a &amp; b &lt; c &gt; &quot;d&quot; &#39;e&#39;   "
         );
 

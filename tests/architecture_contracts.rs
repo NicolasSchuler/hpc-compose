@@ -1942,17 +1942,20 @@ fn report_submodules_form_strict_acyclic_dag() {
         "report submodules must form an acyclic DAG, found cycles: {sccs:?}"
     );
 
-    let series_deps = &graph["series"];
-    assert!(
-        series_deps.is_empty(),
-        "layer-0 report leaf `series` must have zero sibling dependencies, found {series_deps:?}"
-    );
+    for leaf in ["series", "xml"] {
+        let deps = &graph[leaf];
+        assert!(
+            deps.is_empty(),
+            "layer-0 report leaf `{leaf}` must have zero sibling dependencies, found {deps:?}"
+        );
+    }
 
     for layer1 in ["comparison", "receipt"] {
         let deps = &graph[layer1];
         assert!(
-            deps.iter().all(|dep| dep == "series"),
-            "layer-1 report module `{layer1}` may depend only on `series`, found {deps:?}"
+            deps.iter()
+                .all(|dep| matches!(dep.as_str(), "series" | "xml")),
+            "layer-1 report module `{layer1}` may depend only on `series` and `xml`, found {deps:?}"
         );
     }
 
@@ -1960,8 +1963,8 @@ fn report_submodules_form_strict_acyclic_dag() {
         let deps = &graph[layer2];
         assert!(
             deps.iter()
-                .all(|dep| matches!(dep.as_str(), "series" | "comparison")),
-            "layer-2 report module `{layer2}` may depend only on `series` and `comparison`, found {deps:?}"
+                .all(|dep| matches!(dep.as_str(), "series" | "comparison" | "xml")),
+            "layer-2 report module `{layer2}` may depend only on `series`, `comparison`, and `xml`, found {deps:?}"
         );
     }
 

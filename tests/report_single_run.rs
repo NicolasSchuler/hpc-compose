@@ -1042,7 +1042,7 @@ fn archive_replay_renders_the_same_bytes_wherever_the_bundle_sits() {
         "{command}"
     );
     assert!(
-        figure.contains("--archive-root &apos;&lt;archive-root&gt;&apos;")
+        figure.contains("--archive-root &#39;&lt;archive-root&gt;&#39;")
             || figure.contains("--archive-root '&lt;archive-root&gt;'"),
         "the figure states the same command"
     );
