@@ -19,7 +19,6 @@ use hpc_compose::job::{
     observations::{
         JobEventsQuery, SchedulerOptions, build_array_status_snapshot,
         build_ps_snapshot_from_record, load_job_events_bounded, parse_log_since_duration,
-        print_logs_with_archive_mode,
     },
     repository::{
         SubmissionRecord, load_submission_record, load_submission_record_from_archive_root,
@@ -717,7 +716,7 @@ pub(crate) fn artifacts_verify(
     )?;
     match output::resolve_output_format(format) {
         OutputFormat::Text => {
-            for line in report.text_lines() {
+            for line in output::logs::format_artifact_verify_lines(&report) {
                 println!("{line}");
             }
         }
@@ -1041,7 +1040,7 @@ pub(crate) fn logs(
         return Ok(());
     }
     let since_seconds = since.as_deref().map(parse_log_since_duration).transpose()?;
-    print_logs_with_archive_mode(
+    output::logs::print_logs_with_archive_mode(
         &record,
         &hpc_compose::job::observations::LogPrintOptions {
             service,

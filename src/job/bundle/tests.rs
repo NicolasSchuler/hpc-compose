@@ -210,7 +210,7 @@ fn verify_text_states_that_it_checks_integrity_not_equivalence() {
         },
         redaction: RedactionSummary::default(),
     };
-    let lines = report.text_lines();
+    let lines = crate::output::logs::format_run_bundle_verify_lines(&report);
     assert_eq!(
         lines[0],
         "Bundle integrity verified: bundle (11 files match SHA256SUMS; 1 job(s) load offline: 76009)"
@@ -3078,7 +3078,10 @@ services:
             }),
         };
 
-    let failed_lines = make_report(vec![], crate::trust::SignatureStatus::Failed).text_lines();
+    let failed_lines = crate::output::logs::format_run_bundle_verify_lines(&make_report(
+        vec![],
+        crate::trust::SignatureStatus::Failed,
+    ));
     assert!(failed_lines[0].contains("0 job(s) load offline)"));
     assert!(
         failed_lines
@@ -3086,8 +3089,10 @@ services:
             .any(|l| l.contains("signature: FAILED (tampered; untrusted)"))
     );
 
-    let verified_lines =
-        make_report(vec!["101".into()], crate::trust::SignatureStatus::Verified).text_lines();
+    let verified_lines = crate::output::logs::format_run_bundle_verify_lines(&make_report(
+        vec!["101".into()],
+        crate::trust::SignatureStatus::Verified,
+    ));
     assert!(verified_lines[0].contains("1 job(s) load offline: 101)"));
     assert!(
         verified_lines
@@ -3096,18 +3101,20 @@ services:
                 .contains("signature: VERIFIED (alice@hpc, SHA256:xyz, hpc-compose-bundle-v1)"))
     );
 
-    let present_lines = make_report(
+    let present_lines = crate::output::logs::format_run_bundle_verify_lines(&make_report(
         vec!["101".into()],
         crate::trust::SignatureStatus::PresentUnverified,
-    )
-    .text_lines();
+    ));
     assert!(
         present_lines
             .iter()
             .any(|l| l.contains("signature: PRESENT BUT UNVERIFIED (1 detached .sshsig file(s)"))
     );
 
-    let unsigned_lines = make_report(vec![], crate::trust::SignatureStatus::Unsigned).text_lines();
+    let unsigned_lines = crate::output::logs::format_run_bundle_verify_lines(&make_report(
+        vec![],
+        crate::trust::SignatureStatus::Unsigned,
+    ));
     assert!(!unsigned_lines.iter().any(|l| l.contains("signature:")));
 }
 

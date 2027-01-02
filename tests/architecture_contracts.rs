@@ -649,7 +649,6 @@ const LAYERS: &[(&str, u8)] = &[
     ("shell_quote", 1),
     ("spec_error", 1),
     ("suggest", 1),
-    ("term", 1),
     ("terminal_state", 1),
     ("time_util", 1),
     ("tracked_paths", 1),
@@ -687,6 +686,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("progress", 5),
     ("report", 5),
     ("schema", 5),
+    ("term", 5),
     ("watch_ui", 5),
 ];
 

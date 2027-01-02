@@ -690,7 +690,7 @@ pub(crate) fn jobs_export(
         )?;
         match output::resolve_output_format(options.format) {
             OutputFormat::Text => {
-                for line in report.text_lines() {
+                for line in output::logs::format_run_bundle_verify_lines(&report) {
                     println!("{line}");
                 }
             }

@@ -132,49 +132,6 @@ pub struct ArtifactVerifyReport {
     pub bundles: Vec<ArtifactBundleVerifyEntry>,
 }
 
-impl ArtifactVerifyReport {
-    /// Human-readable `artifacts --verify` summary lines.
-    #[must_use]
-    pub fn text_lines(&self) -> Vec<String> {
-        let total_files: usize = self.bundles.iter().map(|b| b.files_verified).sum();
-        let mut lines = vec![format!(
-            "Artifact export verified: {} ({} bundle(s), {} file(s) match SHA-256 checksums)",
-            self.export_dir.display(),
-            self.bundles.len(),
-            total_files
-        )];
-        for bundle in &self.bundles {
-            if let Some(trust) = bundle.trust.as_ref() {
-                match trust.signature_status {
-                    crate::trust::SignatureStatus::Verified => {
-                        for sig in trust.author_signatures.iter().filter(|s| s.valid) {
-                            lines.push(format!(
-                                "  bundle '{}': signature VERIFIED ({}, {}, {})",
-                                bundle.name, sig.principal, sig.key_fingerprint, sig.namespace
-                            ));
-                        }
-                    }
-                    crate::trust::SignatureStatus::PresentUnverified => {
-                        lines.push(format!(
-                            "  bundle '{}': signature PRESENT BUT UNVERIFIED (pass --verify-key <PUB> or --allowed-signers <FILE> to verify)",
-                            bundle.name
-                        ));
-                    }
-                    crate::trust::SignatureStatus::Failed => {
-                        lines.push(format!(
-                            "  bundle '{}': signature FAILED ({})",
-                            bundle.name,
-                            trust.failures.join("; ")
-                        ));
-                    }
-                    crate::trust::SignatureStatus::Unsigned => {}
-                }
-            }
-        }
-        lines
-    }
-}
-
 /// One exported artifact entry captured in provenance output.
 #[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
@@ -2984,7 +2941,7 @@ mod tests {
                 ),
             ],
         };
-        let lines = report.text_lines();
+        let lines = crate::output::logs::format_artifact_verify_lines(&report);
         assert!(lines[0].contains("4 bundle(s), 8 file(s)"));
         assert!(lines.iter().any(|l| l.contains(
             "bundle 'verified': signature VERIFIED (alice@hpc, SHA256:abc, hpc-compose-artifact-v1)"

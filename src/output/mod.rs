@@ -10,6 +10,7 @@ mod hints;
 mod inspect;
 mod jobs;
 pub(crate) mod layout;
+pub(crate) mod logs;
 mod remote;
 pub(crate) mod runtime;
 pub(crate) mod spec;

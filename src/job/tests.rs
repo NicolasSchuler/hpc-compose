@@ -499,7 +499,8 @@ fn build_status_snapshot_and_log_selection_cover_additional_paths() {
     let err = selected_service_logs(&record, Some("missing")).expect_err("missing service");
     assert!(err.to_string().contains("service 'missing'"));
 
-    print_logs(
+    let mut log_sink = PlainLogSink::new(Vec::new());
+    stream_logs_with_archive_mode(
         &record,
         &LogPrintOptions {
             service: Some("api".into()),
@@ -508,6 +509,8 @@ fn build_status_snapshot_and_log_selection_cover_additional_paths() {
             grep: None,
             since_seconds: None,
         },
+        false,
+        &mut log_sink,
     )
     .expect("print logs");
 }

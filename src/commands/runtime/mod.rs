@@ -12,7 +12,7 @@ use hpc_compose::job::repository::{
     build_submission_record_with_backend, state_path_for_record, write_submission_record,
 };
 use hpc_compose::job::{
-    observations::{SchedulerOptions, wait_for_job_start, watch_submission_with_notify},
+    observations::{SchedulerOptions, wait_for_job_start},
     repository::{
         RequestedWalltime, SubmissionBackend, SubmissionKind, SubmissionRecord,
         SubmissionRecordBuildOptions, build_submission_record_with_backend_and_options,
@@ -231,7 +231,7 @@ fn watch_with_fallback(
     let assume_new_submission = prefs.assume_new_submission;
     match mode {
         WatchMode::Line => {
-            return watch_submission_with_notify(
+            return output::logs::watch_submission_with_notify(
                 record,
                 service,
                 options,
@@ -273,7 +273,7 @@ fn watch_with_fallback(
         hpc_compose::diagnostics::warn(
             "watch UI disabled by HPC_COMPOSE_DISABLE_WATCH_UI; falling back to line mode",
         );
-        return watch_submission_with_notify(
+        return output::logs::watch_submission_with_notify(
             record,
             service,
             options,
@@ -301,7 +301,7 @@ fn watch_with_fallback(
             }
         }
     }
-    watch_submission_with_notify(
+    output::logs::watch_submission_with_notify(
         record,
         service,
         options,

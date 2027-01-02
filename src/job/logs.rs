@@ -1,14 +1,14 @@
 use std::fs::{self, File};
-use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
+#[cfg(test)]
+use std::io::Write;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use regex::Regex;
-use unicode_width::UnicodeWidthStr;
 
-use crate::term::StyleContext;
 use crate::time_util::{system_time_to_unix, unix_timestamp_now};
 
 use super::model::{SchedulerSource, SubmissionBackend, SubmissionRecord};
@@ -17,12 +17,13 @@ use super::record::is_regular_file_within_boundary;
 use super::runtime_state::{
     AssertionStatus, ServiceRuntimeStateEntry, ServiceStatus, load_runtime_state_bounded,
 };
+#[cfg(test)]
+use super::scheduler::scheduler_source_label;
 use super::scheduler::{
     JobState, QueueDiagnostics, SchedulerOptions, SchedulerStatus, WatchSchedulerProbe,
     accounting_gap_grace_for_poll_interval, derive_service_status_with_mode,
     format_walltime_duration, format_walltime_summary, is_transitional_local_only,
-    reconcile_scheduler_status_with_accounting_grace, scheduler_source_label, walltime_progress,
-    walltime_progress_percent,
+    reconcile_scheduler_status_with_accounting_grace, walltime_progress, walltime_progress_percent,
 };
 use super::status::build_status_snapshot;
 
@@ -244,22 +245,21 @@ pub struct QueueWaitUpdate<'a> {
 /// reports scheduler transitions; the binary renders them (spinner or plain
 /// lines on stderr). All methods default to no-ops so quiet and JSON callers
 /// can pass [`NoopQueueWaitReporter`].
-#[allow(unused_variables)]
 pub trait QueueWaitReporter {
     /// The wait for `job_id` began.
-    fn on_waiting(&self, job_id: &str) {}
+    fn on_waiting(&self, _job_id: &str) {}
     /// The scheduler state (or the source reporting it) changed.
-    fn on_state_change(&self, update: &QueueWaitUpdate<'_>) {}
+    fn on_state_change(&self, _update: &QueueWaitUpdate<'_>) {}
     /// The pending reason or estimated start time changed while the job stayed
     /// in the same state.
-    fn on_reason_change(&self, update: &QueueWaitUpdate<'_>) {}
+    fn on_reason_change(&self, _update: &QueueWaitUpdate<'_>) {}
     /// A poll completed without any state or reason change.
-    fn on_tick(&self, update: &QueueWaitUpdate<'_>) {}
+    fn on_tick(&self, _update: &QueueWaitUpdate<'_>) {}
     /// The job stayed pending past `--queue-warn-after`; `message` is the
     /// formatted one-time warning.
-    fn on_pending_warning(&self, message: &str) {}
+    fn on_pending_warning(&self, _message: &str) {}
     /// The wait ended: the job started, finished, or became untrackable.
-    fn on_done(&self, status: &SchedulerStatus) {}
+    fn on_done(&self, _status: &SchedulerStatus) {}
 }
 
 /// A [`QueueWaitReporter`] that ignores every event (`--quiet`, `--format json`).
@@ -268,71 +268,137 @@ pub struct NoopQueueWaitReporter;
 
 impl QueueWaitReporter for NoopQueueWaitReporter {}
 
-/// Per-service log prefixes for streamed output. On a terminal every prefix is
-/// padded to the widest selected service name so log bodies line up; piped or
-/// redirected output keeps the compact `[name] line` form that scripts grep.
-#[derive(Debug, Clone)]
-struct LogPrefixer {
-    style: StyleContext,
-    width: usize,
-    /// Every service of the job in its recorded order, so a service keeps its
-    /// color when only some services are selected.
-    services: Vec<String>,
+/// Presentation sink receiving streamed service logs and grouped per-service
+/// section headers from [`stream_logs_with_archive_mode`].
+pub(crate) trait LogStreamSink {
+    /// Writes a standalone informational line (for example, an archive-mode
+    /// notice when no service logs were exported).
+    fn write_notice_line(&mut self, line: &str) -> Result<()>;
+    /// Starts one grouped per-service section in non-following multi-service mode.
+    fn write_service_section_header(
+        &mut self,
+        service: &str,
+        line_count: usize,
+        first_section: bool,
+    ) -> Result<()>;
+    /// Writes one unprefixed body line inside a grouped per-service section.
+    fn write_section_line(&mut self, line: &str) -> Result<()>;
+    /// Writes one interleaved or followed line tagged with its `service`.
+    fn write_prefixed_line(&mut self, service: &str, line: &str) -> Result<()>;
+    /// Flushes buffered output to the underlying stream.
+    fn flush(&mut self) -> Result<()>;
 }
 
-impl LogPrefixer {
-    fn for_stdout(record: &SubmissionRecord, selected: &[(String, PathBuf)]) -> Self {
-        let width = if io::stdout().is_terminal() {
-            selected
-                .iter()
-                .map(|(name, _)| name.width())
-                .max()
-                .unwrap_or(0)
-        } else {
-            0
-        };
-        Self {
-            style: StyleContext::stdout(),
-            width,
-            services: record.service_logs.keys().cloned().collect(),
+/// Presentation and transition-alert sink receiving line-mode watch events from
+/// [`watch_submission_with_sink`].
+pub(crate) trait WatchStreamSink: LogStreamSink {
+    /// Announces that watching `job_id` has begun.
+    fn on_watch_start(&mut self, job_id: &str);
+    /// Reports a scheduler state or source transition.
+    fn on_scheduler_state(&mut self, state: &str, source: SchedulerSource, detail: Option<&str>);
+    /// Writes updated queue diagnostic lines.
+    fn on_queue_diagnostics(&mut self, lines: &[String]) -> Result<()>;
+    /// Reports an updated walltime progress percentage and summary.
+    fn on_walltime_progress(&mut self, percent: u64, summary: &str);
+    /// Returns `true` when the sink wants per-poll service readiness and
+    /// failure signals for terminal notifications.
+    fn wants_transition_signals(&self) -> bool {
+        false
+    }
+    /// Delivers a scheduler/service transition snapshot to a notifier.
+    fn on_transition_signal(
+        &mut self,
+        _state: &str,
+        _terminal: bool,
+        _failed: bool,
+        _all_ready: bool,
+        _alert: Option<&str>,
+    ) {
+    }
+}
+
+/// Unstyled writer-backed implementation of [`LogStreamSink`] and
+/// [`WatchStreamSink`] for plain streaming and unit tests.
+#[cfg(test)]
+pub(crate) struct PlainLogSink<W: Write> {
+    writer: W,
+}
+
+#[cfg(test)]
+impl<W: Write> PlainLogSink<W> {
+    /// Wraps any [`Write`] destination in an unstyled log/watch sink.
+    pub(crate) fn new(writer: W) -> Self {
+        Self { writer }
+    }
+
+    fn into_inner(self) -> W {
+        self.writer
+    }
+}
+
+#[cfg(test)]
+impl<W: Write> LogStreamSink for PlainLogSink<W> {
+    fn write_notice_line(&mut self, line: &str) -> Result<()> {
+        writeln!(self.writer, "{line}").context("failed to write log output")
+    }
+
+    fn write_service_section_header(
+        &mut self,
+        service: &str,
+        line_count: usize,
+        first_section: bool,
+    ) -> Result<()> {
+        if !first_section {
+            writeln!(self.writer).context("failed to write log output")?;
         }
+        let noun = if line_count == 1 { "line" } else { "lines" };
+        writeln!(self.writer, "-- {service} ({line_count} {noun}) --")
+            .context("failed to write log output")
     }
 
-    fn prefix(&self, service: &str) -> String {
-        let index = self.services.iter().position(|name| name == service);
-        padded_service_prefix(&self.style, service, index, self.width)
+    fn write_section_line(&mut self, line: &str) -> Result<()> {
+        writeln!(self.writer, "{line}").context("failed to write log output")
+    }
+
+    fn write_prefixed_line(&mut self, service: &str, line: &str) -> Result<()> {
+        writeln!(self.writer, "[{service}] {line}").context("failed to write log output")
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.writer.flush().context("failed to flush log output")
     }
 }
 
-/// `[service]` (colored by its `index` in the job, or by its name when the
-/// index is unknown) followed by enough spaces to align bodies when `width`
-/// exceeds the service name's display width.
-fn padded_service_prefix(
-    style: &StyleContext,
-    service: &str,
-    index: Option<usize>,
-    width: usize,
-) -> String {
-    let padding = width.saturating_sub(service.width());
-    let prefix = match index {
-        Some(index) => style.service_log_prefix_indexed(service, index),
-        None => style.service_log_prefix(service),
-    };
-    format!("{prefix}{}", " ".repeat(padding))
-}
+#[cfg(test)]
+impl<W: Write> WatchStreamSink for PlainLogSink<W> {
+    fn on_watch_start(&mut self, job_id: &str) {
+        let _ = writeln!(self.writer, "watching job {job_id}...");
+    }
 
-/// A styled `scheduler state: STATE (source)` transition line for line-mode
-/// watch output: the state keeps its semantic color and verdict glyph.
-fn scheduler_state_line(style: &StyleContext, state: &str, source: SchedulerSource) -> String {
-    let line = format!(
-        "{} {} {}",
-        style.muted("scheduler state:"),
-        style.scheduler_state(state),
-        style.muted(&format!("({})", scheduler_source_label(source)))
-    );
-    match style.scheduler_state_glyph(state) {
-        Some(glyph) => format!("{glyph} {line}"),
-        None => line,
+    fn on_scheduler_state(&mut self, state: &str, source: SchedulerSource, detail: Option<&str>) {
+        let _ = writeln!(
+            self.writer,
+            "scheduler state: {state} ({})",
+            scheduler_source_label(source)
+        );
+        if let Some(detail) = detail {
+            let _ = writeln!(self.writer, "note: {detail}");
+        }
+        let _ = self.writer.flush();
+    }
+
+    fn on_queue_diagnostics(&mut self, lines: &[String]) -> Result<()> {
+        for line in lines {
+            writeln!(self.writer, "{line}").context("failed to write queue diagnostics")?;
+        }
+        self.writer
+            .flush()
+            .context("failed to flush queue diagnostics")
+    }
+
+    fn on_walltime_progress(&mut self, percent: u64, summary: &str) {
+        let _ = writeln!(self.writer, "walltime: {percent}% {summary}");
+        let _ = self.writer.flush();
     }
 }
 
@@ -499,15 +565,13 @@ fn queue_reason_changed(
     reason(previous) != reason(current) || start(previous) != start(current)
 }
 
-/// Prints tracked service logs, optionally following them until interrupted.
-pub fn print_logs(record: &SubmissionRecord, options: &LogPrintOptions) -> Result<()> {
-    print_logs_with_archive_mode(record, options, false)
-}
-
-pub(crate) fn print_logs_with_archive_mode(
+/// Streams tracked service logs through `sink`, optionally following them until
+/// interrupted.
+pub(crate) fn stream_logs_with_archive_mode(
     record: &SubmissionRecord,
     options: &LogPrintOptions,
     archive_mode: bool,
+    sink: &mut dyn LogStreamSink,
 ) -> Result<()> {
     let grep = match options.grep.as_deref() {
         Some(pattern) => Some(
@@ -545,47 +609,33 @@ pub(crate) fn print_logs_with_archive_mode(
             any_present = true;
         }
         if !any_present && !options.follow {
-            let mut stdout = io::stdout();
-            writeln!(
-                stdout,
-                "This archive has no service logs (publish-safe export omits them; re-export with `hpc-compose jobs export --include-logs`)."
-            )
-            .context("failed to write log output")?;
-            stdout.flush().context("failed to flush log output")?;
+            sink.write_notice_line(
+                "This archive has no service logs (publish-safe export omits them; re-export with `hpc-compose jobs export --include-logs`).",
+            )?;
+            sink.flush()?;
             return Ok(());
         }
     }
-    let prefixer = LogPrefixer::for_stdout(record, &selected);
-    let mut stdout = io::stdout();
     let mut cursors = if !options.follow && selected.len() > 1 {
         emit_grouped_initial_tail_filtered(
             &selected,
             options.lines,
             grep.as_ref(),
             since_cutoff,
-            &prefixer,
-            &mut stdout,
+            sink,
         )?;
         Vec::new()
     } else {
-        emit_initial_tail_filtered(
-            &selected,
-            options.lines,
-            grep.as_ref(),
-            since_cutoff,
-            &prefixer,
-            &mut stdout,
-        )?
+        emit_initial_tail_filtered(&selected, options.lines, grep.as_ref(), since_cutoff, sink)?
     };
     if !options.follow {
-        stdout.flush().context("failed to flush log output")?;
+        sink.flush()?;
         return Ok(());
     }
 
     loop {
-        let emitted =
-            drain_log_cursors_filtered(&mut cursors, grep.as_ref(), &prefixer, &mut stdout)?;
-        stdout.flush().context("failed to flush log output")?;
+        let emitted = drain_log_cursors_filtered(&mut cursors, grep.as_ref(), sink)?;
+        sink.flush()?;
         if crate::interrupt::is_interrupted() {
             return Ok(());
         }
@@ -593,26 +643,6 @@ pub(crate) fn print_logs_with_archive_mode(
             sleep_unless_interrupted(poll_interval());
         }
     }
-}
-
-/// Streams tracked logs and scheduler state changes until the job finishes.
-///
-/// Ctrl-C (while an interrupt guard is installed) detaches with
-/// [`WatchOutcome::Interrupted`]; the job itself keeps running.
-pub fn watch_submission(
-    record: &SubmissionRecord,
-    service: Option<&str>,
-    options: &SchedulerOptions,
-    lines: usize,
-) -> Result<WatchOutcome> {
-    watch_submission_with_notify(
-        record,
-        service,
-        options,
-        lines,
-        crate::term::TerminalNotificationMode::Off,
-        false,
-    )
 }
 
 fn service_entry_is_failed(
@@ -666,44 +696,30 @@ fn runtime_state_notify_signals(
     (all_ready, alert)
 }
 
-/// Streams tracked logs and scheduler state changes until the job finishes,
-/// optionally emitting sanitized OSC / BEL terminal notifications on transitions.
-pub(crate) fn watch_submission_with_notify(
+/// Streams tracked logs and scheduler state changes through `sink` until the
+/// job finishes.
+///
+/// Ctrl-C (while an interrupt guard is installed) detaches with
+/// [`WatchOutcome::Interrupted`]; the job itself keeps running.
+pub(crate) fn watch_submission_with_sink(
     record: &SubmissionRecord,
     service: Option<&str>,
     options: &SchedulerOptions,
     lines: usize,
-    notify: crate::term::TerminalNotificationMode,
-    assume_new_submission: bool,
+    sink: &mut dyn WatchStreamSink,
 ) -> Result<WatchOutcome> {
     if record.backend == SubmissionBackend::Local {
-        return watch_local_submission(
-            record,
-            service,
-            options,
-            lines,
-            notify,
-            assume_new_submission,
-        );
+        return watch_local_submission(record, service, options, lines, sink);
     }
 
     let selected = selected_service_logs(record, service)?;
-    let prefixer = LogPrefixer::for_stdout(record, &selected);
-    let style = prefixer.style;
-    let mut stdout = io::stdout();
-    writeln!(stdout, "watching job {}...", record.job_id).ok();
-    let mut cursors =
-        emit_initial_tail_filtered(&selected, lines, None, None, &prefixer, &mut stdout)?;
+    sink.on_watch_start(&record.job_id);
+    let mut cursors = emit_initial_tail_filtered(&selected, lines, None, None, sink)?;
     let mut last_state: Option<(String, SchedulerSource)> = None;
     let mut was_visible = false;
     let mut first_accounting_miss_at: Option<u64> = None;
     let mut last_progress_minute: Option<u64> = None;
     let mut last_queue_diagnostics = None;
-    let mut notifier = if assume_new_submission {
-        crate::term::JobTransitionNotifier::for_new_submission(notify, &record.job_id)
-    } else {
-        crate::term::JobTransitionNotifier::new(notify, &record.job_id)
-    };
     // The most recent (always non-terminal) status, reported when Ctrl-C
     // arrives between polls so detaching never waits on another scheduler RPC.
     let mut last_status: Option<SchedulerStatus> = None;
@@ -713,12 +729,12 @@ pub(crate) fn watch_submission_with_notify(
     let mut last_state_name: Option<String> = None;
 
     loop {
-        let emitted_logs = drain_log_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
+        let emitted_logs = drain_log_cursors_filtered(&mut cursors, None, sink)?;
         if emitted_logs {
-            stdout.flush().ok();
+            let _ = sink.flush();
         }
         if let Some(outcome) = detach_before_next_poll(&mut last_status) {
-            stdout.flush().ok();
+            let _ = sink.flush();
             return Ok(outcome);
         }
         let scheduler_interval =
@@ -753,30 +769,21 @@ pub(crate) fn watch_submission_with_notify(
             last_state_name = Some(status.state.clone());
         }
         if crate::interrupt::is_interrupted() && !status.terminal {
-            stdout.flush().ok();
+            let _ = sink.flush();
             return Ok(WatchOutcome::Interrupted(status));
         }
         let state_key = (status.state.clone(), status.source);
         let state_changed = last_state.as_ref() != Some(&state_key);
         if state_changed {
-            writeln!(
-                stdout,
-                "{}",
-                scheduler_state_line(&style, &status.state, status.source)
-            )
-            .ok();
-            if let Some(detail) = &status.detail {
-                writeln!(stdout, "{}", style.muted(&format!("note: {detail}"))).ok();
-            }
-            stdout.flush().ok();
+            sink.on_scheduler_state(&status.state, status.source, status.detail.as_deref());
             last_state = Some(state_key);
         }
-        let (all_ready, alert) = if notify.is_enabled() {
+        let (all_ready, alert) = if sink.wants_transition_signals() {
             runtime_state_notify_signals(record, &status)
         } else {
             (false, None)
         };
-        notifier.notify_on_change(
+        sink.on_transition_signal(
             &status.state,
             status.terminal,
             status.failed,
@@ -784,10 +791,10 @@ pub(crate) fn watch_submission_with_notify(
             alert.as_deref(),
         );
         if queue_diagnostics != last_queue_diagnostics {
-            write_queue_diagnostics(&mut stdout, queue_diagnostics.as_ref())?;
-            stdout
-                .flush()
-                .context("failed to flush queue diagnostics")?;
+            let diag_lines = queue_diagnostic_lines(queue_diagnostics.as_ref());
+            if !diag_lines.is_empty() {
+                sink.on_queue_diagnostics(&diag_lines)?;
+            }
             last_queue_diagnostics = queue_diagnostics.clone();
         }
         if let Some(progress) = walltime_progress(
@@ -799,14 +806,10 @@ pub(crate) fn watch_submission_with_notify(
         ) {
             let minute = progress.elapsed_seconds / 60;
             if state_changed || last_progress_minute != Some(minute) {
-                writeln!(
-                    stdout,
-                    "walltime: {}% {}",
+                sink.on_walltime_progress(
                     walltime_progress_percent(&progress),
-                    format_walltime_summary(&progress)
-                )
-                .ok();
-                stdout.flush().ok();
+                    &format_walltime_summary(&progress),
+                );
                 last_progress_minute = Some(minute);
             }
         } else if state_changed {
@@ -820,15 +823,15 @@ pub(crate) fn watch_submission_with_notify(
             }
             SchedulerSource::LocalOnly => return Ok(WatchOutcome::Unknown(status)),
             _ if status.terminal && status.failed => {
-                let _ = drain_log_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
-                let _ = flush_pending_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
-                stdout.flush().ok();
+                let _ = drain_log_cursors_filtered(&mut cursors, None, sink)?;
+                let _ = flush_pending_cursors_filtered(&mut cursors, None, sink)?;
+                let _ = sink.flush();
                 return Ok(WatchOutcome::Failed(status));
             }
             _ if status.terminal => {
-                let _ = drain_log_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
-                let _ = flush_pending_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
-                stdout.flush().ok();
+                let _ = drain_log_cursors_filtered(&mut cursors, None, sink)?;
+                let _ = flush_pending_cursors_filtered(&mut cursors, None, sink)?;
+                let _ = sink.flush();
                 return Ok(WatchOutcome::Completed(status));
             }
             _ => {
@@ -868,63 +871,38 @@ fn detach_before_next_poll(last_status: &mut Option<SchedulerStatus>) -> Option<
     last_status.take().map(WatchOutcome::Interrupted)
 }
 
-fn write_queue_diagnostics(
-    writer: &mut impl Write,
-    diagnostics: Option<&QueueDiagnostics>,
-) -> Result<()> {
-    for line in queue_diagnostic_lines(diagnostics) {
-        writeln!(writer, "{line}").context("failed to write queue diagnostics")?;
-    }
-    Ok(())
-}
-
 fn watch_local_submission(
     record: &SubmissionRecord,
     service: Option<&str>,
     options: &SchedulerOptions,
     lines: usize,
-    notify: crate::term::TerminalNotificationMode,
-    assume_new_submission: bool,
+    sink: &mut dyn WatchStreamSink,
 ) -> Result<WatchOutcome> {
     let selected = selected_service_logs(record, service)?;
-    let prefixer = LogPrefixer::for_stdout(record, &selected);
-    let style = prefixer.style;
-    let mut stdout = io::stdout();
-    writeln!(stdout, "watching job {}...", record.job_id).ok();
-    let mut cursors =
-        emit_initial_tail_filtered(&selected, lines, None, None, &prefixer, &mut stdout)?;
+    sink.on_watch_start(&record.job_id);
+    let mut cursors = emit_initial_tail_filtered(&selected, lines, None, None, sink)?;
     let mut last_state: Option<String> = None;
     let mut last_progress_minute: Option<u64> = None;
     let mut last_status: Option<SchedulerStatus> = None;
-    let mut notifier = if assume_new_submission {
-        crate::term::JobTransitionNotifier::for_new_submission(notify, &record.job_id)
-    } else {
-        crate::term::JobTransitionNotifier::new(notify, &record.job_id)
-    };
 
     loop {
-        let _ = drain_log_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
+        let _ = drain_log_cursors_filtered(&mut cursors, None, sink)?;
         if let Some(outcome) = detach_before_next_poll(&mut last_status) {
-            stdout.flush().ok();
+            let _ = sink.flush();
             return Ok(outcome);
         }
         let snapshot = build_status_snapshot(&record.compose_file, Some(&record.job_id), options)?;
         if crate::interrupt::is_interrupted() && !snapshot.scheduler.terminal {
-            stdout.flush().ok();
+            let _ = sink.flush();
             return Ok(WatchOutcome::Interrupted(snapshot.scheduler));
         }
         let state_changed = last_state.as_ref() != Some(&snapshot.scheduler.state);
         if state_changed {
-            writeln!(
-                stdout,
-                "{}",
-                scheduler_state_line(&style, &snapshot.scheduler.state, snapshot.scheduler.source)
-            )
-            .ok();
-            if let Some(detail) = &snapshot.scheduler.detail {
-                writeln!(stdout, "{}", style.muted(&format!("note: {detail}"))).ok();
-            }
-            stdout.flush().ok();
+            sink.on_scheduler_state(
+                &snapshot.scheduler.state,
+                snapshot.scheduler.source,
+                snapshot.scheduler.detail.as_deref(),
+            );
             last_state = Some(snapshot.scheduler.state.clone());
         }
         let all_ready = !snapshot.services.is_empty()
@@ -942,7 +920,7 @@ fn watch_local_submission(
             .iter()
             .find(|s| s.is_failed())
             .map(|s| format!("service {} failed", s.service_name));
-        notifier.notify_on_change(
+        sink.on_transition_signal(
             &snapshot.scheduler.state,
             snapshot.scheduler.terminal,
             snapshot.scheduler.failed,
@@ -958,14 +936,10 @@ fn watch_local_submission(
         ) {
             let minute = progress.elapsed_seconds / 60;
             if state_changed || last_progress_minute != Some(minute) {
-                writeln!(
-                    stdout,
-                    "walltime: {}% {}",
+                sink.on_walltime_progress(
                     walltime_progress_percent(&progress),
-                    format_walltime_summary(&progress)
-                )
-                .ok();
-                stdout.flush().ok();
+                    &format_walltime_summary(&progress),
+                );
                 last_progress_minute = Some(minute);
             }
         } else if state_changed {
@@ -973,9 +947,9 @@ fn watch_local_submission(
         }
 
         if snapshot.scheduler.terminal {
-            let _ = drain_log_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
-            let _ = flush_pending_cursors_filtered(&mut cursors, None, &prefixer, &mut stdout)?;
-            stdout.flush().ok();
+            let _ = drain_log_cursors_filtered(&mut cursors, None, sink)?;
+            let _ = flush_pending_cursors_filtered(&mut cursors, None, sink)?;
+            let _ = sink.flush();
             return Ok(if snapshot.scheduler.failed {
                 WatchOutcome::Failed(snapshot.scheduler)
             } else {
@@ -1018,25 +992,20 @@ fn emit_initial_tail(
     lines: usize,
     writer: &mut impl Write,
 ) -> Result<()> {
-    let prefixer = LogPrefixer {
-        style: StyleContext::plain(),
-        width: 0,
-        services: Vec::new(),
-    };
-    let _ = emit_initial_tail_filtered(selected, lines, None, None, &prefixer, writer)?;
+    let mut sink = PlainLogSink::new(writer);
+    let _ = emit_initial_tail_filtered(selected, lines, None, None, &mut sink)?;
     Ok(())
 }
 
 /// Emits non-following multi-service logs grouped into one clean section per
-/// service (`── <service> (<N> lines) ──`) so chatty and quiet services are not
-/// interleaved by arbitrary line index (`CLI-16`).
+/// service so chatty and quiet services are not interleaved by arbitrary line
+/// index.
 fn emit_grouped_initial_tail_filtered(
     selected: &[(String, PathBuf)],
     lines: usize,
     grep: Option<&Regex>,
     since_cutoff: Option<u64>,
-    prefixer: &LogPrefixer,
-    writer: &mut impl Write,
+    sink: &mut dyn LogStreamSink,
 ) -> Result<()> {
     let tailed = selected
         .iter()
@@ -1052,30 +1021,15 @@ fn emit_grouped_initial_tail_filtered(
             Ok((service.clone(), lines))
         })
         .collect::<Result<Vec<_>>>()?;
-    let rule = if prefixer.style.unicode() {
-        "──"
-    } else {
-        "--"
-    };
     let mut emitted_section = false;
     for (service, svc_lines) in &tailed {
         if svc_lines.is_empty() {
             continue;
         }
-        if emitted_section {
-            writeln!(writer).context("failed to write log output")?;
-        }
+        sink.write_service_section_header(service, svc_lines.len(), !emitted_section)?;
         emitted_section = true;
-        let noun = if svc_lines.len() == 1 {
-            "line"
-        } else {
-            "lines"
-        };
-        let header = format!("{rule} {service} ({} {noun}) {rule}", svc_lines.len());
-        writeln!(writer, "{}", prefixer.style.heading(&header))
-            .context("failed to write log output")?;
         for line in svc_lines {
-            writeln!(writer, "{line}").context("failed to write log output")?;
+            sink.write_section_line(line)?;
         }
     }
     Ok(())
@@ -1086,8 +1040,7 @@ fn emit_initial_tail_filtered(
     lines: usize,
     grep: Option<&Regex>,
     since_cutoff: Option<u64>,
-    prefixer: &LogPrefixer,
-    writer: &mut impl Write,
+    sink: &mut dyn LogStreamSink,
 ) -> Result<Vec<LogCursor>> {
     let mut tailed = Vec::with_capacity(selected.len());
     let mut cursors = Vec::with_capacity(selected.len());
@@ -1119,8 +1072,7 @@ fn emit_initial_tail_filtered(
     for index in 0..max_len {
         for (service, lines) in &tailed {
             if let Some(line) = lines.get(index) {
-                writeln!(writer, "{} {line}", prefixer.prefix(service))
-                    .context("failed to write log output")?;
+                sink.write_prefixed_line(service, line)?;
             }
         }
     }
@@ -1158,19 +1110,14 @@ fn build_cursors(selected: &[(String, PathBuf)]) -> Vec<LogCursor> {
 
 #[cfg(test)]
 fn drain_log_cursors(cursors: &mut [LogCursor], writer: &mut impl Write) -> Result<bool> {
-    let prefixer = LogPrefixer {
-        style: StyleContext::plain(),
-        width: 0,
-        services: Vec::new(),
-    };
-    drain_log_cursors_filtered(cursors, None, &prefixer, writer)
+    let mut sink = PlainLogSink::new(writer);
+    drain_log_cursors_filtered(cursors, None, &mut sink)
 }
 
 fn drain_log_cursors_filtered(
     cursors: &mut [LogCursor],
     grep: Option<&Regex>,
-    prefixer: &LogPrefixer,
-    writer: &mut impl Write,
+    sink: &mut dyn LogStreamSink,
 ) -> Result<bool> {
     let mut emitted = false;
     for cursor in cursors {
@@ -1178,8 +1125,7 @@ fn drain_log_cursors_filtered(
             if grep.is_some_and(|grep| !grep.is_match(&line)) {
                 continue;
             }
-            writeln!(writer, "{} {line}", prefixer.prefix(&cursor.service_name))
-                .context("failed to write log output")?;
+            sink.write_prefixed_line(&cursor.service_name, &line)?;
             emitted = true;
         }
     }
@@ -1197,8 +1143,7 @@ fn flush_pending_cursor_line(cursor: &mut LogCursor) -> Option<String> {
 fn flush_pending_cursors_filtered(
     cursors: &mut [LogCursor],
     grep: Option<&Regex>,
-    prefixer: &LogPrefixer,
-    writer: &mut impl Write,
+    sink: &mut dyn LogStreamSink,
 ) -> Result<bool> {
     let mut emitted = false;
     for cursor in cursors {
@@ -1206,8 +1151,7 @@ fn flush_pending_cursors_filtered(
             if grep.is_some_and(|grep| !grep.is_match(&line)) {
                 continue;
             }
-            writeln!(writer, "{} {line}", prefixer.prefix(&cursor.service_name))
-                .context("failed to write log output")?;
+            sink.write_prefixed_line(&cursor.service_name, &line)?;
             emitted = true;
         }
     }
@@ -1525,7 +1469,8 @@ mod tests {
         )
         .expect("write state");
 
-        let outcome = watch_submission(
+        let mut sink = PlainLogSink::new(Vec::new());
+        let outcome = watch_submission_with_sink(
             &record,
             Some("api"),
             &SchedulerOptions {
@@ -1533,9 +1478,12 @@ mod tests {
                 sacct_bin: "/definitely/missing-sacct".into(),
             },
             1,
+            &mut sink,
         )
         .expect("watch local");
         assert!(matches!(outcome, WatchOutcome::Completed(_)));
+        let watch_out = String::from_utf8(sink.into_inner()).expect("utf8");
+        assert!(watch_out.contains("watching job"), "{watch_out}");
     }
 
     #[test]
@@ -1833,40 +1781,6 @@ mod tests {
     }
 
     #[test]
-    fn line_mode_prefixes_pad_to_a_shared_column() {
-        let style = StyleContext::plain();
-        assert_eq!(padded_service_prefix(&style, "api", None, 6), "[api]   ");
-        assert_eq!(padded_service_prefix(&style, "worker", None, 6), "[worker]");
-        // Unpadded (non-terminal stdout) output stays byte-identical to the
-        // historical `[service]` prefix that scripts grep for.
-        assert_eq!(padded_service_prefix(&style, "api", None, 0), "[api]");
-        let state = scheduler_state_line(&style, "RUNNING", SchedulerSource::Squeue);
-        assert_eq!(state, "* scheduler state: RUNNING (squeue)");
-        let unknown = scheduler_state_line(&style, "local-only", SchedulerSource::LocalOnly);
-        assert!(
-            unknown.starts_with("scheduler state: local-only"),
-            "{unknown}"
-        );
-    }
-
-    #[test]
-    fn line_mode_prefixes_color_services_by_their_index_in_the_job() {
-        let prefixer = LogPrefixer {
-            style: StyleContext::for_test(true, false),
-            width: 0,
-            services: vec!["client".into(), "server".into()],
-        };
-        let client = prefixer.prefix("client").replace("client", "");
-        let server = prefixer.prefix("server").replace("server", "");
-        assert_ne!(client, server);
-        // A name the job does not record still gets a stable prefix.
-        assert_eq!(
-            prefixer.prefix("other"),
-            prefixer.style.service_log_prefix("other")
-        );
-    }
-
-    #[test]
     fn line_watch_detaches_with_the_previous_status_once_interrupted() {
         let running = SchedulerStatus {
             state: "RUNNING".into(),
@@ -2079,14 +1993,8 @@ mod tests {
         };
 
         let started = Instant::now();
-        let outcome = watch_submission_with_notify(
-            &record,
-            None,
-            &options,
-            10,
-            crate::term::TerminalNotificationMode::Off,
-            false,
-        );
+        let mut sink = PlainLogSink::new(Vec::new());
+        let outcome = watch_submission_with_sink(&record, None, &options, 10, &mut sink);
 
         unsafe {
             match prev_internal {
@@ -2135,15 +2043,10 @@ mod tests {
             ("server".to_string(), server),
             ("client".to_string(), client),
         ];
-        let prefixer = LogPrefixer {
-            style: StyleContext::plain(),
-            width: 0,
-            services: Vec::new(),
-        };
-        let mut out = Vec::new();
-        emit_grouped_initial_tail_filtered(&selected, 10, None, None, &prefixer, &mut out)
+        let mut sink = PlainLogSink::new(Vec::new());
+        emit_grouped_initial_tail_filtered(&selected, 10, None, None, &mut sink)
             .expect("grouped tail");
-        let text = String::from_utf8(out).expect("utf8");
+        let text = String::from_utf8(sink.into_inner()).expect("utf8");
         assert!(text.contains("server (3 lines)"), "{text}");
         assert!(text.contains("client (2 lines)"), "{text}");
         // All server lines appear together before the client section starts.
@@ -2224,14 +2127,9 @@ mod tests {
         let log = tmpdir.path().join("api.log");
         fs::write(&log, "line1\nline2\n").expect("write");
         let selected = vec![("api".to_string(), log.clone())];
-        let prefixer = LogPrefixer {
-            style: StyleContext::plain(),
-            width: 0,
-            services: Vec::new(),
-        };
-        let mut out = Vec::new();
-        let mut cursors = emit_initial_tail_filtered(&selected, 1, None, None, &prefixer, &mut out)
-            .expect("tail");
+        let mut sink = PlainLogSink::new(Vec::new());
+        let mut cursors =
+            emit_initial_tail_filtered(&selected, 1, None, None, &mut sink).expect("tail");
         assert_eq!(cursors.len(), 1);
         assert_eq!(cursors[0].offset, 12);
 
@@ -2399,23 +2297,17 @@ mod tests {
         };
         assert!(read_new_lines(&mut cursor).unwrap().is_empty());
 
-        let prefixer = LogPrefixer {
-            style: StyleContext::plain(),
-            width: 6,
-            services: vec!["api".into()],
-        };
         let re_miss = Regex::new("nope").unwrap();
-        let mut out = Vec::new();
+        let mut sink = PlainLogSink::new(Vec::new());
         assert!(
             !flush_pending_cursors_filtered(
                 std::slice::from_mut(&mut cursor),
                 Some(&re_miss),
-                &prefixer,
-                &mut out,
+                &mut sink,
             )
             .unwrap()
         );
-        assert!(out.is_empty());
+        assert!(sink.writer.is_empty());
 
         cursor.pending = b"final-line\r".to_vec();
         let re_hit = Regex::new("final").unwrap();
@@ -2423,12 +2315,11 @@ mod tests {
             flush_pending_cursors_filtered(
                 std::slice::from_mut(&mut cursor),
                 Some(&re_hit),
-                &prefixer,
-                &mut out,
+                &mut sink,
             )
             .unwrap()
         );
-        let rendered = String::from_utf8(out).unwrap();
+        let rendered = String::from_utf8(sink.into_inner()).unwrap();
         assert!(rendered.contains("final-line"));
 
         // utf8_safe_split_point: zero limit, multi-byte boundary walkback, invalid utf-8 fallback.
@@ -2500,14 +2391,29 @@ mod tests {
             grep: None,
             since_seconds: Some(60),
         };
-        print_logs_with_archive_mode(&record, &base_opts, true).expect("archive missing logs ok");
+        let mut archive_missing_sink = PlainLogSink::new(Vec::new());
+        stream_logs_with_archive_mode(&record, &base_opts, true, &mut archive_missing_sink)
+            .expect("archive missing logs ok");
+        let missing_text = String::from_utf8(archive_missing_sink.into_inner()).expect("utf8");
+        assert!(
+            missing_text.contains("This archive has no service logs"),
+            "{missing_text}"
+        );
 
         // 2. Invalid --grep pattern fails cleanly.
         let bad_grep = LogPrintOptions {
             grep: Some("[unclosed".into()),
             ..base_opts.clone()
         };
-        assert!(print_logs(&record, &bad_grep).is_err());
+        assert!(
+            stream_logs_with_archive_mode(
+                &record,
+                &bad_grep,
+                false,
+                &mut PlainLogSink::new(Vec::new()),
+            )
+            .is_err()
+        );
 
         // 3. Archive mode rejects symlinked log file outside/inside archive.
         #[cfg(unix)]
@@ -2517,10 +2423,15 @@ mod tests {
             fs::write(&target, "secret\n").unwrap();
             std::os::unix::fs::symlink(&target, &api_log).unwrap();
             assert!(
-                print_logs_with_archive_mode(&record, &base_opts, true)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("expected a regular log file within the archive")
+                stream_logs_with_archive_mode(
+                    &record,
+                    &base_opts,
+                    true,
+                    &mut PlainLogSink::new(Vec::new()),
+                )
+                .unwrap_err()
+                .to_string()
+                .contains("expected a regular log file within the archive")
             );
             fs::remove_file(&api_log).unwrap();
         }
@@ -2528,8 +2439,20 @@ mod tests {
         // 4. Multi-service logs with regular files hit grouped tail & archive canonicalization.
         fs::write(&api_log, "api line 1\npartial-no-nl").unwrap();
         fs::write(&worker_log, "worker line 1\n").unwrap();
-        print_logs_with_archive_mode(&record, &base_opts, true).expect("archive multi-service");
-        print_logs(&record, &base_opts).expect("non-archive multi-service");
+        stream_logs_with_archive_mode(
+            &record,
+            &base_opts,
+            true,
+            &mut PlainLogSink::new(Vec::new()),
+        )
+        .expect("archive multi-service");
+        stream_logs_with_archive_mode(
+            &record,
+            &base_opts,
+            false,
+            &mut PlainLogSink::new(Vec::new()),
+        )
+        .expect("non-archive multi-service");
 
         // 5. runtime_state_notify_signals with all_ready and assertion-failed service.
         let state_path = state_path_for_record(&record);
@@ -2570,17 +2493,22 @@ mod tests {
         assert!(all_ready);
         assert_eq!(alert.as_deref(), Some("service api failed"));
 
-        // 6. watch_submission_with_notify on terminal FAILED local job hits walltime progress,
+        // 6. watch_submission_with_sink on terminal FAILED local job hits walltime progress,
         //    flush_pending_cursors_filtered, and WatchOutcome::Failed.
-        let outcome = watch_submission_with_notify(
+        let mut watch_sink = PlainLogSink::new(Vec::new());
+        let outcome = watch_submission_with_sink(
             &record,
             Some("api"),
             &SchedulerOptions::default(),
             5,
-            crate::term::TerminalNotificationMode::Off,
-            true,
+            &mut watch_sink,
         )
         .expect("watch failed local");
         assert!(matches!(outcome, WatchOutcome::Failed(_)));
+        let watch_text = String::from_utf8(watch_sink.into_inner()).expect("utf8");
+        assert!(
+            watch_text.contains("scheduler state: FAILED"),
+            "{watch_text}"
+        );
     }
 }

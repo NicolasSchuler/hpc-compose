@@ -322,56 +322,6 @@ pub struct RunBundleVerifyReport {
     pub trust: Option<crate::trust::BundleTrustReport>,
 }
 
-impl RunBundleVerifyReport {
-    /// Human-readable `jobs export --verify` result. It states the scope of the
-    /// check plainly: verification proves the sealed files are intact and
-    /// readable offline, not that their numbers equal the original run's.
-    #[must_use]
-    pub fn text_lines(&self) -> Vec<String> {
-        let jobs = if self.jobs_replayed.is_empty() {
-            String::new()
-        } else {
-            format!(": {}", self.jobs_replayed.join(", "))
-        };
-        let mut lines = vec![
-            format!(
-                "Bundle integrity verified: {} ({} files match SHA256SUMS; {} job(s) load offline{jobs})",
-                self.bundle_dir.display(),
-                self.files_verified,
-                self.jobs_replayed.len(),
-            ),
-            "  checked: digests, receipt bindings, schemas, safe paths, event order".to_string(),
-        ];
-        if let Some(trust) = self.trust.as_ref() {
-            match trust.signature_status {
-                crate::trust::SignatureStatus::Verified => {
-                    for sig in trust.author_signatures.iter().filter(|s| s.valid) {
-                        lines.push(format!(
-                            "  signature: VERIFIED ({}, {}, {})",
-                            sig.principal, sig.key_fingerprint, sig.namespace
-                        ));
-                    }
-                }
-                crate::trust::SignatureStatus::PresentUnverified => {
-                    let count = trust.author_signatures.len();
-                    lines.push(format!(
-                        "  signature: PRESENT BUT UNVERIFIED ({count} detached .sshsig file(s); pass --verify-key <PUB> or --allowed-signers <FILE> to verify)"
-                    ));
-                }
-                crate::trust::SignatureStatus::Failed => {
-                    lines.push(format!(
-                        "  signature: FAILED ({})",
-                        trust.failures.join("; ")
-                    ));
-                }
-                crate::trust::SignatureStatus::Unsigned => {}
-            }
-        }
-        lines.push("  not checked: equivalence with the original run's results".to_string());
-        lines
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 pub(super) struct ExportedJobRunState {
     pub(super) job_status: Option<String>,

@@ -1,9 +1,10 @@
 //! Terminal presentation primitives: color policy, stream-bound styling, and
 //! glyph selection.
 //!
-//! This module is a pure presentation leaf. It must not depend on job,
-//! scheduler, or output modules (`job::logs` imports it), so every helper here
-//! classifies plain strings rather than domain types.
+//! This module is a Layer-4 presentation leaf shared across `cli`, `output`,
+//! `progress`, `watch_ui`, and `commands`. Helpers here classify plain strings
+//! rather than domain types so terminal styling stays decoupled from runtime
+//! and job orchestration.
 //!
 //! Styling is bound to the stream it is written to: [`StyleContext::stdout`]
 //! and [`StyleContext::stderr`] resolve color independently, so piping stdout

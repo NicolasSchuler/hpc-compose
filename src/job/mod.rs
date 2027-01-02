@@ -108,17 +108,18 @@ pub mod observations {
     pub use super::events::{
         JobEvent, JobEventsQuery, JobEventsReport, KNOWN_EVENT_KINDS, load_job_events_bounded,
     };
+    #[cfg(test)]
+    pub(crate) use super::logs::PlainLogSink;
     pub use super::logs::parse_compact_duration_for_flag;
     pub use super::logs::{
         LogPrintOptions, NoopQueueWaitReporter, QueueWaitReporter, QueueWaitUpdate, WatchOutcome,
         parse_log_since_duration, parse_queue_warn_after_duration, pending_queue_warning_message,
-        print_logs, queue_backoff_interval, queue_diagnostic_lines, selected_service_logs,
+        queue_backoff_interval, queue_diagnostic_lines, selected_service_logs,
         translate_pending_reason, wait_for_job_start, watch_running_backoff_interval,
-        watch_submission,
     };
     pub(crate) use super::logs::{
-        poll_interval as logs_poll_interval, print_logs_with_archive_mode, tail_lines,
-        watch_submission_with_notify,
+        LogStreamSink, WatchStreamSink, poll_interval as logs_poll_interval,
+        stream_logs_with_archive_mode, tail_lines, watch_submission_with_sink,
     };
     pub(crate) use super::observation::JobObservation;
     pub(crate) use super::polling::{
