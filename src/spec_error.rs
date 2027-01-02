@@ -2,6 +2,17 @@
 
 use std::path::PathBuf;
 
+/// Minimal starter compose specification shown in [`SpecError::SpecFileNotFound`] help text.
+pub(crate) const MINIMAL_COMPOSE_EXAMPLE: &str = "\
+slurm:
+  time: \"00:10:00\"
+  mem: 4G
+  cpus_per_task: 2
+services:
+  app:
+    image: python:3.11-slim
+    command: python -c \"print('Hello from Slurm!')\"";
+
 /// Marks a generic parsing or validation failure as originating from a compose
 /// spec load. Specialized [`SpecError`] values remain unwrapped so their
 /// structured diagnostics are preserved.
@@ -350,9 +361,7 @@ pub(crate) enum SpecError {
     #[error("compose spec not found at {}", path.display())]
     #[diagnostic(
         code(hpc_compose::spec::file_not_found),
-        help(
-            "Pass `-f <path>`, or save this example as compose.yaml:\n\n  slurm:\n    time: \"00:10:00\"\n    mem: 4G\n    cpus_per_task: 2\n  services:\n    app:\n      image: python:3.11-slim\n      command: python -c \"print('Hello from Slurm!')\""
-        )
+        help("{}", SpecError::spec_file_not_found_help())
     )]
     SpecFileNotFound { path: PathBuf },
 
@@ -388,6 +397,17 @@ pub(crate) enum SpecError {
         dependency: String,
         help_text: String,
     },
+}
+
+impl SpecError {
+    fn spec_file_not_found_help() -> String {
+        let indented = MINIMAL_COMPOSE_EXAMPLE
+            .lines()
+            .map(|line| format!("  {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("Pass `-f <path>`, or save this example as compose.yaml:\n\n{indented}")
+    }
 }
 
 #[cfg(test)]
