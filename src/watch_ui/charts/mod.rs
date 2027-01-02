@@ -254,7 +254,6 @@ fn toned_coverage(m: &WatchFrameModel<'_>, text: &str) -> String {
         scheduler_state: "COMPLETED",
         terminal: true,
         metrics_enabled: true,
-        cpu_only_job: job_is_cpu_only(m),
         telemetry_uptime_pct: uptime,
         allocation_evidence: evidence,
         unobserved_seconds: unobserved,

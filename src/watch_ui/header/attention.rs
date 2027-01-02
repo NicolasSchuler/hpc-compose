@@ -7,7 +7,7 @@ use crate::insight::service_graph::service_was_launched;
 use crate::job::observations::{JobState, PsServiceRow, walltime_progress_percent};
 use crate::term::StyleContext;
 use crate::time_util::format_duration_human;
-use crate::watch_ui::charts::{floor_uptime_percent, job_is_cpu_only};
+use crate::watch_ui::charts::floor_uptime_percent;
 use crate::watch_ui::footer::{last_known_state, queued_banner};
 use crate::watch_ui::model::{WatchFrameModel, job_is_queued};
 use crate::watch_ui::selection::service_matches_failure;
@@ -335,7 +335,6 @@ fn terminal_attention_row(
         failed: scheduler.failed,
         failure_detail: None,
         metrics_enabled,
-        cpu_only_job: job_is_cpu_only(m),
         telemetry_uptime_pct,
         allocation_evidence,
         unobserved_seconds,

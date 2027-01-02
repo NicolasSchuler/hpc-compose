@@ -40,9 +40,6 @@ pub(crate) struct RunHealthInput<'a> {
     pub(crate) failure_detail: Option<String>,
     /// Whether metrics sampling was configured/enabled for this run.
     pub(crate) metrics_enabled: bool,
-    /// Whether the job is CPU-only (no GPUs requested and none on host).
-    #[allow(dead_code)]
-    pub(crate) cpu_only_job: bool,
     /// Floored telemetry uptime percentage (`0.0..=100.0`), or `None` when unmeasured.
     pub(crate) telemetry_uptime_pct: Option<f64>,
     /// Allocation evidence class from `RunTelemetrySummary` / `totals_evidence`.

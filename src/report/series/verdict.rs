@@ -111,7 +111,6 @@ pub(crate) fn run_health_for_model(model: &SingleRunReportModel) -> RunHealth {
         failed: snapshot.scheduler.failed,
         failure_detail,
         metrics_enabled,
-        cpu_only_job: model.cpu_only_job,
         telemetry_uptime_pct,
         allocation_evidence,
         unobserved_seconds,

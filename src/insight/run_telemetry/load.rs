@@ -170,7 +170,6 @@ impl LoadedRunTelemetry {
             failed: self.snapshot.scheduler.failed,
             failure_detail,
             metrics_enabled,
-            cpu_only_job: self.cpu_only_job,
             telemetry_uptime_pct: headline.telemetry_uptime_pct,
             allocation_evidence: Some(self.totals_evidence().0),
             unobserved_seconds: headline.unobserved_seconds,
