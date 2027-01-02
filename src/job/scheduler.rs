@@ -1741,15 +1741,18 @@ pub(crate) fn withdraw_queued_job(
     scancel_bin: &str,
     options: &SchedulerOptions,
 ) -> Result<WithdrawOutcome> {
-    let sent = run_scancel(job_id, scancel_bin, &["--state=PENDING"]);
-    if let Err(err) = &sent {
-        let gone = err
-            .downcast_ref::<ScancelFailure>()
-            .is_some_and(ScancelFailure::job_already_gone);
-        if !gone {
-            return Err(sent.unwrap_err());
+    let sent = match run_scancel(job_id, scancel_bin, &["--state=PENDING"]) {
+        Ok(output) => Ok(output),
+        Err(err) => {
+            let gone = err
+                .downcast_ref::<ScancelFailure>()
+                .is_some_and(ScancelFailure::job_already_gone);
+            if !gone {
+                return Err(err);
+            }
+            Err(err)
         }
-    }
+    };
     let status = probe_scheduler_status(job_id, options);
     match JobState::parse(&status.state) {
         JobState::Cancelled => Ok(WithdrawOutcome::Withdrawn),

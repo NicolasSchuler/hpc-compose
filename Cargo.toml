@@ -96,6 +96,7 @@ large_types_passed_by_value = "warn"
 dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"
+unwrap_used = "warn"
 
 [profile.dev]
 # Line tables only: backtraces and test failures keep file:line, but the
@@ -110,6 +111,9 @@ debug = "line-tables-only"
 # proptest, YAML parsing, regex, sha2, and flate2 at near-release speed while
 # keeping hpc-compose itself fast to compile with line tables intact.
 opt-level = 2
+debug = false
+
+[profile.dev.build-override]
 debug = false
 
 [profile.release]

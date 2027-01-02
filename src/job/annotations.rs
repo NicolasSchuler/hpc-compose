@@ -350,7 +350,9 @@ pub fn verify_annotation_numbers_by_reference(
             i += 5 + rel_end + 1;
             continue;
         }
-        let ch = record.summary[i..].chars().next().unwrap();
+        let Some(ch) = record.summary[i..].chars().next() else {
+            break;
+        };
         stripped.push(ch);
         i += ch.len_utf8();
     }

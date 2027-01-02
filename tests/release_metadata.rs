@@ -277,6 +277,103 @@ fn minimum_rust_version_matches_companions_ci_and_installation_guide() {
 }
 
 #[test]
+fn cargo_clippy_lints_dev_profiles_and_deny_policy_stay_in_sync_across_workspaces() {
+    let root_manifest = cargo_manifest();
+    let root_rust_version = cargo_package_string("rust-version");
+    let root_clippy = root_manifest["lints"]["clippy"]
+        .as_table()
+        .expect("root [lints.clippy]");
+    assert_eq!(
+        root_clippy.get("unwrap_used").and_then(Value::as_str),
+        Some("warn"),
+        "root Cargo.toml must enable clippy::unwrap_used = \"warn\""
+    );
+
+    let root_dev_profile = root_manifest["profile"]["dev"]
+        .as_table()
+        .expect("root [profile.dev]");
+    assert_eq!(
+        root_dev_profile
+            .get("build-override")
+            .and_then(Value::as_table)
+            .and_then(|t| t.get("debug"))
+            .and_then(Value::as_bool),
+        Some(false),
+        "root Cargo.toml must set [profile.dev.build-override] debug = false"
+    );
+
+    for rel in [
+        "clippy.toml",
+        "companions/hpc-compose-bar/clippy.toml",
+        "companions/hpc-compose-mcp/clippy.toml",
+    ] {
+        let clippy_cfg = fs::read_to_string(repo_root().join(rel))
+            .unwrap_or_else(|e| panic!("read {rel}: {e}"))
+            .parse::<Table>()
+            .unwrap_or_else(|e| panic!("parse {rel}: {e}"));
+        assert_eq!(
+            clippy_cfg
+                .get("allow-unwrap-in-tests")
+                .and_then(Value::as_bool),
+            Some(true),
+            "{rel} must set allow-unwrap-in-tests = true"
+        );
+    }
+
+    for companion in ["hpc-compose-bar", "hpc-compose-mcp"] {
+        let manifest_path = repo_root()
+            .join("companions")
+            .join(companion)
+            .join("Cargo.toml");
+        let manifest = fs::read_to_string(&manifest_path)
+            .expect("read companion manifest")
+            .parse::<Table>()
+            .expect("parse companion manifest");
+        assert_eq!(
+            manifest["lints"]["clippy"].as_table(),
+            Some(root_clippy),
+            "{} [lints.clippy] drifted from root Cargo.toml",
+            manifest_path.display()
+        );
+        assert_eq!(
+            manifest["profile"]["dev"].as_table(),
+            Some(root_dev_profile),
+            "{} [profile.dev*] drifted from root Cargo.toml",
+            manifest_path.display()
+        );
+    }
+
+    let fuzz_manifest = fs::read_to_string(repo_root().join("fuzz/Cargo.toml"))
+        .expect("read fuzz/Cargo.toml")
+        .parse::<Table>()
+        .expect("parse fuzz/Cargo.toml");
+    assert_eq!(
+        fuzz_manifest["package"]
+            .get("rust-version")
+            .and_then(Value::as_str),
+        Some(root_rust_version.as_str()),
+        "fuzz/Cargo.toml rust-version should match root Cargo.toml"
+    );
+    assert_eq!(
+        fuzz_manifest["lints"]["clippy"].as_table(),
+        Some(root_clippy),
+        "fuzz/Cargo.toml [lints.clippy] should match root Cargo.toml"
+    );
+
+    let deny_cfg = fs::read_to_string(repo_root().join("deny.toml"))
+        .expect("read deny.toml")
+        .parse::<Table>()
+        .expect("parse deny.toml");
+    assert_eq!(
+        deny_cfg["bans"]
+            .get("multiple-versions")
+            .and_then(Value::as_str),
+        Some("warn"),
+        "deny.toml must warn on duplicate crate versions"
+    );
+}
+
+#[test]
 fn release_metadata_matches_cargo_package_version() {
     let version = cargo_package_string("version");
 

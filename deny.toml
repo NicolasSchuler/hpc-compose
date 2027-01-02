@@ -21,8 +21,17 @@ allow = [
 ]
 
 [bans]
-multiple-versions = "allow"
+multiple-versions = "warn"
 wildcards = "deny"
+skip = [
+  # Root (`ssh-derive`) and `hpc-compose-bar` (`clap`/`serde`/`zbus`) mix syn 2 and syn 3 proc-macro deps.
+  { crate = "syn@2", reason = "mixed syn 2 and syn 3 proc-macro dependencies across ssh-derive and zbus" },
+  # Root (`miette` 7.6) still depends on unicode-width 0.1 while root, textwrap, and indicatif use 0.2.
+  { crate = "unicode-width@0.1", reason = "miette 7.6 still depends on unicode-width 0.1" },
+  # Companions (`rustix`/`tempfile`/`zbus`) pull windows-sys 0.61 + windows-link 0.2 while clap/anstream use 0.101.
+  { crate = "windows-link@0.2", reason = "rustix/tempfile/zbus pull windows-sys 0.61 while clap/anstream use 0.101" },
+  { crate = "windows-sys@0.61", reason = "rustix/tempfile/zbus pull windows-sys 0.61 while clap/anstream use 0.101" },
+]
 
 [sources]
 unknown-registry = "deny"
