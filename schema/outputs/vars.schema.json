@@ -3,6 +3,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "schema_version": {
+      "const": 1,
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
@@ -26,5 +27,6 @@
     "sources"
   ],
   "title": "InterpolationVarsOutput",
-  "type": "object"
+  "type": "object",
+  "x-schema-version": 1
 }

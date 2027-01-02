@@ -3506,13 +3506,13 @@ fn container_toolchains_buildkit_and_dependabot_pins_stay_in_sync() {
 
 /// Extracts an explicitly pinned integer schema version from an output schema
 /// (`x-schema-version`, `properties.schema_version.const`, single-element `enum`,
-/// or `default`), defaulting to `None` when the schema only constrains the type.
+/// or `default`), returning `None` for unversioned bare-payload schemas.
 ///
-/// Note: `schemars`-generated output schemas currently constrain
-/// `properties.schema_version` by integer type only (`None` returned), so
-/// compatibility against `schema/outputs/released/` is always strictly enforced
-/// unless an intentional breaking version bump pins a higher version via
-/// `x-schema-version` or `properties.schema_version.const`.
+/// Generated versioned output schemas stamp both `x-schema-version` and
+/// `properties.schema_version.const` (`1`), while legacy released baseline files
+/// prior to version stamping omit both (`None`, defaulting to `1`). Compatibility
+/// against `schema/outputs/released/` is therefore strictly enforced whenever
+/// `current_ver <= released_ver`.
 fn declared_output_schema_version(doc: &JsonValue) -> Option<u64> {
     if let Some(v) = doc.get("x-schema-version").and_then(JsonValue::as_u64) {
         return Some(v);
@@ -4647,4 +4647,386 @@ fn output_schema_compatibility_handles_unconstrained_boolean_true_narrowing() {
             .any(|e| e.contains("$.payload: schema widened to unconstrained true")),
         "expected payload widening error, got {widened_errs:?}"
     );
+}
+
+/// Ensures every versioned output schema under `schema/outputs/` pins its
+/// declared contract version (`x-schema-version` and
+/// `properties.schema_version.const`) so `declared_output_schema_version`
+/// never silently returns `None` for a versioned command output.
+#[test]
+fn every_versioned_output_schema_declares_schema_version() {
+    let outputs_dir = repo_root().join("schema/outputs");
+    let mut files: Vec<PathBuf> = fs::read_dir(&outputs_dir)
+        .expect("read schema/outputs")
+        .map(|entry| entry.expect("output schema entry").path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".schema.json"))
+        })
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "schema/outputs must not be empty");
+
+    let mut versioned_count = 0usize;
+    let mut unversioned = Vec::new();
+    let mut missing_version = Vec::new();
+
+    for path in files {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("UTF-8 schema name")
+            .to_string();
+        let doc: JsonValue = serde_json::from_str(&fs::read_to_string(&path).expect("read schema"))
+            .unwrap_or_else(|e| panic!("invalid JSON in {}: {e}", path.display()));
+
+        let root_has_sv = doc.pointer("/properties/schema_version").is_some();
+        let one_of_sv_props: Vec<&JsonValue> = doc
+            .get("oneOf")
+            .and_then(JsonValue::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|variant| variant.pointer("/properties/schema_version"))
+            .collect();
+        let is_versioned = root_has_sv || !one_of_sv_props.is_empty();
+
+        if is_versioned {
+            versioned_count += 1;
+            if declared_output_schema_version(&doc) != Some(1) {
+                missing_version.push(format!(
+                    "{name}: declared_output_schema_version returned {:?}, expected Some(1)",
+                    declared_output_schema_version(&doc)
+                ));
+            }
+            if doc.get("x-schema-version").and_then(JsonValue::as_u64) != Some(1) {
+                missing_version.push(format!("{name}: missing or mismatched x-schema-version"));
+            }
+            if root_has_sv
+                && doc
+                    .pointer("/properties/schema_version/const")
+                    .and_then(JsonValue::as_u64)
+                    != Some(1)
+            {
+                missing_version.push(format!(
+                    "{name}: properties.schema_version missing const == 1"
+                ));
+            }
+            for prop in one_of_sv_props {
+                if prop.get("const").and_then(JsonValue::as_u64) != Some(1) {
+                    missing_version.push(format!(
+                        "{name}: oneOf summary schema_version missing const == 1"
+                    ));
+                }
+            }
+        } else {
+            unversioned.push(name);
+        }
+    }
+
+    assert!(
+        missing_version.is_empty(),
+        "versioned output schemas missing pinned version metadata:\n{}",
+        missing_version.join("\n")
+    );
+    assert!(
+        versioned_count >= 51,
+        "expected at least 51 versioned output schemas, found {versioned_count}"
+    );
+    assert_eq!(
+        unversioned,
+        vec![
+            "cache-list.schema.json",
+            "spec-config.schema.json",
+            "spec-inspect.schema.json",
+        ],
+        "unexpected unversioned output schema set"
+    );
+}
+
+/// Validates `schema/bar-prompt.schema.json` exhaustively against the
+/// `hpc-compose-bar` writer structs/enums (`BarPromptDigest`,
+/// `PromptJobDigest`, `PromptSessionDigest`, `FleetCounts`,
+/// `VisualAttention`, `Freshness`, constants) and core `hpc-compose prompt
+/// --source bar` reader structs (`CachedBarSnapshot`, `CachedBarJob`,
+/// `CachedBarSession`).
+#[test]
+fn bar_prompt_schema_matches_bar_writer_and_core_prompt_reader() {
+    fn camel_to_snake(name: &str) -> String {
+        let mut out = String::with_capacity(name.len() + 4);
+        for (idx, ch) in name.chars().enumerate() {
+            if ch.is_ascii_uppercase() {
+                if idx > 0 {
+                    out.push('_');
+                }
+                out.push(ch.to_ascii_lowercase());
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    fn extract_brace_body<'a>(source: &'a str, marker: &str) -> &'a str {
+        let start = source
+            .find(marker)
+            .unwrap_or_else(|| panic!("missing `{marker}` in source"));
+        let rest = &source[start..];
+        let open = rest
+            .find('{')
+            .unwrap_or_else(|| panic!("missing opening brace for `{marker}`"));
+        let bytes = rest.as_bytes();
+        let mut depth = 0usize;
+        for (idx, &b) in bytes[open..].iter().enumerate() {
+            match b {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &rest[open + 1..open + idx];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unclosed brace for `{marker}`");
+    }
+
+    fn parse_struct_fields(source: &str, marker: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+        let body = extract_brace_body(source, marker);
+        let mut all_fields = BTreeSet::new();
+        let mut required_fields = BTreeSet::new();
+        let mut skip_serializing_if = false;
+
+        for raw_line in body.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with("//") {
+                continue;
+            }
+            if line.starts_with("#[") {
+                if line.contains("skip_serializing_if") {
+                    skip_serializing_if = true;
+                }
+                continue;
+            }
+            let without_vis = line
+                .strip_prefix("pub(crate) ")
+                .or_else(|| line.strip_prefix("pub "))
+                .unwrap_or(line);
+            if let Some((field_name, _ty)) = without_vis.split_once(':') {
+                let name = field_name.trim();
+                if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    all_fields.insert(name.to_string());
+                    if !skip_serializing_if {
+                        required_fields.insert(name.to_string());
+                    }
+                    skip_serializing_if = false;
+                }
+            }
+        }
+        (all_fields, required_fields)
+    }
+
+    fn parse_enum_variants_snake(source: &str, marker: &str) -> BTreeSet<String> {
+        let body = extract_brace_body(source, marker);
+        let mut variants = BTreeSet::new();
+        for raw_line in body.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with("//") || line.starts_with("#[") {
+                continue;
+            }
+            let ident = line.trim_end_matches(',').trim();
+            if !ident.is_empty() && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                variants.insert(camel_to_snake(ident));
+            }
+        }
+        variants
+    }
+
+    fn parse_usize_const(source: &str, const_name: &str) -> u64 {
+        let needle = format!("pub const {const_name}:");
+        let line = source
+            .lines()
+            .find(|l| l.trim_start().starts_with(&needle))
+            .unwrap_or_else(|| panic!("missing `{needle}`"));
+        let rhs = line
+            .split_once('=')
+            .expect("const assignment")
+            .1
+            .trim()
+            .trim_end_matches(';')
+            .replace('_', "");
+        rhs.parse::<u64>()
+            .unwrap_or_else(|e| panic!("invalid integer for {const_name} ({rhs}): {e}"))
+    }
+
+    fn json_required_set(schema: &JsonValue, pointer: &str) -> BTreeSet<String> {
+        schema
+            .pointer(pointer)
+            .and_then(JsonValue::as_array)
+            .unwrap_or_else(|| panic!("missing array at {pointer}"))
+            .iter()
+            .map(|v| v.as_str().expect("required field name").to_string())
+            .collect()
+    }
+
+    fn json_enum_set(schema: &JsonValue, pointer: &str) -> BTreeSet<String> {
+        schema
+            .pointer(pointer)
+            .and_then(JsonValue::as_array)
+            .unwrap_or_else(|| panic!("missing enum array at {pointer}"))
+            .iter()
+            .map(|v| v.as_str().expect("enum string").to_string())
+            .collect()
+    }
+
+    fn collect_refs(node: &JsonValue, out: &mut BTreeSet<String>) {
+        match node {
+            JsonValue::Object(map) => {
+                if let Some(r) = map.get("$ref").and_then(JsonValue::as_str) {
+                    out.insert(r.to_string());
+                }
+                for v in map.values() {
+                    collect_refs(v, out);
+                }
+            }
+            JsonValue::Array(items) => {
+                for item in items {
+                    collect_refs(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let schema: JsonValue = serde_json::from_str(
+        &fs::read_to_string(repo_root().join("schema/bar-prompt.schema.json"))
+            .expect("read schema/bar-prompt.schema.json"),
+    )
+    .expect("parse schema/bar-prompt.schema.json");
+    let bar_snapshot_src =
+        fs::read_to_string(repo_root().join("companions/hpc-compose-bar/src/snapshot.rs"))
+            .expect("read companions/hpc-compose-bar/src/snapshot.rs");
+    let core_prompt_src = fs::read_to_string(repo_root().join("src/commands/runtime/prompt.rs"))
+        .expect("read src/commands/runtime/prompt.rs");
+
+    assert_eq!(
+        schema["$id"],
+        "https://nicolasschuler.github.io/hpc-compose/schema/bar-prompt.schema.json"
+    );
+    assert_eq!(
+        schema["$schema"],
+        "https://json-schema.org/draft/2020-12/schema"
+    );
+    assert_eq!(schema["title"], "BarPromptDigest");
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["additionalProperties"], true);
+
+    let rust_schema_ver = parse_usize_const(&bar_snapshot_src, "PROMPT_DIGEST_SCHEMA_VERSION");
+    assert_eq!(
+        declared_output_schema_version(&schema),
+        Some(rust_schema_ver),
+        "bar-prompt.schema.json schema_version.const must match PROMPT_DIGEST_SCHEMA_VERSION"
+    );
+    let rust_max_jobs = parse_usize_const(&bar_snapshot_src, "MAX_PROMPT_DIGEST_JOBS");
+    assert_eq!(
+        schema.pointer("/properties/jobs/maxItems"),
+        Some(&JsonValue::from(rust_max_jobs)),
+        "bar-prompt.schema.json jobs.maxItems must match MAX_PROMPT_DIGEST_JOBS"
+    );
+
+    // Every $ref resolves into $defs and every $defs entry is used.
+    let defs: BTreeSet<String> = json_object_keys(&schema, "/$defs");
+    let mut refs = BTreeSet::new();
+    collect_refs(&schema, &mut refs);
+    let mut referenced_defs = BTreeSet::new();
+    for r in &refs {
+        let target = r
+            .strip_prefix("#/$defs/")
+            .unwrap_or_else(|| panic!("unexpected $ref '{r}' in bar-prompt.schema.json"));
+        assert!(
+            defs.contains(target),
+            "dangling $ref '{r}' in bar-prompt.schema.json"
+        );
+        referenced_defs.insert(target.to_string());
+    }
+    assert_eq!(
+        referenced_defs, defs,
+        "unused $defs entry in bar-prompt.schema.json"
+    );
+
+    // Writer struct property and required-key parity against hpc-compose-bar.
+    for (marker, props_ptr, req_ptr) in [
+        ("pub struct BarPromptDigest", "/properties", "/required"),
+        (
+            "pub struct PromptJobDigest",
+            "/$defs/PromptJobDigest/properties",
+            "/$defs/PromptJobDigest/required",
+        ),
+        (
+            "pub struct PromptSessionDigest",
+            "/$defs/PromptSessionDigest/properties",
+            "/$defs/PromptSessionDigest/required",
+        ),
+        (
+            "pub struct FleetCounts",
+            "/$defs/FleetCounts/properties",
+            "/$defs/FleetCounts/required",
+        ),
+    ] {
+        let (rust_fields, rust_required) = parse_struct_fields(&bar_snapshot_src, marker);
+        assert_eq!(
+            json_object_keys(&schema, props_ptr),
+            rust_fields,
+            "bar-prompt.schema.json {props_ptr} drifted from `{marker}`"
+        );
+        assert_eq!(
+            json_required_set(&schema, req_ptr),
+            rust_required,
+            "bar-prompt.schema.json {req_ptr} drifted from always-serialized fields of `{marker}`"
+        );
+    }
+
+    // Writer enum parity against hpc-compose-bar.
+    assert_eq!(
+        json_enum_set(&schema, "/$defs/VisualAttention/enum"),
+        parse_enum_variants_snake(&bar_snapshot_src, "pub enum VisualAttention"),
+        "bar-prompt.schema.json VisualAttention enum drifted"
+    );
+    assert_eq!(
+        json_enum_set(&schema, "/$defs/Freshness/enum"),
+        parse_enum_variants_snake(&bar_snapshot_src, "pub enum Freshness"),
+        "bar-prompt.schema.json Freshness enum drifted"
+    );
+
+    // Core `hpc-compose prompt --source bar` reader field subset parity.
+    let (reader_root_fields, _) = parse_struct_fields(&core_prompt_src, "struct CachedBarSnapshot");
+    let schema_root_props = json_object_keys(&schema, "/properties");
+    for field in &reader_root_fields {
+        assert!(
+            schema_root_props.contains(field),
+            "CachedBarSnapshot reads `{field}` which is absent from bar-prompt.schema.json /properties"
+        );
+    }
+    let (mut reader_job_fields, _) = parse_struct_fields(&core_prompt_src, "struct CachedBarJob");
+    // `telemetry` is only populated by the legacy full `snapshot.json` fallback.
+    reader_job_fields.remove("telemetry");
+    let schema_job_props = json_object_keys(&schema, "/$defs/PromptJobDigest/properties");
+    for field in &reader_job_fields {
+        assert!(
+            schema_job_props.contains(field),
+            "CachedBarJob reads `{field}` which is absent from bar-prompt.schema.json PromptJobDigest"
+        );
+    }
+    let (reader_session_fields, _) =
+        parse_struct_fields(&core_prompt_src, "struct CachedBarSession");
+    let schema_session_props = json_object_keys(&schema, "/$defs/PromptSessionDigest/properties");
+    for field in &reader_session_fields {
+        assert!(
+            schema_session_props.contains(field),
+            "CachedBarSession reads `{field}` which is absent from bar-prompt.schema.json PromptSessionDigest"
+        );
+    }
 }

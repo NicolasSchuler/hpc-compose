@@ -1656,6 +1656,7 @@
           "type": "string"
         },
         "schema_version": {
+          "const": 1,
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -2079,5 +2080,6 @@
       "type": "object"
     }
   ],
-  "title": "StatsJsonlRecord"
+  "title": "StatsJsonlRecord",
+  "x-schema-version": 1
 }

@@ -512,9 +512,11 @@ output_schemas! {
 
 const OUTPUT_SCHEMA_ID_BASE: &str = "https://nicolasschuler.github.io/hpc-compose/schema/outputs";
 
-/// Pretty-prints the JSON Schema for `T` with a canonical `$id` URI and
-/// trailing newline. The same helper backs both the checked-in files and the
-/// `schema --output` subcommand, so the two are identical by construction.
+/// Pretty-prints the JSON Schema for `T` with a canonical `$id` URI, pinned
+/// version metadata (`x-schema-version` and `properties.schema_version.const`)
+/// for versioned outputs, and a trailing newline. The same helper backs both
+/// the checked-in files and the `schema --output` subcommand, so the two are
+/// identical by construction.
 fn schema_string<T: JsonSchema>(command: &str) -> String {
     let mut value =
         serde_json::to_value(schemars::schema_for!(T)).expect("json schema converts to value");
@@ -523,10 +525,51 @@ fn schema_string<T: JsonSchema>(command: &str) -> String {
             "$id".to_string(),
             serde_json::Value::String(format!("{OUTPUT_SCHEMA_ID_BASE}/{command}.schema.json")),
         );
+        stamp_output_schema_version(obj, OUTPUT_SCHEMA_VERSION);
     }
     let mut json = serde_json::to_string_pretty(&value).expect("json schema serializes");
     json.push('\n');
     json
+}
+
+/// Stamps `properties.schema_version.const` and root `x-schema-version` onto
+/// every versioned output schema (including internally tagged `oneOf` streams
+/// whose summary variant carries `schema_version`), while leaving unversioned
+/// bare-payload schemas untouched.
+fn stamp_output_schema_version(
+    root: &mut serde_json::Map<String, serde_json::Value>,
+    version: u32,
+) {
+    let version_value = serde_json::Value::from(version);
+    let mut stamped = false;
+    if let Some(prop) = root
+        .get_mut("properties")
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|props| props.get_mut("schema_version"))
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        prop.insert("const".to_string(), version_value.clone());
+        stamped = true;
+    }
+    if let Some(variants) = root
+        .get_mut("oneOf")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for variant in variants {
+            if let Some(prop) = variant
+                .get_mut("properties")
+                .and_then(serde_json::Value::as_object_mut)
+                .and_then(|props| props.get_mut("schema_version"))
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                prop.insert("const".to_string(), version_value.clone());
+                stamped = true;
+            }
+        }
+    }
+    if stamped {
+        root.insert("x-schema-version".to_string(), version_value);
+    }
 }
 
 // The generate/check machinery is exercised only by the drift and bless tests
@@ -855,5 +898,111 @@ mod tests {
             );
         }
         assert!(output_schema_json("definitely-not-a-command").is_none());
+    }
+
+    /// Mechanical privacy guard between persisted `SubmissionRecord` and every
+    /// published CLI output schema: no generated output schema may embed
+    /// `SubmissionRecord` in `$defs` or expose private persisted fields
+    /// (`config_snapshot_yaml`, `command_override`, `cached_artifacts`, or
+    /// `artifact_export_dir` outside `context`'s `ContextRuntimePaths`).
+    #[test]
+    fn output_schemas_never_leak_private_submission_record_fields() {
+        const ALWAYS_FORBIDDEN: &[&str] = &[
+            "config_snapshot_yaml",
+            "command_override",
+            "cached_artifacts",
+        ];
+
+        fn walk_schema(
+            command: &str,
+            node: &serde_json::Value,
+            path: &str,
+            violations: &mut Vec<String>,
+        ) {
+            match node {
+                serde_json::Value::Object(map) => {
+                    if let Some(ref_val) = map.get("$ref").and_then(serde_json::Value::as_str)
+                        && (ref_val == "#/$defs/SubmissionRecord"
+                            || ref_val.ends_with("/SubmissionRecord"))
+                    {
+                        violations.push(format!(
+                            "{command}: {path} references private SubmissionRecord via $ref '{ref_val}'"
+                        ));
+                    }
+                    if let Some(props) =
+                        map.get("properties").and_then(serde_json::Value::as_object)
+                    {
+                        for (prop_name, prop_schema) in props {
+                            if ALWAYS_FORBIDDEN.contains(&prop_name.as_str()) {
+                                violations.push(format!(
+                                    "{command}: {path}.properties exposes private SubmissionRecord field '{prop_name}'"
+                                ));
+                            }
+                            if prop_name == "artifact_export_dir"
+                                && !(command == "context" && path == "$.$defs.ContextRuntimePaths")
+                            {
+                                violations.push(format!(
+                                    "{command}: {path}.properties exposes private SubmissionRecord field 'artifact_export_dir'"
+                                ));
+                            }
+                            walk_schema(
+                                command,
+                                prop_schema,
+                                &format!("{path}.properties.{prop_name}"),
+                                violations,
+                            );
+                        }
+                    }
+                    for (key, value) in map {
+                        if key == "properties" {
+                            continue;
+                        }
+                        walk_schema(command, value, &format!("{path}.{key}"), violations);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for (idx, item) in items.iter().enumerate() {
+                        walk_schema(command, item, &format!("{path}[{idx}]"), violations);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut violations = Vec::new();
+        for command in output_schema_commands() {
+            let raw = output_schema_json(command).expect("registered command has schema");
+            let schema: serde_json::Value = serde_json::from_str(&raw).expect("valid schema JSON");
+            if let Some(defs) = schema.get("$defs").and_then(serde_json::Value::as_object) {
+                if defs.contains_key("SubmissionRecord") {
+                    violations.push(format!("{command}: $defs defines private SubmissionRecord"));
+                }
+                if let Some(public_sub) = defs
+                    .get("PublicSubmission")
+                    .and_then(|v| v.get("properties"))
+                    .and_then(serde_json::Value::as_object)
+                {
+                    for private_field in [
+                        "config_snapshot_yaml",
+                        "command_override",
+                        "artifact_export_dir",
+                        "cached_artifacts",
+                    ] {
+                        if public_sub.contains_key(private_field) {
+                            violations.push(format!(
+                                "{command}: PublicSubmission exposes private field '{private_field}'"
+                            ));
+                        }
+                    }
+                }
+            }
+            walk_schema(command, &schema, "$", &mut violations);
+        }
+
+        assert!(
+            violations.is_empty(),
+            "output schemas leaked private SubmissionRecord types or fields:\n{}",
+            violations.join("\n")
+        );
     }
 }

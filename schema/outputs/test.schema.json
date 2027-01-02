@@ -165,6 +165,7 @@
       ]
     },
     "schema_version": {
+      "const": 1,
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
@@ -197,5 +198,6 @@
     "services"
   ],
   "title": "SmokeTestOutput",
-  "type": "object"
+  "type": "object",
+  "x-schema-version": 1
 }

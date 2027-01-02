@@ -929,6 +929,7 @@
       "type": "string"
     },
     "schema_version": {
+      "const": 1,
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
@@ -940,5 +941,6 @@
     "jobs"
   ],
   "title": "JobListOutput",
-  "type": "object"
+  "type": "object",
+  "x-schema-version": 1
 }

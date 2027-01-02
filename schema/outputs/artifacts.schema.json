@@ -968,6 +968,7 @@
   "description": "`artifacts` export or verify report (`--format json`).",
   "properties": {
     "schema_version": {
+      "const": 1,
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
@@ -977,5 +978,6 @@
     "schema_version"
   ],
   "title": "ArtifactsOutput",
-  "type": "object"
+  "type": "object",
+  "x-schema-version": 1
 }

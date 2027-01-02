@@ -2498,6 +2498,7 @@
       "$ref": "#/$defs/SchedulerStatus"
     },
     "schema_version": {
+      "const": 1,
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
@@ -2542,5 +2543,6 @@
     "steps"
   ],
   "title": "StatsOutput",
-  "type": "object"
+  "type": "object",
+  "x-schema-version": 1
 }

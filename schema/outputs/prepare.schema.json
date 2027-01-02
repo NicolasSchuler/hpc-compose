@@ -202,6 +202,7 @@
   "description": "`spec prepare` image-preparation summary (`--format json`).",
   "properties": {
     "schema_version": {
+      "const": 1,
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
@@ -218,5 +219,6 @@
     "services"
   ],
   "title": "PrepareOutput",
-  "type": "object"
+  "type": "object",
+  "x-schema-version": 1
 }

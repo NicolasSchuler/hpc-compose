@@ -404,6 +404,7 @@
       "$ref": "#/$defs/MetricsProbeRecommendation"
     },
     "schema_version": {
+      "const": 1,
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
@@ -418,5 +419,6 @@
     "recommendation"
   ],
   "title": "MetricsProbeReport",
-  "type": "object"
+  "type": "object",
+  "x-schema-version": 1
 }

@@ -562,6 +562,7 @@
       "$ref": "#/$defs/JobDiffSide"
     },
     "schema_version": {
+      "const": 1,
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
@@ -578,5 +579,6 @@
     "notes"
   ],
   "title": "DiffOutput",
-  "type": "object"
+  "type": "object",
+  "x-schema-version": 1
 }

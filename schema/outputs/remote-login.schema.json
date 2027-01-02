@@ -27,6 +27,7 @@
       "type": "boolean"
     },
     "schema_version": {
+      "const": 1,
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
@@ -49,5 +50,6 @@
     "stale_socket_removed"
   ],
   "title": "RemoteLoginOutput",
-  "type": "object"
+  "type": "object",
+  "x-schema-version": 1
 }

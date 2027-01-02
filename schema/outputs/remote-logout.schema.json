@@ -44,6 +44,7 @@
   "description": "`remote logout` JSON output (`--format json`).",
   "properties": {
     "schema_version": {
+      "const": 1,
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
@@ -60,5 +61,6 @@
     "sessions"
   ],
   "title": "RemoteLogoutOutput",
-  "type": "object"
+  "type": "object",
+  "x-schema-version": 1
 }

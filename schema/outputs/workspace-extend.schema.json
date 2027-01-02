@@ -50,6 +50,7 @@
       ]
     },
     "schema_version": {
+      "const": 1,
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
@@ -66,5 +67,6 @@
     "state_path"
   ],
   "title": "WorkspaceExtendOutput",
-  "type": "object"
+  "type": "object",
+  "x-schema-version": 1
 }
