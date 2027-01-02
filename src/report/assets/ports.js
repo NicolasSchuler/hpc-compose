@@ -8,7 +8,7 @@
 const ND = "—";
 // What an archive report calls an archive it was given by an absolute path
 // (`series::ARCHIVE_ROOT_PLACEHOLDER`).
-// Rust twin: src/report/series/mod.rs::ARCHIVE_ROOT_PLACEHOLDER
+// Rust twin: src/report/series/model.rs::ARCHIVE_ROOT_PLACEHOLDER
 const ARCHIVE_ROOT_PLACEHOLDER = "<archive-root>";
 const TIME_STEPS = [1, 2, 5, 10, 15, 20, 30, 60, 120, 300, 600, 900, 1200, 1800, 3600, 7200, 10800, 21600, 43200, 86400];
 
@@ -146,7 +146,7 @@ function firstGreater(sorted, x) {
 }
 
 // Raw GPU sample rows and coverage events of the run, as the report model embeds them.
-// Rust twin: src/report/series/mod.rs::build_integrator_input
+// Rust twin: src/report/series/integrator.rs::build_integrator_input
 function decodeIntegratorInput(model) {
   const raw = (model && model.integrator) || {};
   return {
