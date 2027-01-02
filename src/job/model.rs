@@ -159,42 +159,7 @@ pub(super) fn public_numeric_setting(name: &str, value: &str) -> bool {
 /// Ordinary names and pinned images are useful comparison evidence. Keep
 /// remote credentials, query strings and local machine paths private.
 pub(super) fn public_image_reference(value: &str) -> bool {
-    let name = if let Some((name, digest)) = value.split_once("@sha256:") {
-        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return false;
-        }
-        name
-    } else {
-        value
-    };
-    if name.is_empty()
-        || name.contains('@')
-        || value.contains(char::is_whitespace)
-        || value.contains(['?', '#', '{', '[', '\\'])
-        || ["/", "./", "../", "~/"]
-            .iter()
-            .any(|prefix| value.starts_with(prefix))
-    {
-        return false;
-    }
-    let without_scheme = if let Some((scheme, rest)) = name.split_once("://") {
-        if !matches!(scheme, "docker" | "dockerd" | "podman") || rest.is_empty() {
-            return false;
-        }
-        rest
-    } else {
-        name
-    };
-    if without_scheme.contains("://")
-        || without_scheme.starts_with('/')
-        || without_scheme.split('/').any(|seg| seg == "..")
-    {
-        return false;
-    }
-    let lower = without_scheme.to_ascii_lowercase();
-    ![".sqsh", ".squashfs", ".sif"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
+    crate::redaction::is_public_image_ref(value)
 }
 
 /// Submission metadata for CLI observations and embedded reports. Adding a

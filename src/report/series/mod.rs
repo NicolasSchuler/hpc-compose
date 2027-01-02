@@ -35,15 +35,20 @@ use crate::job::{
     format_uptime_pct_floor, is_mig_slice_row, load_annotations_jsonl, load_app_metrics_for_record,
     load_submission_record_from_archive_root, log_dir_for_record, metrics_dir_for_record,
     metrics_dir_for_record_bounded, runtime_job_root_for_record, sha256_file,
-    verify_annotation_numbers_by_reference, wrap_tool_label,
+    verify_annotation_numbers_by_reference,
 };
 use crate::memory::{parse_memory_bytes, parse_slurm_memory_request_bytes};
 use crate::output::contract::{SamplingAdequacyOutput, StatsOutput};
-use crate::redaction::{PublishRedactor, RedactKind, extract_command_secret_values};
 use crate::shell_quote::quote_if_needed_for_display;
 use crate::spec::parse_slurm_time_limit;
 use crate::time_util::parse_rfc3339_utc_unix;
 use crate::tracked_paths;
+
+mod redact;
+
+#[cfg(test)]
+use self::redact::scrub_json_value_strings;
+use self::redact::{collect_raw_hosts_and_uuids_from_samples, redact_live_single_run_model};
 
 /// What a report calls the directory its run was read from. Every embedded
 /// path under that directory is stated relative to this placeholder, so a
@@ -3389,659 +3394,6 @@ fn compute_live_job_digests(
         hasher.update(b"\n");
     }
     (hex::encode(hasher.finalize()), digests)
-}
-
-fn is_public_image_ref(value: &str) -> bool {
-    let name = if let Some((name, digest)) = value.split_once("@sha256:") {
-        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return false;
-        }
-        name
-    } else {
-        value
-    };
-    if name.is_empty()
-        || name.contains('@')
-        || value.contains(char::is_whitespace)
-        || value.contains(['?', '#', '{', '[', '\\'])
-        || ["/", "./", "../", "~/"]
-            .iter()
-            .any(|prefix| value.starts_with(prefix))
-    {
-        return false;
-    }
-    let without_scheme = if let Some((scheme, rest)) = name.split_once("://") {
-        if !matches!(scheme, "docker" | "dockerd" | "podman") || rest.is_empty() {
-            return false;
-        }
-        rest
-    } else {
-        name
-    };
-    if without_scheme.contains("://")
-        || without_scheme.starts_with('/')
-        || without_scheme.split('/').any(|seg| seg == "..")
-    {
-        return false;
-    }
-    let lower = without_scheme.to_ascii_lowercase();
-    ![".sqsh", ".squashfs", ".sif"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
-}
-
-/// Collects raw node hostnames and GPU/MIG UUIDs from the full recorded GPU
-/// and CPU telemetry rows before `single_run_from_measurement` drops raw
-/// integrator samples on large runs (`> MAX_EMBEDDED_INTEGRATOR_GPU_SAMPLES`).
-fn collect_raw_hosts_and_uuids_from_samples(
-    samples: &RecordedTelemetry,
-) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut hosts = BTreeSet::new();
-    let mut uuids = BTreeSet::new();
-    for row in &samples.gpu_rows {
-        if let Some(node) = row.node.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            hosts.insert(node.to_string());
-        }
-        if let Some(uuid) = row.uuid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            uuids.insert(uuid.to_string());
-        }
-        if let Some(parent) = row
-            .parent_uuid
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            uuids.insert(parent.to_string());
-        }
-    }
-    for row in &samples.cpu_rows {
-        if let Some(node) = row.node.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            hosts.insert(node.to_string());
-        }
-    }
-    (hosts, uuids)
-}
-
-/// Recursively scrubs every string leaf inside a JSON value (matching
-/// `bundle/export.rs` for annotation `citations[].resolved_value`).
-fn scrub_json_value_strings(
-    value: &mut serde_json::Value,
-    redactor: &mut PublishRedactor,
-    secrets: &BTreeSet<String>,
-) {
-    match value {
-        serde_json::Value::String(s) => {
-            let (clean, _) = redactor.scrub_text(s, secrets);
-            *s = clean;
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                scrub_json_value_strings(item, redactor, secrets);
-            }
-        }
-        serde_json::Value::Object(map) => {
-            for entry in map.values_mut() {
-                scrub_json_value_strings(entry, redactor, secrets);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Redacts all sensitive hostnames, GPU/MIG UUIDs, paths, site identifiers,
-/// and secret values directly on an in-memory live [`SingleRunReportModel`]
-/// (`PERF-01`), avoiding ephemeral bundle export and full-log rewriting.
-fn redact_live_single_run_model(
-    model: &mut SingleRunReportModel,
-    record: &SubmissionRecord,
-    known_secrets: &BTreeSet<String>,
-    extra_hosts: &BTreeSet<String>,
-    extra_gpu_uuids: &BTreeSet<String>,
-) {
-    let mut secrets = known_secrets.clone();
-    if let Some(argv) = record.command_override.as_deref() {
-        secrets.extend(extract_command_secret_values(argv));
-    }
-
-    let mut redactor = PublishRedactor::new();
-    if let Ok(home) = std::env::var("HOME") {
-        redactor.register_sensitive_path_root(Path::new(&home));
-    }
-    redactor.register_sensitive_path_root(&record.submit_dir);
-    if let Ok(canon) = fs::canonicalize(&record.submit_dir) {
-        redactor.register_sensitive_path_root(&canon);
-    }
-    redactor.register_sensitive_path_root(&record.cache_dir);
-    if let Some(parent) = record.compose_file.parent() {
-        redactor.register_sensitive_path_root(parent);
-    }
-    for overlay in &record.overlay_files {
-        if let Some(parent) = overlay.parent() {
-            redactor.register_sensitive_path_root(parent);
-        }
-    }
-    if let Some(root) = record.runtime_root.as_deref() {
-        redactor.register_sensitive_path_root(root);
-    }
-    if let Some(resume) = record.resume_dir.as_deref() {
-        redactor.register_sensitive_path_root(resume);
-    }
-    if let Some(export_dir) = record.artifact_export_dir.as_deref() {
-        redactor.register_sensitive_path_root(Path::new(export_dir));
-    }
-
-    // Pass 1: Collect and reserve all raw hostnames, GPU UUIDs, and site
-    // identifiers so no handed-out alias ever collides with a raw name.
-    let mut raw_hosts: BTreeSet<String> = extra_hosts.clone();
-    let mut raw_nodelists: Vec<String> = Vec::new();
-    let mut raw_gpu_uuids: BTreeSet<String> = extra_gpu_uuids.clone();
-    let mut raw_identifiers: Vec<(RedactKind, String)> = Vec::new();
-
-    if let Some(profile) = record.cluster_profile.as_deref() {
-        raw_identifiers.push((RedactKind::ClusterProfile, profile.to_string()));
-    }
-    if let Some(provenance) = record.provenance.as_ref() {
-        for uri in provenance.staged_inputs.keys() {
-            redactor.reserve_raw_name(uri);
-        }
-    }
-    if let Some(snapshot_yaml) = record.config_snapshot_yaml.as_deref()
-        && let Ok(yaml) = serde_norway::from_str::<serde_norway::Value>(snapshot_yaml)
-    {
-        for section in ["slurm", "x-slurm"] {
-            let Some(slurm) = yaml.get(section).and_then(serde_norway::Value::as_mapping) else {
-                continue;
-            };
-            for (field, kind) in [
-                ("account", RedactKind::Account),
-                ("partition", RedactKind::Partition),
-                ("qos", RedactKind::Qos),
-                ("reservation", RedactKind::Reservation),
-            ] {
-                if let Some(value) = slurm.get(field).and_then(serde_norway::Value::as_str) {
-                    raw_identifiers.push((kind, value.to_string()));
-                }
-            }
-            for path_key in ["cache_dir", "runtime_root", "chdir"] {
-                if let Some(p) = slurm.get(path_key).and_then(serde_norway::Value::as_str) {
-                    redactor.register_sensitive_path_root(Path::new(p));
-                }
-            }
-        }
-        if let Some(services) = yaml
-            .get("services")
-            .and_then(serde_norway::Value::as_mapping)
-        {
-            for (_, svc) in services {
-                if let Some(env_map) = svc
-                    .get("environment")
-                    .and_then(serde_norway::Value::as_mapping)
-                {
-                    let pairs: Vec<(String, String)> = env_map
-                        .iter()
-                        .filter_map(|(k, v)| {
-                            Some((k.as_str()?.to_string(), v.as_str()?.to_string()))
-                        })
-                        .collect();
-                    secrets.extend(crate::redaction::name_matched_secret_values(
-                        pairs.iter().map(|(k, v)| (k, v)),
-                    ));
-                }
-            }
-        }
-    }
-
-    if let Some(ff) = model.stats_output.inner.first_failure.as_ref()
-        && let Some(node) = ff.node.as_deref().map(str::trim).filter(|s| !s.is_empty())
-    {
-        raw_hosts.insert(node.to_string());
-    }
-    for row in &model.device_heatmap {
-        if let Some((node, _)) = row.label.split_once(" · ") {
-            let trimmed = node.trim();
-            if !trimmed.is_empty() {
-                raw_hosts.insert(trimmed.to_string());
-            }
-        }
-    }
-    if let Some(facts) = model.stats_output.inner.host_facts.as_ref() {
-        if let Some(nodelist) = facts.nodelist.as_deref() {
-            raw_nodelists.push(nodelist.to_string());
-        }
-        if let Some(primary) = facts.primary_node.as_deref() {
-            raw_hosts.insert(primary.to_string());
-        }
-    }
-    if let Some(sampler) = model.stats_output.inner.sampler.as_ref() {
-        if let Some(gpu) = sampler.gpu.as_ref() {
-            for node in &gpu.nodes {
-                if let Some(n) = node.node.as_deref() {
-                    raw_hosts.insert(n.to_string());
-                }
-            }
-            for dev in &gpu.gpus {
-                if let Some(n) = dev.node.as_deref() {
-                    raw_hosts.insert(n.to_string());
-                }
-                if let Some(u) = dev.parent_uuid.as_deref() {
-                    raw_gpu_uuids.insert(u.to_string());
-                }
-                if let Some(u) = dev.uuid.as_deref() {
-                    raw_gpu_uuids.insert(u.to_string());
-                }
-            }
-            for proc in &gpu.processes {
-                if let Some(n) = proc.node.as_deref() {
-                    raw_hosts.insert(n.to_string());
-                }
-                if let Some(u) = proc.gpu_uuid.as_deref() {
-                    raw_gpu_uuids.insert(u.to_string());
-                }
-            }
-        }
-        if let Some(cpu) = sampler.cpu.as_ref() {
-            for node in &cpu.nodes {
-                if let Some(n) = node.node.as_deref() {
-                    raw_hosts.insert(n.to_string());
-                }
-            }
-        }
-    }
-    for ev in &model.events {
-        if let Some(n) = ev.node.as_deref() {
-            raw_hosts.insert(n.to_string());
-        }
-    }
-    for row in &model.integrator.gpu_samples {
-        if let Some(node_name) = model.integrator.names.get(row.node)
-            && !node_name.is_empty()
-        {
-            raw_hosts.insert(node_name.clone());
-        }
-        if row.kind != IntegratorDeviceKind::PhysicalWithoutUuid
-            && let Some(dev_name) = model.integrator.names.get(row.device)
-            && !dev_name.is_empty()
-        {
-            raw_gpu_uuids.insert(dev_name.clone());
-        }
-        if let Some(parent_idx) = row.parent
-            && let Some(parent_name) = model.integrator.names.get(parent_idx)
-            && !parent_name.is_empty()
-        {
-            raw_gpu_uuids.insert(parent_name.clone());
-        }
-    }
-
-    for nodelist in &raw_nodelists {
-        redactor.reserve_raw_nodelist(nodelist);
-    }
-    for host in &raw_hosts {
-        redactor.reserve_raw_name(host);
-    }
-    for uuid in &raw_gpu_uuids {
-        redactor.reserve_raw_name(uuid);
-    }
-    for (_, ident) in &raw_identifiers {
-        redactor.reserve_raw_name(ident);
-    }
-
-    // Assign deterministic aliases in sorted order.
-    for nodelist in &raw_nodelists {
-        let _ = redactor.pseudonymize_nodelist(nodelist);
-    }
-    for host in &raw_hosts {
-        let _ = redactor.pseudonymize_hostname(host);
-    }
-    for uuid in &raw_gpu_uuids {
-        let _ = redactor.pseudonymize_gpu_uuid(uuid);
-    }
-    for (kind, ident) in &raw_identifiers {
-        let _ = redactor.pseudonymize_identifier(*kind, ident);
-    }
-
-    let scrub = |redactor: &mut PublishRedactor, s: &mut String| {
-        let (clean, _) = redactor.scrub_text(s, &secrets);
-        *s = clean;
-    };
-    let scrub_opt = |redactor: &mut PublishRedactor, opt: &mut Option<String>| {
-        if let Some(s) = opt.as_mut() {
-            let (clean, _) = redactor.scrub_text(s, &secrets);
-            *s = clean;
-        }
-    };
-
-    // Pass 2: Rewrite submission record paths and sensitive metadata.
-    let snapshot = &mut model.stats_output.inner;
-    let placeholder_root = Path::new(ARCHIVE_ROOT_PLACEHOLDER);
-    if let Some(rec) = snapshot.record.as_mut() {
-        let compose_base = record
-            .compose_file
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("compose.yaml");
-        rec.compose_file = placeholder_root.join(compose_base);
-        rec.overlay_files = record
-            .overlay_files
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let base = p
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("overlay-{i}.yaml"));
-                placeholder_root.join(base)
-            })
-            .collect();
-        rec.submit_dir = placeholder_root.to_path_buf();
-        let archived_script_rel = PathBuf::from(tracked_paths::METADATA_DIR_NAME)
-            .join(tracked_paths::JOBS_DIR_NAME)
-            .join(format!("{}.sbatch", record.job_id));
-        rec.script_path = placeholder_root.join(&archived_script_rel);
-        rec.archived_script_path = rec
-            .archived_script_path
-            .as_ref()
-            .map(|_| placeholder_root.join(&archived_script_rel));
-        rec.cache_dir = PathBuf::from("<redacted-cache-dir>");
-        rec.runtime_root = None;
-        rec.resume_dir = None;
-        rec.artifact_export_dir = None;
-        rec.command_override = None;
-        rec.config_snapshot_yaml = None;
-        rec.cached_artifacts.clear();
-        let batch_base = record
-            .batch_log
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("batch.out");
-        rec.batch_log = placeholder_root
-            .join(tracked_paths::METADATA_DIR_NAME)
-            .join(&record.job_id)
-            .join(tracked_paths::LOGS_DIR_NAME)
-            .join(batch_base);
-        rec.service_logs = record
-            .service_logs
-            .keys()
-            .map(|svc| {
-                (
-                    svc.clone(),
-                    placeholder_root
-                        .join(tracked_paths::METADATA_DIR_NAME)
-                        .join(&record.job_id)
-                        .join(tracked_paths::LOGS_DIR_NAME)
-                        .join(format!("{svc}.log")),
-                )
-            })
-            .collect();
-        rec.cluster_profile = record
-            .cluster_profile
-            .as_deref()
-            .map(|p| redactor.pseudonymize_identifier(RedactKind::ClusterProfile, p));
-        if let Some(lineage) = rec.lineage.as_mut()
-            && let Some(parent_compose) = lineage.parent_compose_file.as_ref()
-        {
-            let base = parent_compose
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("compose.yaml");
-            lineage.parent_compose_file = Some(PathBuf::from(
-                redactor.scrub_path_value(&parent_compose.to_string_lossy(), base),
-            ));
-        }
-        if let Some(prov) = rec.provenance.as_mut() {
-            if let Some(git) = prov.git.as_mut() {
-                git.branch = None;
-            }
-            for (svc, image_ref) in &mut prov.image_refs {
-                if !is_public_image_ref(image_ref) {
-                    let replacement = format!("<redacted-image:{svc}>");
-                    *image_ref = redactor.scrub_path_value(image_ref, &replacement);
-                } else {
-                    scrub(&mut redactor, image_ref);
-                }
-            }
-            let scrubbed_staged: BTreeMap<String, String> = prov
-                .staged_inputs
-                .iter()
-                .map(|(uri, digest)| {
-                    let clean_uri = redactor.pseudonymize_identifier(RedactKind::StagedInput, uri);
-                    let clean_digest = redactor.scrub_text(digest, &secrets).0;
-                    (clean_uri, clean_digest)
-                })
-                .collect();
-            prov.staged_inputs = scrubbed_staged;
-            for wrap in prov.service_wraps.values_mut() {
-                wrap.label = wrap_tool_label(&wrap.label);
-            }
-        }
-    }
-
-    if snapshot.metrics_dir.is_some() {
-        snapshot.metrics_dir = Some(
-            placeholder_root
-                .join(tracked_paths::METADATA_DIR_NAME)
-                .join(&record.job_id)
-                .join(tracked_paths::METRICS_DIR_NAME),
-        );
-    }
-    if snapshot.resume_dir.is_some() {
-        snapshot.resume_dir = Some(PathBuf::from("<redacted-path>"));
-    }
-    scrub_opt(&mut redactor, &mut snapshot.reason);
-    for note in &mut snapshot.notes {
-        scrub(&mut redactor, note);
-    }
-    scrub(&mut redactor, &mut snapshot.scheduler.state);
-    scrub_opt(&mut redactor, &mut snapshot.scheduler.detail);
-    if let Some(ff) = snapshot.first_failure.as_mut() {
-        scrub(&mut redactor, &mut ff.service);
-        if let Some(node) = ff.node.as_deref() {
-            ff.node = Some(redactor.pseudonymize_hostname(node));
-        }
-        scrub_opt(&mut redactor, &mut ff.rank);
-    }
-    if let Some(watchdog) = snapshot.watchdog.as_mut() {
-        scrub(&mut redactor, &mut watchdog.message);
-        for note in &mut watchdog.confidence_notes {
-            scrub(&mut redactor, note);
-        }
-        for obs in &mut watchdog.observations {
-            scrub(&mut redactor, &mut obs.message);
-            scrub_opt(&mut redactor, &mut obs.memory_signal);
-        }
-        for cov in &mut watchdog.telemetry_coverage {
-            scrub_opt(&mut redactor, &mut cov.coverage.reason);
-        }
-    }
-    if let Some(phases) = snapshot.phases.as_mut() {
-        for row in &mut phases.phases {
-            scrub(&mut redactor, &mut row.name);
-            scrub(&mut redactor, &mut row.track);
-        }
-    }
-    if let Some(facts) = snapshot.host_facts.as_mut() {
-        if let Some(nodelist) = facts.nodelist.as_deref() {
-            facts.nodelist = Some(redactor.pseudonymize_nodelist(nodelist));
-        }
-        if let Some(primary) = facts.primary_node.as_deref() {
-            facts.primary_node = Some(redactor.pseudonymize_hostname(primary));
-        }
-        scrub_opt(&mut redactor, &mut facts.kernel);
-        scrub_opt(&mut redactor, &mut facts.slurm_version);
-        scrub_opt(&mut redactor, &mut facts.runtime_version);
-    }
-    if let Some(sampler) = snapshot.sampler.as_mut() {
-        for col in &mut sampler.collectors {
-            scrub_opt(&mut redactor, &mut col.note);
-            if let Some(cov) = col.coverage.as_mut() {
-                scrub_opt(&mut redactor, &mut cov.reason);
-            }
-        }
-        if let Some(gpu) = sampler.gpu.as_mut() {
-            for node in &mut gpu.nodes {
-                if let Some(n) = node.node.as_deref() {
-                    node.node = Some(redactor.pseudonymize_hostname(n));
-                }
-            }
-            for dev in &mut gpu.gpus {
-                if let Some(n) = dev.node.as_deref() {
-                    dev.node = Some(redactor.pseudonymize_hostname(n));
-                }
-                if let Some(u) = dev.parent_uuid.as_deref() {
-                    dev.parent_uuid = Some(redactor.pseudonymize_gpu_uuid(u));
-                }
-                if let Some(u) = dev.uuid.as_deref() {
-                    dev.uuid = Some(redactor.pseudonymize_gpu_uuid(u));
-                }
-                scrub_opt(&mut redactor, &mut dev.name);
-                scrub_opt(&mut redactor, &mut dev.service);
-            }
-            // Match the publish bundle allowlist (which excludes
-            // `gpu_processes.jsonl`) so host OS PIDs and process command names
-            // never leak into live-rendered reports.
-            gpu.processes.clear();
-        }
-        if let Some(cpu) = sampler.cpu.as_mut() {
-            for node in &mut cpu.nodes {
-                if let Some(n) = node.node.as_deref() {
-                    node.node = Some(redactor.pseudonymize_hostname(n));
-                }
-            }
-        }
-    }
-
-    // Pass 3: Rewrite remaining model presentation surfaces.
-    scrub(&mut redactor, &mut model.display_name);
-    scrub(&mut redactor, &mut model.verdict_sentence);
-    scrub_opt(&mut redactor, &mut model.compose_file_name);
-    if let Some(custody) = model.chain_of_custody.as_mut() {
-        custody.git_branch = None;
-        for svc in &mut custody.services {
-            if let Some(image_ref) = svc.image_ref.as_mut() {
-                if !is_public_image_ref(image_ref) {
-                    let replacement = format!("<redacted-image:{}>", svc.service);
-                    *image_ref = redactor.scrub_path_value(image_ref, &replacement);
-                } else {
-                    scrub(&mut redactor, image_ref);
-                }
-            }
-            if let Some(wrap_label) = svc.wrap_label.as_mut() {
-                *wrap_label = wrap_tool_label(wrap_label);
-            }
-        }
-    }
-    for row in &mut model.device_heatmap {
-        scrub(&mut redactor, &mut row.label);
-    }
-    for finding in &mut model.diagnostics {
-        scrub(&mut redactor, &mut finding.title);
-        scrub(&mut redactor, &mut finding.short_summary);
-        scrub(&mut redactor, &mut finding.summary);
-        for (_, val) in &mut finding.evidence {
-            scrub(&mut redactor, val);
-        }
-    }
-    for name in &mut model.integrator.names {
-        if raw_hosts.contains(name.as_str()) {
-            *name = redactor.pseudonymize_hostname(name);
-        } else if raw_gpu_uuids.contains(name.as_str()) {
-            *name = redactor.pseudonymize_gpu_uuid(name);
-        } else {
-            scrub(&mut redactor, name);
-        }
-    }
-    for cw in &mut model.coverage_windows {
-        scrub_opt(&mut redactor, &mut cw.reason);
-    }
-    for band in &mut model.phase_bands {
-        scrub(&mut redactor, &mut band.name);
-        scrub(&mut redactor, &mut band.track);
-    }
-    for ev in &mut model.events {
-        if let Some(n) = ev.node.as_deref() {
-            ev.node = Some(redactor.pseudonymize_hostname(n));
-        }
-        scrub_opt(&mut redactor, &mut ev.service);
-        scrub_opt(&mut redactor, &mut ev.phase);
-        scrub_opt(&mut redactor, &mut ev.track);
-        scrub_opt(&mut redactor, &mut ev.request_id);
-        scrub_opt(&mut redactor, &mut ev.stop_reason);
-        scrub_opt(&mut redactor, &mut ev.signal);
-        scrub_opt(&mut redactor, &mut ev.job_status);
-    }
-    for excerpt in &mut model.log_excerpts {
-        for line in &mut excerpt.lines {
-            scrub(&mut redactor, line);
-        }
-    }
-    for finding in &mut model.log_findings {
-        for line in &mut finding.lines {
-            scrub(&mut redactor, &mut line.text);
-        }
-    }
-    for ann in &mut model.annotations {
-        scrub(&mut redactor, &mut ann.record.id);
-        scrub(&mut redactor, &mut ann.record.summary);
-        scrub(&mut redactor, &mut ann.record.author);
-        scrub_opt(&mut redactor, &mut ann.record.trigger);
-        scrub_opt(&mut redactor, &mut ann.record.model_id);
-        for cit in &mut ann.record.citations {
-            scrub(&mut redactor, &mut cit.token);
-            scrub(&mut redactor, &mut cit.call_id);
-            scrub(&mut redactor, &mut cit.json_pointer);
-            scrub(&mut redactor, &mut cit.formatted);
-            scrub_json_value_strings(&mut cit.resolved_value, &mut redactor, &secrets);
-        }
-        for call in &mut ann.record.tool_calls {
-            scrub(&mut redactor, &mut call.call_id);
-            scrub(&mut redactor, &mut call.tool);
-            scrub(&mut redactor, &mut call.args_summary);
-        }
-        if let Some(draft) = ann.record.draft.as_mut() {
-            scrub(&mut redactor, &mut draft.yaml);
-            scrub_opt(&mut redactor, &mut draft.verification_summary);
-        }
-        for unbound in &mut ann.verification.unbound_numbers {
-            scrub(&mut redactor, unbound);
-        }
-        for dangling in &mut ann.verification.dangling_refs {
-            scrub(&mut redactor, dangling);
-        }
-    }
-    scrub(&mut redactor, &mut model.run_health.short_reason);
-    scrub(&mut redactor, &mut model.run_health.evidence_label);
-    scrub_opt(&mut redactor, &mut model.sampling_adequacy.warning);
-    if let Some(sa) = model.stats_output.sampling_adequacy.as_mut() {
-        scrub_opt(&mut redactor, &mut sa.warning);
-    }
-    for series in &mut model.app_metrics {
-        scrub(&mut redactor, &mut series.name);
-        scrub_opt(&mut redactor, &mut series.service);
-        scrub_opt(&mut redactor, &mut series.unit);
-    }
-    scrub_opt(&mut redactor, &mut model.service_graph.job_name);
-    for node in &mut model.service_graph.nodes {
-        if let Some(image) = node.image.as_mut() {
-            if !is_public_image_ref(image) {
-                let replacement = format!("<redacted-image:{}>", node.name);
-                *image = redactor.scrub_path_value(image, &replacement);
-            } else {
-                scrub(&mut redactor, image);
-            }
-        }
-    }
-    for entry in &mut model.files_inventory.entries {
-        if Path::new(&entry.relative_path).is_absolute() {
-            let base = Path::new(&entry.relative_path)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("file");
-            entry.relative_path = format!("<redacted-path>/{base}");
-        }
-        scrub(&mut redactor, &mut entry.relative_path);
-        scrub(&mut redactor, &mut entry.label);
-        scrub_opt(&mut redactor, &mut entry.cli_command);
-    }
 }
 
 /// Computes a deterministic SHA-256 over all files under `.hpc-compose/` in
@@ -7423,7 +6775,7 @@ mod tests {
         }
 
         // Direct unit check on scrub_json_value_strings for all JSON variants.
-        let mut redactor = PublishRedactor::new();
+        let mut redactor = crate::redaction::PublishRedactor::new();
         let mut val = serde_json::json!({
             "s": format!("hello {canary}"),
             "a": [format!("item {canary}"), 7, false, null],
@@ -7900,26 +7252,38 @@ mod tests {
             );
         }
 
-        // 4. is_public_image_ref edge cases (bad hex/len, schemes, extensions, paths).
+        // 4. Shared is_public_image_ref edge cases (bad hex/len, schemes, extensions, paths).
         let good_hex = "0123456789abcdef".repeat(4);
-        assert!(is_public_image_ref("nvcr.io/nvidia/pytorch:24.01"));
-        assert!(is_public_image_ref(&format!(
+        assert!(crate::redaction::is_public_image_ref(
+            "nvcr.io/nvidia/pytorch:24.01"
+        ));
+        assert!(crate::redaction::is_public_image_ref(&format!(
             "docker://alpine@sha256:{good_hex}"
         )));
-        assert!(!is_public_image_ref(&format!(
+        assert!(!crate::redaction::is_public_image_ref(&format!(
             "alpine@sha256:{}z",
             &good_hex[..63]
         )));
-        assert!(!is_public_image_ref(&format!(
+        assert!(!crate::redaction::is_public_image_ref(&format!(
             "alpine@sha256:{}",
             &good_hex[..63]
         )));
-        assert!(!is_public_image_ref("oras://registry/img:v1"));
-        assert!(!is_public_image_ref("docker://foo/bar/../baz"));
-        assert!(!is_public_image_ref("docker:///abs/path"));
-        assert!(!is_public_image_ref("/opt/images/train.sqsh"));
-        assert!(!is_public_image_ref("registry.io/img.sif"));
-        assert!(!is_public_image_ref("alpine image:latest"));
+        assert!(!crate::redaction::is_public_image_ref(
+            "oras://registry/img:v1"
+        ));
+        assert!(!crate::redaction::is_public_image_ref(
+            "docker://foo/bar/../baz"
+        ));
+        assert!(!crate::redaction::is_public_image_ref("docker:///abs/path"));
+        assert!(!crate::redaction::is_public_image_ref(
+            "/opt/images/train.sqsh"
+        ));
+        assert!(!crate::redaction::is_public_image_ref(
+            "registry.io/img.sif"
+        ));
+        assert!(!crate::redaction::is_public_image_ref(
+            "alpine image:latest"
+        ));
 
         // 5. compute_live_job_digests: hashes tracked files, skips oversized logs and symlinks.
         let archived_sbatch = tmp.path().join(".hpc-compose/jobs/99223.sbatch");

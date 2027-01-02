@@ -644,7 +644,7 @@ pub(super) fn comparison_from_records(
     let has_redacted_snapshots = records.iter().any(|r| {
         r.config_snapshot_yaml.as_deref().is_some_and(|raw| {
             raw.contains("redacted_fingerprints:")
-                || raw.contains("<redacted-cache-dir>")
+                || raw.contains(crate::redaction::REDACTED_CACHE_DIR_PLACEHOLDER)
                 || raw.contains("<redacted-image:")
                 || raw.contains("<redacted-wrap:")
                 || raw.contains("<redacted:")
