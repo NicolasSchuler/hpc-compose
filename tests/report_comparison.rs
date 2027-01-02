@@ -1806,8 +1806,8 @@ fn short_cpu_only_runs_emit_no_false_gpu_undersampling_warning_or_withheld_tiles
          const diffs = globalThis.__hpcAnalysisDifferences(model, analysis);\n\
          const energySpec = model.metric_specs.find(s => s.metric === 'gpu_energy_wh');\n\
          const utilSpec = model.metric_specs.find(s => s.metric === 'gpu_util_mean_pct');\n\
-         const energyWithheld = globalThis.__hpcTileSamplingWithheldReason(energySpec, model.run_inclusions, sel, '1', '2', model.selected_factor, model.tolerances);\n\
-         const utilWithheld = globalThis.__hpcTileSamplingWithheldReason(utilSpec, model.run_inclusions, sel, '1', '2', model.selected_factor, model.tolerances);\n\
+         const energyWithheld = globalThis.__hpcTileSamplingWithheldReason({{ spec: energySpec, runs: model.run_inclusions, selection: sel, baselineLevel: '1', treatmentLevel: '2', selectedFactor: model.selected_factor, tol: model.tolerances }});\n\
+         const utilWithheld = globalThis.__hpcTileSamplingWithheldReason({{ spec: utilSpec, runs: model.run_inclusions, selection: sel, baselineLevel: '1', treatmentLevel: '2', selectedFactor: model.selected_factor, tol: model.tolerances }});\n\
          console.log(JSON.stringify({{ diffs, warn: analysis.sampling_interval_warning, energyWithheld, utilWithheld }}));"
     );
     let Some(js) = run_in_node(
@@ -1882,8 +1882,8 @@ fn three_level_partial_undersampling_keeps_clean_pair_verdict_and_tiles_consiste
          const diffs = globalThis.__hpcAnalysisDifferences(model, a12);\n\
          const a14 = globalThis.__hpcAnalyzeComparison(model, sel, '4');\n\
          const energySpec = model.metric_specs.find(s => s.metric === 'gpu_energy_wh');\n\
-         const tile12 = globalThis.__hpcTileSamplingWithheldReason(energySpec, model.run_inclusions, sel, '1', '2', model.selected_factor, model.tolerances);\n\
-         const tile14 = globalThis.__hpcTileSamplingWithheldReason(energySpec, model.run_inclusions, sel, '1', '4', model.selected_factor, model.tolerances);\n\
+         const tile12 = globalThis.__hpcTileSamplingWithheldReason({{ spec: energySpec, runs: model.run_inclusions, selection: sel, baselineLevel: '1', treatmentLevel: '2', selectedFactor: model.selected_factor, tol: model.tolerances }});\n\
+         const tile14 = globalThis.__hpcTileSamplingWithheldReason({{ spec: energySpec, runs: model.run_inclusions, selection: sel, baselineLevel: '1', treatmentLevel: '4', selectedFactor: model.selected_factor, tol: model.tolerances }});\n\
          console.log(JSON.stringify({{ diffs, detail12: a12.verdict.detail, detail14: a14.verdict.detail, tile12, tile14 }}));"
     );
     let Some(js) = run_in_node(

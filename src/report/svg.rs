@@ -421,19 +421,24 @@ pub(crate) fn render_single_run_svg(model: &SingleRunReportModel, cli_command: &
     let caption_lines = figure_caption(model, text_max_chars);
     let svg_height = caption_y + 13.0 * caption_lines.len() as f64;
 
+    let title = format!("hpc-compose run {} telemetry & phase figure", model.job_id);
+    let desc = format!(
+        "{}: telemetry uptime {cov_pct}, GPU energy {energy_text}",
+        figure_title(model)
+    );
+    let job_ids = [model.job_id.as_str()];
     let mut svg = String::with_capacity(24_576);
     write_svg_open(
         &mut svg,
         tokens,
-        svg_height,
-        &format!("hpc-compose run {} telemetry & phase figure", model.job_id),
-        &format!(
-            "{}: telemetry uptime {cov_pct}, GPU energy {energy_text}",
-            figure_title(model)
+        &SvgDocumentSpec::full_width(
+            svg_height,
+            &title,
+            &desc,
+            &job_ids,
+            &model.dataset_sha256,
+            cli_command,
         ),
-        &[model.job_id.as_str()],
-        &model.dataset_sha256,
-        cli_command,
     );
     // Hatch patterns and area gradients belong to the single-run figure alone;
     // leaving them out of the comparison figures avoids duplicate `<defs>` IDs
@@ -636,16 +641,22 @@ pub(crate) fn render_single_run_svg(model: &SingleRunReportModel, cli_command: &
         .collect();
 
     // Panel 2: GPU Compute Utilization (%) — open horizontal grid, gapped gradient fill.
+    let gpu_plot = PlotBox {
+        scale,
+        y: gpu_y,
+        h: gpu_h,
+        y_max: 100.0,
+    };
     draw_open_panel_grid(
         &mut svg,
         pal,
-        left,
-        gpu_y,
-        gpu_h,
-        "GPU %",
-        &[0.0, 50.0, 100.0],
-        100.0,
-        "%",
+        PanelBounds::open(left, gpu_y, gpu_h),
+        &GridSpec {
+            title: "GPU %",
+            ticks: &[0.0, 50.0, 100.0],
+            y_max: 100.0,
+            unit: "%",
+        },
     );
     // Subtle undeclared idle wash + crisp top callout bar (no heavy 4-sided box).
     let idle_spans = collect_undeclared_idle_spans(model);
@@ -678,14 +689,7 @@ pub(crate) fn render_single_run_svg(model: &SingleRunReportModel, cli_command: &
             );
         }
     } else {
-        let gpu_area = build_gapped_area_path(
-            &model.ticks,
-            |t| t.gpu_util_mean_pct,
-            scale,
-            gpu_y,
-            gpu_h,
-            100.0,
-        );
+        let gpu_area = build_gapped_area_path(&model.ticks, |t| t.gpu_util_mean_pct, gpu_plot);
         if !gpu_area.is_empty() {
             let _ = writeln!(
                 svg,
@@ -697,10 +701,7 @@ pub(crate) fn render_single_run_svg(model: &SingleRunReportModel, cli_command: &
         &mut svg,
         &model.ticks,
         |t| t.gpu_util_mean_pct,
-        scale,
-        gpu_y,
-        gpu_h,
-        100.0,
+        gpu_plot,
         &pal.telemetry.useful_compute,
         "1.8",
     );
@@ -715,21 +716,26 @@ pub(crate) fn render_single_run_svg(model: &SingleRunReportModel, cli_command: &
             .filter_map(vram_gib)
             .fold(1.0_f64, f64::max);
         let (vram_ceil, vram_ticks) = nice_ticks(max_used.max(capacity_gib.unwrap_or(0.0)), 3);
+        let vram_plot = PlotBox {
+            scale,
+            y: vram_y,
+            h: vram_h,
+            y_max: vram_ceil,
+        };
         draw_open_panel_grid(
             &mut svg,
             pal,
-            left,
-            vram_y,
-            vram_h,
-            "VRAM GiB",
-            &vram_ticks,
-            vram_ceil,
-            "G",
+            PanelBounds::open(left, vram_y, vram_h),
+            &GridSpec {
+                title: "VRAM GiB",
+                ticks: &vram_ticks,
+                y_max: vram_ceil,
+                unit: "G",
+            },
         );
         draw_outage_hatches(&mut svg, pal, &outage_spans, scale, vram_y, vram_h, false);
         draw_partial_hatches(&mut svg, pal, &partial_spans, scale, vram_y, vram_h);
-        let vram_area =
-            build_gapped_area_path(&model.ticks, vram_gib, scale, vram_y, vram_h, vram_ceil);
+        let vram_area = build_gapped_area_path(&model.ticks, vram_gib, vram_plot);
         if !vram_area.is_empty() {
             let _ = writeln!(
                 svg,
@@ -737,7 +743,7 @@ pub(crate) fn render_single_run_svg(model: &SingleRunReportModel, cli_command: &
             );
         }
         if let Some(capacity) = capacity_gib {
-            let cy = vram_y + vram_h * (1.0 - (capacity / vram_ceil).clamp(0.0, 1.0));
+            let cy = vram_plot.map_y(capacity);
             let _ = writeln!(
                 svg,
                 r#"  <line x1="{left:.1}" y1="{cy:.1}" x2="{x2:.1}" y2="{cy:.1}" stroke="{c}" stroke-width="0.8" stroke-dasharray="4,3"/>"#,
@@ -757,10 +763,7 @@ pub(crate) fn render_single_run_svg(model: &SingleRunReportModel, cli_command: &
             &mut svg,
             &model.ticks,
             vram_gib,
-            scale,
-            vram_y,
-            vram_h,
-            vram_ceil,
+            vram_plot,
             vram_color,
             "1.8",
         );
@@ -773,19 +776,26 @@ pub(crate) fn render_single_run_svg(model: &SingleRunReportModel, cli_command: &
         .filter_map(|t| t.gpu_power_total_w)
         .fold(10.0_f64, f64::max);
     let (pwr_ceil, pwr_ticks) = nice_ticks(max_power * 1.12, 3);
+    let pwr_plot = PlotBox {
+        scale,
+        y: pwr_y,
+        h: pwr_h,
+        y_max: pwr_ceil,
+    };
     draw_open_panel_grid(
-        &mut svg, pal, left, pwr_y, pwr_h, "Power W", &pwr_ticks, pwr_ceil, "W",
+        &mut svg,
+        pal,
+        PanelBounds::open(left, pwr_y, pwr_h),
+        &GridSpec {
+            title: "Power W",
+            ticks: &pwr_ticks,
+            y_max: pwr_ceil,
+            unit: "W",
+        },
     );
     draw_outage_hatches(&mut svg, pal, &outage_spans, scale, pwr_y, pwr_h, false);
     draw_partial_hatches(&mut svg, pal, &partial_spans, scale, pwr_y, pwr_h);
-    let pwr_area = build_gapped_area_path(
-        &model.ticks,
-        |t| t.gpu_power_total_w,
-        scale,
-        pwr_y,
-        pwr_h,
-        pwr_ceil,
-    );
+    let pwr_area = build_gapped_area_path(&model.ticks, |t| t.gpu_power_total_w, pwr_plot);
     if !pwr_area.is_empty() {
         let _ = writeln!(
             svg,
@@ -796,25 +806,28 @@ pub(crate) fn render_single_run_svg(model: &SingleRunReportModel, cli_command: &
         &mut svg,
         &model.ticks,
         |t| t.gpu_power_total_w,
-        scale,
-        pwr_y,
-        pwr_h,
-        pwr_ceil,
+        pwr_plot,
         &pal.telemetry.power_energy,
         "1.8",
     );
 
     // Panel 5: CPU Utilization (%) — solid neutral stroke (dashes reserved for boundaries).
+    let cpu_plot = PlotBox {
+        scale,
+        y: cpu_y,
+        h: cpu_h,
+        y_max: 100.0,
+    };
     draw_open_panel_grid(
         &mut svg,
         pal,
-        left,
-        cpu_y,
-        cpu_h,
-        "CPU %",
-        &[0.0, 50.0, 100.0],
-        100.0,
-        "%",
+        PanelBounds::open(left, cpu_y, cpu_h),
+        &GridSpec {
+            title: "CPU %",
+            ticks: &[0.0, 50.0, 100.0],
+            y_max: 100.0,
+            unit: "%",
+        },
     );
     // The CPU panel is hatched by the CPU collector's own gaps, never by a
     // gap of the GPU collector alone. A CPU gap the GPU panel already labels
@@ -861,10 +874,7 @@ pub(crate) fn render_single_run_svg(model: &SingleRunReportModel, cli_command: &
         &mut svg,
         &model.ticks,
         |t| t.cpu_util_mean_pct,
-        scale,
-        cpu_y,
-        cpu_h,
-        100.0,
+        cpu_plot,
         &pal.neutrals.text_secondary,
         "1.35",
     );
@@ -1518,22 +1528,26 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
     let svg_height = caption_y + 13.0 * (caption.len() + notes.len()) as f64 + 1.0;
 
     let job_refs: Vec<&str> = model.job_ids.iter().map(String::as_str).collect();
+    let doc_title = format!(
+        "hpc-compose comparison of {total_m} runs: {}",
+        model.workload_name
+    );
+    let doc_desc = format!(
+        "{} {included_n} of {total_m} runs counted; traces resampled every {} s.",
+        model.verdict.headline, model.overlay.resample_interval_seconds
+    );
     let mut svg = String::with_capacity(18_432);
     write_svg_open(
         &mut svg,
         tokens,
-        svg_height,
-        &format!(
-            "hpc-compose comparison of {total_m} runs: {}",
-            model.workload_name
+        &SvgDocumentSpec::full_width(
+            svg_height,
+            &doc_title,
+            &doc_desc,
+            &job_refs,
+            &model.dataset_sha256,
+            cli_command,
         ),
-        &format!(
-            "{} {included_n} of {total_m} runs counted; traces resampled every {} s.",
-            model.verdict.headline, model.overlay.resample_interval_seconds
-        ),
-        &job_refs,
-        &model.dataset_sha256,
-        cli_command,
     );
 
     // Header: what was compared, the verdict sentence, then the run facts.
@@ -1618,13 +1632,13 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
     draw_open_panel_grid(
         &mut svg,
         pal,
-        PAD_LEFT,
-        ov_y,
-        ov_h,
-        "GPU %",
-        &[0.0, 25.0, 50.0, 75.0, 100.0],
-        100.0,
-        "%",
+        PanelBounds::open(PAD_LEFT, ov_y, ov_h),
+        &GridSpec {
+            title: "GPU %",
+            ticks: &[0.0, 25.0, 50.0, 75.0, 100.0],
+            y_max: 100.0,
+            unit: "%",
+        },
     );
     let level_of = |run_idx: usize, value: Option<&String>| -> usize {
         value
@@ -1739,15 +1753,19 @@ pub(crate) fn render_comparison_svg(model: &ComparisonReportModel, cli_command: 
     // Three level panels on one row: the same levels, colors and zero-based
     // axes in each, so the three metrics read as one comparison.
     for (idx, metric) in LEVEL_PANEL_METRICS.iter().enumerate() {
+        let panel_left = PAD_LEFT + idx as f64 * (panel_w + LEVEL_PANEL_GAP);
         draw_level_panel(
             &mut svg,
             tokens,
             model,
             &groups,
             metric,
-            PAD_LEFT + idx as f64 * (panel_w + LEVEL_PANEL_GAP),
-            level_y,
-            panel_w,
+            PanelBounds {
+                left: panel_left,
+                right: panel_left + panel_w,
+                top: level_y,
+                height: LEVEL_PANEL_H,
+            },
         );
     }
 
@@ -1877,23 +1895,28 @@ pub(crate) fn render_comparison_column_svg(
     let height = caption_y + 13.0 * caption.len() as f64;
 
     let job_refs: Vec<&str> = model.job_ids.iter().map(String::as_str).collect();
+    let doc_title = format!(
+        "hpc-compose comparison of {total_m} runs: {}",
+        model.workload_name
+    );
+    let doc_desc = format!(
+        "{} {included_n} of {total_m} runs counted.",
+        model.verdict.headline
+    );
     let mut svg = String::with_capacity(12_288);
     write_svg_frame(
         &mut svg,
         tokens,
-        (width, COLUMN_FIGURE_WIDTH_MM),
-        height,
-        &format!(
-            "hpc-compose comparison of {total_m} runs: {}",
-            model.workload_name
-        ),
-        &format!(
-            "{} {included_n} of {total_m} runs counted.",
-            model.verdict.headline
-        ),
-        &job_refs,
-        &model.dataset_sha256,
-        cli_command,
+        &SvgDocumentSpec {
+            width,
+            width_mm: COLUMN_FIGURE_WIDTH_MM,
+            height,
+            title: &doc_title,
+            desc: &doc_desc,
+            job_ids: &job_refs,
+            dataset_sha256: &model.dataset_sha256,
+            cli_command,
+        },
     );
     let _ = writeln!(
         svg,
@@ -1922,7 +1945,22 @@ pub(crate) fn render_comparison_column_svg(
     for (idx, metric) in LEVEL_PANEL_METRICS.iter().enumerate() {
         let top = header_h + 16.0 + (panel_h + 14.0) * idx as f64;
         draw_level_rows(
-            &mut svg, tokens, model, &groups, &labels, metric, left, right, plot, top,
+            &mut svg,
+            tokens,
+            model,
+            &groups,
+            &labels,
+            metric,
+            ColumnRowBounds {
+                panel: PanelBounds {
+                    left,
+                    right,
+                    top,
+                    height: panel_h,
+                },
+                plot_left: plot.0,
+                plot_right: plot.1,
+            },
         );
     }
     for (idx, line) in caption.iter().enumerate() {
@@ -1937,11 +1975,18 @@ pub(crate) fn render_comparison_column_svg(
     svg
 }
 
+/// Horizontal and vertical placement of one column-figure row band.
+#[derive(Debug, Clone, Copy)]
+struct ColumnRowBounds {
+    panel: PanelBounds,
+    plot_left: f64,
+    plot_right: f64,
+}
+
 /// Draws one metric of the one-column figure: its title, then a row per
 /// level with the level name and run count, the runs as dots (hollow when
 /// not counted), the mean as a diamond on a capped bar (95 % CI) or a dotted
 /// bar (observed range), and the mean as a number; the value axis below.
-#[allow(clippy::too_many_arguments)]
 fn draw_level_rows(
     svg: &mut String,
     tokens: &DesignTokens,
@@ -1949,13 +1994,13 @@ fn draw_level_rows(
     groups: &[LevelGroup<'_>],
     labels: &[String],
     metric: &LevelPanelMetric,
-    left: f64,
-    right: f64,
-    plot: (f64, f64),
-    top: f64,
+    bounds: ColumnRowBounds,
 ) {
     let pal = &tokens.palettes.light;
-    let (plot_left, plot_right) = plot;
+    let left = bounds.panel.left;
+    let right = bounds.panel.right;
+    let top = bounds.panel.top;
+    let (plot_left, plot_right) = (bounds.plot_left, bounds.plot_right);
     let LevelPanelAxis { floor, ceil, ticks } =
         level_panel_axis_with_intervals(model, groups, metric, COLUMN_AXIS_TARGET_INTERVALS);
     let to_x = |value: f64| {
@@ -2608,17 +2653,17 @@ fn nice_step(rough: f64) -> f64 {
 /// Draws one level panel: for each level the runs as dots (hollow when not
 /// counted), the mean of the counted runs as a diamond, and next to it a
 /// capped bar for a 95 % CI or a dotted bar for an observed range.
-#[allow(clippy::too_many_arguments)]
 fn draw_level_panel(
     svg: &mut String,
     tokens: &DesignTokens,
     model: &ComparisonReportModel,
     groups: &[LevelGroup<'_>],
     metric: &LevelPanelMetric,
-    left: f64,
-    y: f64,
-    width: f64,
+    bounds: PanelBounds,
 ) {
+    let left = bounds.left;
+    let y = bounds.top;
+    let width = bounds.width();
     let pal = &tokens.palettes.light;
     let aggregate = |group: &LevelGroup<'_>| level_aggregate(model, group, metric);
     let LevelPanelAxis { floor, ceil, ticks } = level_panel_axis(model, groups, metric);
@@ -3074,54 +3119,106 @@ fn printed_points(units: f64, width: f64, width_mm: f64) -> f64 {
     units * width_mm / width / 25.4 * 72.0
 }
 
-#[allow(clippy::too_many_arguments)]
-fn write_svg_open(
-    svg: &mut String,
-    tokens: &DesignTokens,
+/// Shared document geometry and provenance metadata for opening an SVG figure.
+struct SvgDocumentSpec<'a> {
+    width: f64,
+    width_mm: f64,
     height: f64,
-    title: &str,
-    desc: &str,
-    job_ids: &[&str],
-    dataset_sha256: &str,
-    cli_command: &str,
-) {
-    write_svg_frame(
-        svg,
-        tokens,
-        (SVG_WIDTH, FULL_FIGURE_WIDTH_MM),
-        height,
-        title,
-        desc,
-        job_ids,
-        dataset_sha256,
-        cli_command,
-    );
+    title: &'a str,
+    desc: &'a str,
+    job_ids: &'a [&'a str],
+    dataset_sha256: &'a str,
+    cli_command: &'a str,
 }
 
-/// Opens a figure `size.0` units wide whose printed width is `size.1` mm, so
-/// a document that places it at its own size prints the text at the size
-/// the figure was laid out for.
-#[allow(clippy::too_many_arguments)]
-fn write_svg_frame(
-    svg: &mut String,
-    tokens: &DesignTokens,
-    size: (f64, f64),
+impl<'a> SvgDocumentSpec<'a> {
+    fn full_width(
+        height: f64,
+        title: &'a str,
+        desc: &'a str,
+        job_ids: &'a [&'a str],
+        dataset_sha256: &'a str,
+        cli_command: &'a str,
+    ) -> Self {
+        Self {
+            width: SVG_WIDTH,
+            width_mm: FULL_FIGURE_WIDTH_MM,
+            height,
+            title,
+            desc,
+            job_ids,
+            dataset_sha256,
+            cli_command,
+        }
+    }
+}
+
+/// Rectangular panel bounds in SVG coordinates.
+#[derive(Debug, Clone, Copy)]
+struct PanelBounds {
+    left: f64,
+    right: f64,
+    top: f64,
     height: f64,
-    title: &str,
-    desc: &str,
-    job_ids: &[&str],
-    dataset_sha256: &str,
-    cli_command: &str,
-) {
-    let (width, width_mm) = size;
+}
+
+impl PanelBounds {
+    fn open(left: f64, top: f64, height: f64) -> Self {
+        Self {
+            left,
+            right: SVG_WIDTH - PAD_RIGHT,
+            top,
+            height,
+        }
+    }
+
+    fn width(self) -> f64 {
+        self.right - self.left
+    }
+}
+
+/// Axis ticks and title for an open horizontal-grid telemetry panel.
+struct GridSpec<'a> {
+    title: &'a str,
+    ticks: &'a [f64],
+    y_max: f64,
+    unit: &'a str,
+}
+
+/// Time-and-value coordinate box shared by gapped series paths and endpoint markers.
+#[derive(Debug, Clone, Copy)]
+struct PlotBox {
+    scale: TimeScale,
+    y: f64,
+    h: f64,
+    y_max: f64,
+}
+
+impl PlotBox {
+    fn map_y(self, value: f64) -> f64 {
+        self.y + self.h * (1.0 - (value / self.y_max.max(1e-9)).clamp(0.0, 1.0))
+    }
+}
+
+fn write_svg_open(svg: &mut String, tokens: &DesignTokens, spec: &SvgDocumentSpec<'_>) {
+    write_svg_frame(svg, tokens, spec);
+}
+
+/// Opens a figure `spec.width` units wide whose printed width is `spec.width_mm`
+/// mm, so a document that places it at its own size prints the text at the size
+/// the figure was laid out for.
+fn write_svg_frame(svg: &mut String, tokens: &DesignTokens, spec: &SvgDocumentSpec<'_>) {
+    let width = spec.width;
+    let width_mm = spec.width_mm;
+    let height = spec.height;
     let height_mm = height * width_mm / width;
     let pal = &tokens.palettes.light;
     let meta_json = serde_json::json!({
         "tool": "hpc-compose",
         "tool_version": env!("CARGO_PKG_VERSION"),
-        "cli_command": cli_command,
-        "job_ids": job_ids,
-        "dataset_sha256": dataset_sha256,
+        "cli_command": spec.cli_command,
+        "job_ids": spec.job_ids,
+        "dataset_sha256": spec.dataset_sha256,
         "design_tokens_schema_version": tokens.schema_version,
     })
     .to_string();
@@ -3131,8 +3228,8 @@ fn write_svg_frame(
     );
     {
         let mut xml = XmlWriter::new(svg);
-        xml.text_element("  ", "title", &[], title, false);
-        xml.text_element("  ", "desc", &[], desc, false);
+        xml.text_element("  ", "title", &[], spec.title, false);
+        xml.text_element("  ", "desc", &[], spec.desc, false);
         xml.text_element("  ", "metadata", &[], &meta_json, false);
     }
     let _ = writeln!(
@@ -3162,29 +3259,26 @@ fn write_svg_frame(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_open_panel_grid(
     svg: &mut String,
     pal: &ThemePalette,
-    left: f64,
-    y: f64,
-    h: f64,
-    title: &str,
-    ticks: &[f64],
-    y_max: f64,
-    unit: &str,
+    bounds: PanelBounds,
+    grid: &GridSpec<'_>,
 ) {
+    let left = bounds.left;
+    let y = bounds.top;
+    let h = bounds.height;
     let _ = writeln!(
         svg,
         r#"  <text x="{left:.1}" y="{ty:.1}" class="panel-title">{lbl}</text>"#,
         ty = y - 6.0,
-        lbl = xml_escape(title),
+        lbl = xml_escape(grid.title),
     );
     let lx = left - 8.0;
-    let x2 = SVG_WIDTH - PAD_RIGHT;
-    let step = tick_spacing(ticks);
-    for &t in ticks {
-        let py = y + h * (1.0 - (t / y_max.max(1e-9)).clamp(0.0, 1.0));
+    let x2 = bounds.right;
+    let step = tick_spacing(grid.ticks);
+    for &t in grid.ticks {
+        let py = y + h * (1.0 - (t / grid.y_max.max(1e-9)).clamp(0.0, 1.0));
         let is_zero = t.abs() < 1e-9;
         let stroke = if is_zero {
             pal.neutrals.border_control.as_str()
@@ -3196,7 +3290,7 @@ fn draw_open_panel_grid(
             svg,
             r#"  <line x1="{left:.1}" y1="{py:.1}" x2="{x2:.1}" y2="{py:.1}" stroke="{stroke}" stroke-width="{sw}"/>"#,
         );
-        let lbl = format_tick_num_with_step(t, unit, step);
+        let lbl = format_tick_num_with_step(t, grid.unit, step);
         let _ = writeln!(
             svg,
             r#"  <text x="{lx:.1}" y="{ty:.1}" text-anchor="end" class="axis">{lbl}</text>"#,
@@ -3357,14 +3451,7 @@ fn draw_outage_hatches(
     }
 }
 
-fn build_gapped_path<F>(
-    ticks: &[AlignedTick],
-    extract: F,
-    scale: TimeScale,
-    y: f64,
-    h: f64,
-    y_max: f64,
-) -> String
+fn build_gapped_path<F>(ticks: &[AlignedTick], extract: F, plot: PlotBox) -> String
 where
     F: Fn(&AlignedTick) -> Option<f64>,
 {
@@ -3372,8 +3459,8 @@ where
     let mut pen_down = false;
     for t in ticks {
         if let Some(v) = extract(t) {
-            let px = scale.x(t.rel_s);
-            let py = y + h * (1.0 - (v / y_max.max(1e-9)).clamp(0.0, 1.0));
+            let px = plot.scale.x(t.rel_s);
+            let py = plot.map_y(v);
             let cmd = if pen_down { 'L' } else { 'M' };
             let _ = write!(d, "{cmd}{px:.1},{py:.1} ");
             pen_down = true;
@@ -3384,18 +3471,11 @@ where
     d
 }
 
-fn build_gapped_area_path<F>(
-    ticks: &[AlignedTick],
-    extract: F,
-    scale: TimeScale,
-    y: f64,
-    h: f64,
-    y_max: f64,
-) -> String
+fn build_gapped_area_path<F>(ticks: &[AlignedTick], extract: F, plot: PlotBox) -> String
 where
     F: Fn(&AlignedTick) -> Option<f64>,
 {
-    let y_base = y + h;
+    let y_base = plot.y + plot.h;
     let mut d = String::new();
     let mut seg: Vec<(f64, f64)> = Vec::new();
     let flush = |out: &mut String, pts: &mut Vec<(f64, f64)>| {
@@ -3412,8 +3492,8 @@ where
     };
     for t in ticks {
         if let Some(v) = extract(t) {
-            let px = scale.x(t.rel_s);
-            let py = y + h * (1.0 - (v / y_max.max(1e-9)).clamp(0.0, 1.0));
+            let px = plot.scale.x(t.rel_s);
+            let py = plot.map_y(v);
             seg.push((px, py));
         } else {
             flush(&mut d, &mut seg);
@@ -3423,15 +3503,11 @@ where
     d
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_gap_endpoint_dots<F>(
     svg: &mut String,
     ticks: &[AlignedTick],
     extract: F,
-    scale: TimeScale,
-    y: f64,
-    h: f64,
-    y_max: f64,
+    plot: PlotBox,
     color: &str,
 ) where
     F: Fn(&AlignedTick) -> Option<f64>,
@@ -3446,8 +3522,8 @@ fn draw_gap_endpoint_dots<F>(
         let next_missing = idx + 1 < ticks.len() && extract(&ticks[idx + 1]).is_none();
         let isolated = !has_left && !has_right;
         if isolated || (has_left && next_missing) || (has_right && prev_missing) {
-            let px = scale.x(t.rel_s);
-            let py = y + h * (1.0 - (v / y_max.max(1e-9)).clamp(0.0, 1.0));
+            let px = plot.scale.x(t.rel_s);
+            let py = plot.map_y(v);
             let _ = writeln!(
                 svg,
                 r#"  <circle cx="{px:.1}" cy="{py:.1}" r="2.3" fill="{color}"/>"#,
@@ -3458,28 +3534,24 @@ fn draw_gap_endpoint_dots<F>(
 
 /// One series of a panel: a line that breaks where a value is missing, with
 /// a dot at every end that borders such a break.
-#[allow(clippy::too_many_arguments)]
 fn draw_series_line<F>(
     svg: &mut String,
     ticks: &[AlignedTick],
     extract: F,
-    scale: TimeScale,
-    y: f64,
-    h: f64,
-    y_max: f64,
+    plot: PlotBox,
     color: &str,
     stroke_width: &str,
 ) where
     F: Fn(&AlignedTick) -> Option<f64>,
 {
-    let path = build_gapped_path(ticks, &extract, scale, y, h, y_max);
+    let path = build_gapped_path(ticks, &extract, plot);
     if !path.is_empty() {
         let _ = writeln!(
             svg,
             r#"  <path d="{path}" fill="none" stroke="{color}" stroke-width="{stroke_width}" stroke-linejoin="round" stroke-linecap="round"/>"#,
         );
     }
-    draw_gap_endpoint_dots(svg, ticks, &extract, scale, y, h, y_max, color);
+    draw_gap_endpoint_dots(svg, ticks, &extract, plot, color);
 }
 
 /// Elapsed-time axis (`+MM:SS`) for overlays aligned on an anchor.
@@ -3848,12 +3920,16 @@ mod tests {
                 cpu_util_mean_pct: Some(61.0),
             },
         ];
-        let scale = TimeScale::from_left(PAD_LEFT, 25.0);
-        let d = build_gapped_path(&ticks, |t| t.gpu_util_mean_pct, scale, 88.0, 108.0, 100.0);
+        let plot = PlotBox {
+            scale: TimeScale::from_left(PAD_LEFT, 25.0),
+            y: 88.0,
+            h: 108.0,
+            y_max: 100.0,
+        };
+        let d = build_gapped_path(&ticks, |t| t.gpu_util_mean_pct, plot);
         // Must have TWO `M` move commands because of the middle null gap (never bridging!).
         assert_eq!(d.matches('M').count(), 2);
-        let area =
-            build_gapped_area_path(&ticks, |t| t.gpu_util_mean_pct, scale, 88.0, 108.0, 100.0);
+        let area = build_gapped_area_path(&ticks, |t| t.gpu_util_mean_pct, plot);
         assert_eq!(area.matches('Z').count(), 2);
         assert_eq!(xml_escape("a<b>&\"'"), "a&lt;b&gt;&amp;&quot;&#39;");
         assert_eq!(format_energy_opt(Some(1234.0)), "1.23 kWh");
@@ -4639,10 +4715,12 @@ mod tests {
             &mut isolated_svg,
             &ticks,
             |t| t.gpu_util_mean_pct,
-            TimeScale::from_left(PAD_LEFT, 10.0),
-            0.0,
-            100.0,
-            100.0,
+            PlotBox {
+                scale: TimeScale::from_left(PAD_LEFT, 10.0),
+                y: 0.0,
+                h: 100.0,
+                y_max: 100.0,
+            },
             "#007A59",
         );
         assert!(isolated_svg.contains("<circle "), "{isolated_svg}");

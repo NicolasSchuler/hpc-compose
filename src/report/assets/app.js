@@ -478,7 +478,7 @@ function niceTicks(lo, hi, count) {
   return { ticks, step };
 }
 
-function fillVerdict(host, tone, glyph, headline, detail, reasons) {
+function fillVerdict(host, { tone, glyph, headline, detail, reasons }) {
   host.classList.remove("hidden");
   host.classList.add("verdict-" + tone);
   const toneGlyph = { ok: "glyph-ok", warn: "glyph-warn", err: "glyph-err", neutral: "glyph-muted" };
@@ -1773,7 +1773,13 @@ function renderSingleRun(model) {
       : ((healthWarn || warn || coarseSampling) ? "warn" : (sampled ? "ok" : "neutral"));
     const glyph = tone === "err" ? "✗" : (tone === "warn" ? "▲" : (tone === "ok" ? "✓" : "○"));
     const detail = (coarseSampling && adequacy && adequacy.warning) ? adequacy.warning : null;
-    fillVerdict(verdictHost, tone, glyph, model.verdict_sentence, detail, []);
+    fillVerdict(verdictHost, {
+      tone,
+      glyph,
+      headline: model.verdict_sentence,
+      detail,
+      reasons: []
+    });
   }
 
   // Compute service issues, coverage, and totals once so the context strip,
@@ -4114,7 +4120,13 @@ function renderComparison(model, view) {
     const lists = v.id === "confounded" || v.id === "too_few_runs" || v.id === "single_level";
     const folded = v.id === "confounded" && reasons.length > 3;
     const longList = lists && !folded && reasons.length > LISTED_JOBS;
-    fillVerdict(verdictHost, tone[0], tone[1], v.headline, v.detail, lists && !folded && !longList ? reasons : []);
+    fillVerdict(verdictHost, {
+      tone: tone[0],
+      glyph: tone[1],
+      headline: v.headline,
+      detail: v.detail,
+      reasons: lists && !folded && !longList ? reasons : []
+    });
     if (folded) verdictHost.querySelector(".verdict-body").appendChild(confounderList(reasons));
     else if (longList) {
       const more = el("details", "verdict-more");
@@ -4292,15 +4304,15 @@ function renderComparison(model, view) {
       const statLine = el("div", "kpi-sub");
       if (!c) {
         big.textContent = ND;
-        const withheldReason = tileSamplingWithheldReason(
+        const withheldReason = tileSamplingWithheldReason({
           spec,
           runs,
           selection,
-          lead.baseline_level,
-          lead.treatment_level,
-          model.selected_factor,
-          model.tolerances || {}
-        );
+          baselineLevel: lead.baseline_level,
+          treatmentLevel: lead.treatment_level,
+          selectedFactor: model.selected_factor,
+          tol: model.tolerances || {}
+        });
         if (withheldReason != null) {
           const tooFew = withheldReason.indexOf("too few telemetry samples") >= 0;
           statLine.textContent = tooFew ? "withheld: too few telemetry samples" : "withheld: different sampling intervals";

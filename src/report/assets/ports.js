@@ -1046,7 +1046,7 @@ function hasSamplingSensitiveGpuMetric(r) {
 }
 
 // Rust twin: src/report/comparison.rs::pair_sampling_warning
-function pairSamplingWarning(baseRuns, treatRuns, baseLevel, treatLevel, selectedFactor, tol) {
+function pairSamplingWarning({ baseRuns, treatRuns, baseLevel, treatLevel, selectedFactor, tol }) {
   const baseGpu = (baseRuns || []).filter(hasSamplingSensitiveGpuMetric);
   const treatGpu = (treatRuns || []).filter(hasSamplingSensitiveGpuMetric);
   if (!baseGpu.length || !treatGpu.length) return null;
@@ -1062,7 +1062,15 @@ function pairSamplingWarning(baseRuns, treatRuns, baseLevel, treatLevel, selecte
 // Reason why a sampling-sensitive KPI tile for `(baselineLevel, treatmentLevel)`
 // was withheld, or null when either level lacks contributors or sampling is
 // comparable for the shown pair.
-function tileSamplingWithheldReason(spec, runs, selection, baselineLevel, treatmentLevel, selectedFactor, tol) {
+function tileSamplingWithheldReason({
+  spec,
+  runs,
+  selection,
+  baselineLevel,
+  treatmentLevel,
+  selectedFactor,
+  tol
+}) {
   if (!spec || !spec.sampling_sensitive || baselineLevel == null || treatmentLevel == null) return null;
   const groups = factorGroups(runs, selection);
   const basePos = groups.levels.indexOf(baselineLevel);
@@ -1252,7 +1260,7 @@ function logRatioWelchCi95Pct(base, treat, tol) {
 // when both levels have enough runs, the range of pairwise differences
 // below that, nothing for a single pair.
 // Rust twin: src/report/comparison.rs::metric_contrast
-function metricContrast(spec, baseLevel, base, treatLevel, treat, confounded, tol) {
+function metricContrast({ spec, baseLevel, base, treatLevel, treat, confounded, tol }) {
   if (!base.length || !treat.length) return null;
   const nBase = base.length, nTreat = treat.length;
   const statsBase = meanAndVariance(base), statsTreat = meanAndVariance(treat);
@@ -1339,7 +1347,7 @@ function metricContrast(spec, baseLevel, base, treatLevel, treat, confounded, to
 
 // Contrasts of every treatment level against the baseline level.
 // Rust twin: src/report/comparison.rs::build_contrasts
-function buildContrasts(specs, runs, groups, confounderRows, selectedFactor, tol) {
+function buildContrasts({ specs, runs, groups, confounderRows, selectedFactor, tol }) {
   if (groups.baseline == null) return [];
   const baseline = groups.baseline;
   const factorIsSampling = isSamplingIntervalFactor(selectedFactor);
@@ -1364,7 +1372,15 @@ function buildContrasts(specs, runs, groups, confounderRows, selectedFactor, tol
       const baseVals = baseRuns.map(r => r[spec.metric]);
       const treatVals = treatRuns.map(r => r[spec.metric]);
       const confounded = confounderRows.some(row => rowConfoundsPair(row, baseIdx, treatIdx, runs, tol));
-      const contrast = metricContrast(spec, groups.levels[baseline], baseVals, groups.levels[treatment], treatVals, confounded, tol);
+      const contrast = metricContrast({
+        spec,
+        baseLevel: groups.levels[baseline],
+        base: baseVals,
+        treatLevel: groups.levels[treatment],
+        treat: treatVals,
+        confounded,
+        tol
+      });
       if (!contrast) continue;
       const baseLb = anyLowerBound(spec, baseRuns);
       const treatLb = anyLowerBound(spec, treatRuns);
@@ -1531,7 +1547,17 @@ function appendVerdictContext(detail, consequenceLabels, samplingWarning) {
 // setting differs between the two levels; with too few runs in a level the
 // sentence states the observed range and what to add.
 // Rust twin: src/report/comparison.rs::build_verdict
-function buildVerdict(model, runs, selection, groups, contrasts, confounders, confounderRows, consequenceLabels, tol) {
+function buildVerdict({
+  model,
+  runs,
+  selection,
+  groups,
+  contrasts,
+  confounders,
+  confounderRows,
+  consequenceLabels,
+  tol
+}) {
   const total = runs.length;
   const included = selection.filter(Boolean).length;
   const verdict = (id, status, headline, detail, reasons) => ({ id, status, headline, detail, reasons });
@@ -1623,14 +1649,14 @@ function buildVerdict(model, runs, selection, groups, contrasts, confounders, co
   }
 
   const pairSamplingWarn = (basePos >= 0 && treatPos >= 0)
-    ? pairSamplingWarning(
-      groups.included[basePos],
-      groups.included[treatPos],
-      first.baseline_level,
-      first.treatment_level,
-      model.selected_factor,
+    ? pairSamplingWarning({
+      baseRuns: groups.included[basePos],
+      treatRuns: groups.included[treatPos],
+      baseLevel: first.baseline_level,
+      treatLevel: first.treatment_level,
+      selectedFactor: model.selected_factor,
       tol
-    )
+    })
     : null;
 
   const significant = pair.filter(c => !c.confounded && excludesZero(c));
@@ -1892,16 +1918,24 @@ function analyzeComparison(model, selection, treatment) {
     values_summary: summarizeIncludedValues(row.values, runs, selected),
     differs_between_groups: rowMixDiffersBetweenAnyLevels(groups, row.values)
   }));
-  const contrasts = buildContrasts(specs, runs, groups, confounderRows, selectedFactor, tol);
+  const contrasts = buildContrasts({ specs, runs, groups, confounderRows, selectedFactor, tol });
   const aggregates = buildAggregates(specs, runs, selected, tol);
   return {
     factor_rows: factorRows,
     confounders: confounders,
     contrasts: contrasts,
     aggregates: aggregates,
-    verdict: buildVerdict(model, runs, selected, groups,
-      treatment == null ? contrasts : contrasts.filter(c => c.treatment_level === treatment),
-      confounders, confounderRows, factorConsequenceLabels, tol),
+    verdict: buildVerdict({
+      model,
+      runs,
+      selection: selected,
+      groups,
+      contrasts: treatment == null ? contrasts : contrasts.filter(c => c.treatment_level === treatment),
+      confounders,
+      confounderRows,
+      consequenceLabels: factorConsequenceLabels,
+      tol
+    }),
     sampling_interval_warning: samplingIntervalWarning,
     ci_legend: buildCiLegend(aggregates, selectedFactor != null, tol),
     confounder_count: confounderRows.length,
