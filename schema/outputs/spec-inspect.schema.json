@@ -952,15 +952,17 @@
       "type": "object"
     },
     "PreparedImageSpec": {
-      "description": "A normalized image prepare block attached to a service.",
+      "description": "A normalized image prepare block attached to a service.\n\n## `force_rebuild` handshake with [`crate::runtime_plan`]\n\nDuring planning, [`crate::planner`] sets [`Self::force_rebuild`] to\n`!mounts.is_empty()` as a conservative default so prepared images that depend\non mounted host inputs are never reused stale if those inputs cannot be\nfingerprinted. When [`crate::runtime_plan::build_runtime_plan`] or\n[`crate::runtime_plan::build_runtime_plan_with_fingerprinter`] subsequently\nfingerprints every host source in [`Self::mounts`] locally, it folds those\ncontent digests into the prepared cache key and clears `force_rebuild` to\n`false` so unchanged inputs hit the prepared cache. If any mount source is\nmissing, unreadable, outside the walk safety bounds, or mount fingerprinting\nis skipped (for example during pure static analysis), `force_rebuild` stays\n`true` to preserve conservative rebuild-on-prepare behavior.",
       "properties": {
         "commands": {
+          "description": "Shell commands executed sequentially inside the container during image preparation.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "env": {
+          "description": "Resolved `KEY=VALUE` environment variables passed to prepare commands.",
           "items": {
             "maxItems": 2,
             "minItems": 2,
@@ -977,15 +979,18 @@
           "type": "array"
         },
         "force_rebuild": {
+          "description": "Forces prepared-image rebuild instead of cache reuse when mounted host\ninputs cannot be content-fingerprinted; initialized to\n`!mounts.is_empty()` by the planner and cleared by `runtime_plan` once\nall `mounts` have verified local content digests.",
           "type": "boolean"
         },
         "mounts": {
+          "description": "Normalized `host:container[:mode]` bind mounts exposed while running prepare commands.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "root": {
+          "description": "Whether prepare commands run with container root privileges.",
           "type": "boolean"
         }
       },
