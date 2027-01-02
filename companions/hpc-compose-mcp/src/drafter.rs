@@ -1,9 +1,8 @@
 //! Deterministic local self-verification and caching for drafted
-//! `x-slurm.phases` and `extract:` rules, plus atomic `<job_root>/annotations.jsonl`
-//! persistence.
+//! `slurm.phases` and `extract:` rules.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Cursor, Write};
 use std::path::Path;
 use std::process::Command;
@@ -13,7 +12,6 @@ use regex::RegexBuilder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::numbers_by_ref::{EvidenceCitation, ProvenanceClass, ToolCallReceipt};
 use crate::policy::{MAX_EXTRACT_SCAN_BYTES, validate_ident, verify_compiled_argv};
 
 const REGEX_SIZE_LIMIT_BYTES: usize = 1 << 20;
@@ -651,44 +649,6 @@ pub fn load_cached_draft(cache_dir: &Path, key: &DraftCacheKey) -> Option<String
     fs::read_to_string(path).ok()
 }
 
-/// Appends one validated annotation record to `<job_root>/annotations.jsonl`
-/// matching `schema/annotations.schema.json` (version 1).
-#[allow(clippy::too_many_arguments)]
-pub fn write_annotation_record(
-    job_root: &Path,
-    id: &str,
-    created_at_unix: u64,
-    kind: &str,
-    trigger: Option<&str>,
-    summary: &str,
-    provenance: ProvenanceClass,
-    model_id: Option<&str>,
-    citations: &[EvidenceCitation],
-    tool_calls: &[ToolCallReceipt],
-    draft: Option<serde_json::Value>,
-) -> Result<()> {
-    fs::create_dir_all(job_root)?;
-    let path = job_root.join("annotations.jsonl");
-    let rec = serde_json::json!({
-        "schema_version": 1,
-        "id": id,
-        "created_at_unix": created_at_unix,
-        "author": "hpc-compose-mcp",
-        "kind": kind,
-        "trigger": trigger,
-        "summary": summary,
-        "provenance": provenance,
-        "model_id": model_id,
-        "citations": citations,
-        "tool_calls": tool_calls,
-        "draft": draft,
-    });
-    let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
-    writeln!(f, "{}", serde_json::to_string(&rec)?)?;
-    f.sync_data()?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1311,74 +1271,5 @@ echo '{"schema_version":1,"ok":true,"service":"trainer","declared_log_phases":["
         .unwrap();
         assert!(!res.verified);
         assert!(res.summary.contains("doctor_phases_ok=false"));
-    }
-
-    #[test]
-    fn write_annotation_record_creates_and_appends_jsonl_entries() {
-        let tmp = tempfile::tempdir().unwrap();
-        let job_root = tmp.path().join("job-42");
-
-        let citations = vec![EvidenceCitation {
-            token: "e1".into(),
-            call_id: "c1".into(),
-            json_pointer: "/summary/gpu_energy_wh".into(),
-            provenance: ProvenanceClass::Measured,
-            resolved_value: serde_json::json!(12.5),
-            formatted: "12.5 Wh".into(),
-            marked_lower_bound: false,
-        }];
-        let receipts = vec![ToolCallReceipt {
-            call_id: "c1".into(),
-            tool: "stats".into(),
-            args_summary: "stats --job-id 42".into(),
-            payload_bytes: 128,
-            included_log_text: false,
-            result_sha256: "abc123".into(),
-        }];
-
-        write_annotation_record(
-            &job_root,
-            "ann-1",
-            1_700_000_000,
-            "diagnosis",
-            Some("oom"),
-            "Used [ref:e1] GPU energy.",
-            ProvenanceClass::Inferred,
-            Some("test-model"),
-            &citations,
-            &receipts,
-            Some(serde_json::json!({"phases": []})),
-        )
-        .unwrap();
-
-        write_annotation_record(
-            &job_root,
-            "ann-2",
-            1_700_000_060,
-            "note",
-            None,
-            "Follow-up check.",
-            ProvenanceClass::Measured,
-            None,
-            &[],
-            &[],
-            None,
-        )
-        .unwrap();
-
-        let raw = fs::read_to_string(job_root.join("annotations.jsonl")).unwrap();
-        let lines: Vec<serde_json::Value> = raw
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0]["schema_version"], 1);
-        assert_eq!(lines[0]["id"], "ann-1");
-        assert_eq!(lines[0]["author"], "hpc-compose-mcp");
-        assert_eq!(lines[0]["trigger"], "oom");
-        assert_eq!(lines[0]["citations"][0]["token"], "e1");
-        assert_eq!(lines[0]["tool_calls"][0]["call_id"], "c1");
-        assert_eq!(lines[1]["id"], "ann-2");
-        assert!(lines[1]["trigger"].is_null());
     }
 }
