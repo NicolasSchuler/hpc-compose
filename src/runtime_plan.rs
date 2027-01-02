@@ -79,44 +79,51 @@ const UNAVAILABLE_LOCAL_IMAGE_FINGERPRINT: &str = "sha256:unavailable";
 /// cleared so unchanged mounted inputs reuse the prepared cache artifact.
 #[must_use]
 pub fn build_runtime_plan(plan: &Plan) -> RuntimePlan {
-    RuntimePlan {
-        name: plan.name.clone(),
-        cache_dir: plan.cache_dir.clone(),
-        runtime: plan.runtime.clone(),
-        slurm: plan.slurm.clone(),
-        ordered_services: plan
-            .ordered_services
-            .iter()
-            .map(|service| {
-                let local_image_fingerprint =
-                    prepared_local_image_fingerprint_with(service, &mut fingerprint_local_image);
-                let mount_fingerprints = service
-                    .prepare
-                    .as_ref()
-                    .and_then(|prepare| fingerprint_all_prepare_mounts(&prepare.mounts));
-                derive_runtime_service_with_mounts(
-                    plan,
-                    service,
-                    local_image_fingerprint.as_deref(),
-                    mount_fingerprints.as_deref(),
-                )
-            })
-            .collect(),
-    }
+    build_runtime_plan_with_fingerprinters(
+        plan,
+        fingerprint_local_image,
+        fingerprint_all_prepare_mounts,
+    )
 }
 
 /// Converts a normalized [`Plan`] into a runtime plan using an explicit local
 /// image fingerprinting callback.
 ///
 /// The callback is invoked only for services that define `prepare` over a local
-/// `.sqsh` or `.sif` source image; all other path derivation is pure.
+/// `.sqsh` or `.sif` source image. Locally readable `prepare.mounts` sources
+/// are content-fingerprinted identically to [`build_runtime_plan`] so cache
+/// keys and [`PreparedImageSpec::force_rebuild`] match the production path.
 #[must_use]
 pub fn build_runtime_plan_with_fingerprinter<F>(
     plan: &Plan,
-    mut fingerprint_local_image_fn: F,
+    fingerprint_local_image_fn: F,
 ) -> RuntimePlan
 where
     F: FnMut(&Path) -> String,
+{
+    build_runtime_plan_with_fingerprinters(
+        plan,
+        fingerprint_local_image_fn,
+        fingerprint_all_prepare_mounts,
+    )
+}
+
+/// Pure, non-I/O runtime-plan projection for static analysis (`lint`, `validate`,
+/// `doctor readiness`) that neither opens local container images nor walks
+/// `prepare.mounts` on disk.
+#[must_use]
+pub(crate) fn build_runtime_plan_without_io(plan: &Plan) -> RuntimePlan {
+    build_runtime_plan_with_fingerprinters(plan, |_| String::new(), |_| None)
+}
+
+fn build_runtime_plan_with_fingerprinters<F, M>(
+    plan: &Plan,
+    mut fingerprint_local_image_fn: F,
+    mut fingerprint_mounts_fn: M,
+) -> RuntimePlan
+where
+    F: FnMut(&Path) -> String,
+    M: FnMut(&[String]) -> Option<Vec<String>>,
 {
     RuntimePlan {
         name: plan.name.clone(),
@@ -129,12 +136,22 @@ where
             .map(|service| {
                 let local_image_fingerprint =
                     prepared_local_image_fingerprint_with(service, &mut fingerprint_local_image_fn);
-                derive_runtime_service(plan, service, local_image_fingerprint.as_deref())
+                let mount_fingerprints = service
+                    .prepare
+                    .as_ref()
+                    .and_then(|prepare| fingerprint_mounts_fn(&prepare.mounts));
+                derive_runtime_service_with_mounts(
+                    plan,
+                    service,
+                    local_image_fingerprint.as_deref(),
+                    mount_fingerprints.as_deref(),
+                )
             })
             .collect(),
     }
 }
 
+#[cfg(test)]
 fn derive_runtime_service(
     plan: &Plan,
     service: &PlannedService,
@@ -181,7 +198,9 @@ fn derive_runtime_service_with_mounts(
     }
 }
 
-/// Returns the cache location used for a service's imported base image.
+/// Returns the cache location used for a service's imported base image under
+/// the Pyxis backend.
+#[deprecated(note = "use base_image_path_for_backend instead")]
 #[must_use]
 pub fn base_image_path(cache_dir: &Path, service: &RuntimeService) -> PathBuf {
     base_image_path_from_source_for_backend(cache_dir, &service.source, RuntimeBackend::Pyxis)
@@ -1060,6 +1079,85 @@ mod tests {
                 .expect("prepare")
                 .force_rebuild,
             "missing mount source must retain conservative rebuild-on-prepare"
+        );
+    }
+
+    #[test]
+    fn build_runtime_plan_with_fingerprinter_matches_build_runtime_plan_for_prepare_mounts() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let cache_dir = tmpdir.path().join("cache");
+        let local_image = tmpdir.path().join("base.sqsh");
+        fs::write(&local_image, b"local squashfs payload").expect("write local image");
+        let req = tmpdir.path().join("requirements.txt");
+        fs::write(&req, b"numpy==2.0.0\n").expect("write req");
+        let mounts = vec![format!("{}:/tmp/requirements.txt:ro", req.display())];
+
+        let plan = plan(
+            cache_dir,
+            vec![
+                planned_service(
+                    "remote-mounted",
+                    ImageSource::Remote("docker://python:3.11-slim".into()),
+                    Some(PreparedImageSpec {
+                        commands: vec!["pip install -r /tmp/requirements.txt".into()],
+                        mounts: mounts.clone(),
+                        env: Vec::new(),
+                        root: true,
+                        force_rebuild: true,
+                    }),
+                ),
+                planned_service(
+                    "local-mounted",
+                    ImageSource::LocalSqsh(local_image.clone()),
+                    Some(PreparedImageSpec {
+                        commands: vec!["pip install -r /tmp/requirements.txt".into()],
+                        mounts,
+                        env: Vec::new(),
+                        root: true,
+                        force_rebuild: true,
+                    }),
+                ),
+            ],
+        );
+
+        let expected = build_runtime_plan(&plan);
+        let with_custom = build_runtime_plan_with_fingerprinter(&plan, fingerprint_local_image);
+
+        for (lhs, rhs) in expected
+            .ordered_services
+            .iter()
+            .zip(with_custom.ordered_services.iter())
+        {
+            assert_eq!(lhs.runtime_image, rhs.runtime_image, "service {}", lhs.name);
+            assert_eq!(
+                lhs.prepare.as_ref().expect("prepare").force_rebuild,
+                rhs.prepare.as_ref().expect("prepare").force_rebuild,
+                "force_rebuild for service {}",
+                lhs.name
+            );
+            assert!(
+                !rhs.prepare.as_ref().expect("prepare").force_rebuild,
+                "readable prepare.mounts must clear force_rebuild for service {}",
+                lhs.name
+            );
+        }
+
+        // Updating the mounted file must change the derived prepared path under
+        // build_runtime_plan_with_fingerprinter identically to build_runtime_plan.
+        fs::write(&req, b"numpy==2.1.0\n").expect("update req");
+        let updated_expected = build_runtime_plan(&plan);
+        let updated_custom = build_runtime_plan_with_fingerprinter(&plan, fingerprint_local_image);
+        assert_ne!(
+            updated_custom.ordered_services[0].runtime_image,
+            with_custom.ordered_services[0].runtime_image
+        );
+        assert_eq!(
+            updated_custom.ordered_services[0].runtime_image,
+            updated_expected.ordered_services[0].runtime_image
+        );
+        assert_eq!(
+            updated_custom.ordered_services[1].runtime_image,
+            updated_expected.ordered_services[1].runtime_image
         );
     }
 }

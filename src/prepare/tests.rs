@@ -1412,8 +1412,16 @@ fn identical_remote_images_share_base_cache_path() {
         ..service_a.clone()
     };
     assert_eq!(
-        base_image_path(Path::new("/shared/cache"), &service_a),
-        base_image_path(Path::new("/shared/cache"), &service_b)
+        base_image_path_for_backend(
+            Path::new("/shared/cache"),
+            &service_a,
+            RuntimeBackend::Pyxis
+        ),
+        base_image_path_for_backend(
+            Path::new("/shared/cache"),
+            &service_b,
+            RuntimeBackend::Pyxis
+        )
     );
 }
 

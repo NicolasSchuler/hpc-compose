@@ -106,6 +106,9 @@ fn build_prepare_plan_with_home(
 
     let mounts = normalize_mounts(service_name, &prepare.mounts, project_dir, home_dir, &[])?;
 
+    // Conservative default: mark mounted prepare builds as force_rebuild until
+    // `runtime_plan` content-fingerprints every host mount source and clears
+    // the flag (leaving it `true` whenever a mount cannot be hashed locally).
     Ok(PreparedImageSpec {
         commands: prepare.commands,
         mounts: mounts.clone(),

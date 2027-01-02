@@ -339,13 +339,34 @@ pub enum ExecutionSpec {
 }
 
 /// A normalized image prepare block attached to a service.
-#[allow(missing_docs)]
+///
+/// ## `force_rebuild` handshake with [`crate::runtime_plan`]
+///
+/// During planning, [`crate::planner`] sets [`Self::force_rebuild`] to
+/// `!mounts.is_empty()` as a conservative default so prepared images that depend
+/// on mounted host inputs are never reused stale if those inputs cannot be
+/// fingerprinted. When [`crate::runtime_plan::build_runtime_plan`] or
+/// [`crate::runtime_plan::build_runtime_plan_with_fingerprinter`] subsequently
+/// fingerprints every host source in [`Self::mounts`] locally, it folds those
+/// content digests into the prepared cache key and clears `force_rebuild` to
+/// `false` so unchanged inputs hit the prepared cache. If any mount source is
+/// missing, unreadable, outside the walk safety bounds, or mount fingerprinting
+/// is skipped (for example during pure static analysis), `force_rebuild` stays
+/// `true` to preserve conservative rebuild-on-prepare behavior.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct PreparedImageSpec {
+    /// Shell commands executed sequentially inside the container during image preparation.
     pub commands: Vec<String>,
+    /// Normalized `host:container[:mode]` bind mounts exposed while running prepare commands.
     pub mounts: Vec<String>,
+    /// Resolved `KEY=VALUE` environment variables passed to prepare commands.
     pub env: Vec<(String, String)>,
+    /// Whether prepare commands run with container root privileges.
     pub root: bool,
+    /// Forces prepared-image rebuild instead of cache reuse when mounted host
+    /// inputs cannot be content-fingerprinted; initialized to
+    /// `!mounts.is_empty()` by the planner and cleared by `runtime_plan` once
+    /// all `mounts` have verified local content digests.
     pub force_rebuild: bool,
 }
 

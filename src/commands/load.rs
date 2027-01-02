@@ -639,7 +639,7 @@ pub(crate) fn load_runtime_plan_from_path(path: &Path) -> Result<RuntimePlan> {
 /// Do not open local images or recursively fingerprint preparation mounts.
 /// Keep this projection out of rendering, cache inspection and execution.
 pub(crate) fn analysis_plan(plan: &Plan) -> RuntimePlan {
-    crate::runtime_plan::build_runtime_plan_with_fingerprinter(plan, |_| String::new())
+    crate::runtime_plan::build_runtime_plan_without_io(plan)
 }
 
 pub(crate) fn load_plan_with_provenance(

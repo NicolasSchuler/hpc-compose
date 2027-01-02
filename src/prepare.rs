@@ -14,7 +14,7 @@ use crate::runtime_plan::{
     RuntimePlan, base_image_cache_key, base_image_path_for_backend, prepared_image_cache_key,
 };
 #[cfg(test)]
-use crate::runtime_plan::{RuntimeService, base_image_path, build_runtime_plan};
+use crate::runtime_plan::{RuntimeService, build_runtime_plan};
 use crate::signing::{
     CosignVerifyOptions, LoadedTrustAnchor, container_signature_path, load_trust_anchor,
     verify_container_file_sshsig, verify_oci_image, verify_sif_image,
