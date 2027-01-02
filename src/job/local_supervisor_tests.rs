@@ -224,32 +224,67 @@ fn local_supervisor_spawns_signals_and_records_silent_exit_cancellation() {
 #[cfg(unix)]
 #[test]
 fn local_supervisor_preserves_self_recorded_terminal_state_and_handles_slow_exit() {
+    struct ChildGuard(Option<std::process::Child>);
+    impl ChildGuard {
+        fn id(&self) -> u32 {
+            self.0.as_ref().expect("child active").id()
+        }
+        fn wait(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.wait();
+            }
+        }
+    }
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    let wait_for_ready = |sentinel: &Path| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !sentinel.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for supervisor trap sentinel {}",
+                sentinel.display()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+
     // 1. Supervisor traps SIGTERM, writes its own COMPLETED state.json, and exits:
     //    `record_cancellation_if_supervisor_exited_silently` must NOT overwrite COMPLETED.
-    let (_tmpdir, record, _plan, archived) = local_record_with_archived_script("exit 0\n");
+    let (tmpdir, record, _plan, archived) = local_record_with_archived_script("exit 0\n");
     let state_path = state_path_for_record(&record);
     let tmp_state = state_path.with_extension("json.tmp");
+    let ready_trap = tmpdir.path().join("trap.ready");
     fs::create_dir_all(state_path.parent().expect("state dir")).expect("mkdir");
     let trap_script = format!(
-        "#!/bin/bash\non_term() {{\n  printf '%s\\n' '{{\"job_status\":\"COMPLETED\",\"job_exit_code\":0}}' > \"{}\"\n  mv \"{}\" \"{}\"\n  exit 0\n}}\ntrap on_term TERM\nwhile :; do sleep 0.05; done\n",
+        "#!/bin/bash\non_term() {{\n  printf '%s\\n' '{{\"job_status\":\"COMPLETED\",\"job_exit_code\":0}}' > \"{}\"\n  mv \"{}\" \"{}\"\n  exit 0\n}}\ntrap on_term TERM\nprintf ready > \"{}\"\nwhile :; do sleep 0.5 & wait $!; done\n",
         tmp_state.display(),
         tmp_state.display(),
-        state_path.display()
+        state_path.display(),
+        ready_trap.display()
     );
     fs::write(&archived, trap_script).expect("write trap script");
-    let mut trapping = Command::new("bash")
-        .arg(&archived)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn trapping");
-    // Wait briefly for bash to install its trap before signalling.
-    thread::sleep(Duration::from_millis(80));
+    let mut trapping = ChildGuard(Some(
+        Command::new("bash")
+            .arg(&archived)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn trapping"),
+    ));
+    wait_for_ready(&ready_trap);
     write_running_state(&record, trapping.id());
     let signalled = stop_local_supervisor(&record, true);
-    let _ = trapping.wait();
     assert!(signalled.expect("signalled trapping"));
+    trapping.wait();
     let loaded = try_load_runtime_state(&record)
         .expect("load state")
         .expect("present");
@@ -257,24 +292,28 @@ fn local_supervisor_preserves_self_recorded_terminal_state_and_handles_slow_exit
 
     // 2. Supervisor ignores SIGTERM beyond the settle window -> returns Ok(true) without
     //    forging CANCELLED while process is still alive; kill_pid succeeds directly.
-    let (_tmpdir2, record2, _plan2, archived2) = local_record_with_archived_script(
-        "#!/bin/bash\ntrap '' TERM\nwhile :; do sleep 0.1; done\n",
+    let (tmpdir2, record2, _plan2, archived2) = local_record_with_archived_script("exit 0\n");
+    let ready_stubborn = tmpdir2.path().join("stubborn.ready");
+    let stubborn_script = format!(
+        "#!/bin/bash\ntrap '' TERM\nprintf ready > \"{}\"\nwhile :; do sleep 0.5 & wait $!; done\n",
+        ready_stubborn.display()
     );
-    let mut stubborn = Command::new("bash")
-        .arg(&archived2)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn stubborn");
-    thread::sleep(Duration::from_millis(80));
+    fs::write(&archived2, stubborn_script).expect("write stubborn script");
+    let stubborn = ChildGuard(Some(
+        Command::new("bash")
+            .arg(&archived2)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn stubborn"),
+    ));
+    wait_for_ready(&ready_stubborn);
     write_running_state(&record2, stubborn.id());
     let signalled2 = stop_local_supervisor(&record2, true).expect("stop stubborn");
     assert!(signalled2);
     assert!(!local_runtime_state_is_terminal(&record2).expect("still non-terminal while alive"));
     kill_pid(stubborn.id()).expect("kill_pid delivers signal to live pid");
-    let _ = stubborn.kill();
-    let _ = stubborn.wait();
 }
 
 #[test]
