@@ -595,28 +595,24 @@ bootstrap-docs-tools: (_require-tools "cargo" "npm")
     cargo install typos-cli --locked --version "{{TYPOS_VERSION}}"
     npm install --global "pa11y-ci@{{PA11Y_CI_VERSION}}" "markdownlint-cli2@{{MARKDOWNLINT_CLI2_VERSION}}"
 
-# Bump the project version in Cargo.toml, companion Cargo.toml manifests, and
-# CITATION.cff (including date-released), refresh lockfiles, and regenerate man
-# pages and agent assets.
-# Finish by hand (release-metadata guards check these too): update the README
-# citation version field, .zenodo.json, codemeta.json, and add a CHANGELOG
-# section for the new version.
-# Usage: just bump-version 0.4.0
+# Bump the project version atomically across Cargo manifests, citation/metadata
+# files, skill metadata, and docs, refresh lockfiles, and regenerate man pages
+# and agent assets. Finish by hand: add a CHANGELOG section for the new version
+# (Formula/hpc-compose.rb and .github/latest-published-release update after the
+# GitHub release publishes).
+# Usage: just bump-version 0.5.5
 [group('maintenance')]
-[doc('Bump version across Cargo manifests and CITATION.cff, refresh lockfiles and assets')]
+[doc('Bump version across manifests, citation/metadata, and docs; refresh lockfiles and assets')]
 bump-version VERSION:
-    sed -i.bak -E 's/^version = "[0-9]+\.[0-9]+\.[0-9]+"$/version = "{{VERSION}}"/' Cargo.toml && rm -f Cargo.toml.bak
-    sed -i.bak -E 's/^version = "[0-9]+\.[0-9]+\.[0-9]+"$/version = "{{VERSION}}"/' companions/hpc-compose-bar/Cargo.toml && rm -f companions/hpc-compose-bar/Cargo.toml.bak
-    sed -i.bak -E 's/^version = "[0-9]+\.[0-9]+\.[0-9]+"$/version = "{{VERSION}}"/' companions/hpc-compose-mcp/Cargo.toml && rm -f companions/hpc-compose-mcp/Cargo.toml.bak
-    sed -i.bak -E 's/^version: "[0-9]+\.[0-9]+\.[0-9]+"$/version: "{{VERSION}}"/' CITATION.cff && rm -f CITATION.cff.bak
-    sed -i.bak -E "s/^date-released: \"[0-9]{4}-[0-9]{2}-[0-9]{2}\"$/date-released: \"$(date +%Y-%m-%d)\"/" CITATION.cff && rm -f CITATION.cff.bak
+    python3 scripts/bump_version.py "{{VERSION}}"
     cargo update --workspace --offline
     cargo update --manifest-path companions/hpc-compose-bar/Cargo.toml --workspace --offline
     cargo update --manifest-path companions/hpc-compose-mcp/Cargo.toml --workspace --offline
+    cargo update --manifest-path fuzz/Cargo.toml --workspace --offline
     cargo run --locked --features manpage-bin --bin gen-manpages
     python3 scripts/generate_agent_assets.py
-    @echo "Bumped Cargo.toml, companion manifests, and CITATION.cff to {{VERSION}}, refreshed lockfiles, and regenerated man pages + agent assets."
-    @echo "Now update the README citation version field, .zenodo.json, codemeta.json, and add a CHANGELOG entry for {{VERSION}}."
+    @echo "Bumped manifests, citation/metadata, docs, and lockfiles to {{VERSION}}, and regenerated man pages + agent assets."
+    @echo "Now add a CHANGELOG entry for {{VERSION}}."
 
 [group('maintenance')]
 [doc('Remove Cargo/Swift build targets and coverage files (keeps .tmp/ and .hpc-compose/)')]

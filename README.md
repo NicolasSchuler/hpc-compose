@@ -63,7 +63,7 @@ Download the Redis example into a new folder:
 
 ```bash
 mkdir redis-demo && cd redis-demo
-curl -fsSLo compose.yaml https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/v0.5.3/examples/app-redis-worker.yaml
+curl -fsSLo compose.yaml https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/v0.5.4/examples/app-redis-worker.yaml
 ```
 
 Then preview it:

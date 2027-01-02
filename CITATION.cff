@@ -20,6 +20,6 @@ authors:
     affiliation: "Karlsruhe Institute of Technology (KIT)"
 version: "0.5.4"
 doi: "10.5281/zenodo.25294788"
-date-released: 2026-12-19
+date-released: 2026-12-23
 url: "https://github.com/NicolasSchuler/hpc-compose"
 repository-code: "https://github.com/NicolasSchuler/hpc-compose"

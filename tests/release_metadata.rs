@@ -285,18 +285,106 @@ fn release_metadata_matches_cargo_package_version() {
         citation.contains(&format!("version: \"{version}\"")),
         "CITATION.cff version should match Cargo.toml version {version}"
     );
+    let unquoted_date_re =
+        regex::Regex::new(r"(?m)^date-released: \d{4}-\d{2}-\d{2}$").expect("compile date regex");
+    assert!(
+        unquoted_date_re.is_match(&citation),
+        "CITATION.cff date-released should be an unquoted ISO-8601 YYYY-MM-DD date"
+    );
+
+    for json_file in ["codemeta.json", ".zenodo.json"] {
+        let doc: JsonValue = serde_json::from_str(
+            &fs::read_to_string(repo_root().join(json_file))
+                .unwrap_or_else(|e| panic!("read {json_file}: {e}")),
+        )
+        .unwrap_or_else(|e| panic!("parse {json_file}: {e}"));
+        assert_eq!(
+            doc["version"].as_str(),
+            Some(version.as_str()),
+            "{json_file} version should match Cargo.toml version {version}"
+        );
+    }
+
+    let skill_version = fs::read_to_string(repo_root().join("skills/hpc-compose/VERSION"))
+        .expect("read skills/hpc-compose/VERSION");
+    assert_eq!(
+        skill_version.trim(),
+        version,
+        "skills/hpc-compose/VERSION should match Cargo.toml version {version}"
+    );
+
+    for companion in ["hpc-compose-bar", "hpc-compose-mcp"] {
+        let manifest_path = repo_root()
+            .join("companions")
+            .join(companion)
+            .join("Cargo.toml");
+        let manifest = fs::read_to_string(&manifest_path)
+            .expect("read companion Cargo.toml")
+            .parse::<Table>()
+            .expect("parse companion Cargo.toml");
+        assert_eq!(
+            manifest["package"]["version"].as_str(),
+            Some(version.as_str()),
+            "{} version should match Cargo.toml version {version}",
+            manifest_path.display()
+        );
+    }
 
     let readme = fs::read_to_string(repo_root().join("README.md")).expect("read README.md");
     assert!(
         readme.contains(&format!("version = {{{version}}}")),
         "README citation snippet should match Cargo.toml version {version}"
     );
+    let expected_quickstart_url = format!(
+        "https://raw.githubusercontent.com/NicolasSchuler/hpc-compose/v{version}/examples/app-redis-worker.yaml"
+    );
+    assert!(
+        readme.contains(&expected_quickstart_url),
+        "README quickstart example URL should pin v{version}"
+    );
+    let raw_url_re = regex::Regex::new(
+        r"https://raw\.githubusercontent\.com/NicolasSchuler/hpc-compose/v(\d+\.\d+\.\d+)/",
+    )
+    .expect("compile raw URL regex");
+    for caps in raw_url_re.captures_iter(&readme) {
+        assert_eq!(
+            &caps[1], version,
+            "README.md raw GitHub example URL should not lag behind Cargo.toml version {version}"
+        );
+    }
+
+    let install_guide = fs::read_to_string(repo_root().join("docs/src/installation.md"))
+        .expect("read docs/src/installation.md");
+    assert!(
+        install_guide.contains(&format!("substitute your chosen tag for `v{version}`")),
+        "docs/src/installation.md pinned-release prose should reference v{version}"
+    );
+    let release_tag_re =
+        regex::Regex::new(r"(?m)^RELEASE_TAG=v(\d+\.\d+\.\d+)$").expect("compile tag regex");
+    let install_tags: Vec<String> = release_tag_re
+        .captures_iter(&install_guide)
+        .map(|caps| caps[1].to_string())
+        .collect();
+    assert!(
+        !install_tags.is_empty(),
+        "docs/src/installation.md should include RELEASE_TAG=v{version} examples"
+    );
+    for tag in install_tags {
+        assert_eq!(
+            tag, version,
+            "docs/src/installation.md RELEASE_TAG should match Cargo.toml version {version}"
+        );
+    }
 
     let manual =
         fs::read_to_string(repo_root().join("docs/theme/index.hbs")).expect("read manual template");
     assert!(
         manual.contains(&format!("{version} dev")),
         "the development manual should identify the source version {version}"
+    );
+    assert!(
+        manual.contains(&format!("<span>latest · </span>{version}")),
+        "the development manual badge should display version {version}"
     );
 
     let manpage = fs::read_to_string(repo_root().join("man/man1/hpc-compose.1"))
