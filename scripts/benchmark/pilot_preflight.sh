@@ -60,26 +60,9 @@ mkdir -p "$out_dir"
 printf '==> Benchmark pilot pre-check output: %s\n' "$out_dir"
 
 if (( dry_run == 1 )); then
-  python3 - "$out_dir/pilot_report.json" "$hpc_bin" <<'PY'
-import json, sys
-from pathlib import Path
-
-report = {
-    "mode": "dry_run",
-    "hpc_compose_bin": sys.argv[2],
-    "checks": {
-        "persistence_mode": {"status": "dry_run", "note": "Run on lab-gpu-server; enable via sudo nvidia-smi -pm 1"},
-        "rapl_access": {"status": "dry_run", "note": "Verify read access to /sys/class/powercap/intel-rapl:0/energy_uj"},
-        "acct_gather_energy_gpu": {"status": "dry_run", "note": "Verify pacman -Ql slurm-llnl | grep acct_gather_energy"},
-        "nvml_1hz_cadence": {"status": "dry_run", "note": "Verify scripts/eval_baselines.py nvml-ref --duration 15"},
-        "sampler_tick_gate": {"status": "dry_run", "recommended_interval_arms": ["1s_or_2s_pending_pilot", "5s", "30s"]},
-        "vllm_phase_eval_smoke": {"status": "dry_run", "spec": "scripts/benchmark/specs/vllm-phase-eval.yaml"},
-        "apptainer_portability_smoke": {"status": "dry_run", "spec": "scripts/benchmark/specs/apptainer-overlay.yaml"},
-    },
-}
-Path(sys.argv[1]).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-print(json.dumps(report, indent=2))
-PY
+  python3 "$repo_root/scripts/benchmark/pilot_report.py" dry-run \
+    --out "$out_dir/pilot_report.json" \
+    --hpc-bin "$hpc_bin"
   exit 0
 fi
 
@@ -151,7 +134,7 @@ now_ns() {
   if [[ "$raw" =~ ^[0-9]+$ ]]; then
     printf '%s\n' "$raw"
   else
-    python3 -c 'import time; print(time.monotonic_ns())'
+    python3 "$repo_root/scripts/benchmark/pilot_report.py" now-ns
   fi
 }
 
@@ -202,18 +185,14 @@ run_smoke_spec() {
       status="job_id_parse_failed"
     fi
   fi
-  python3 -c '
-import json, sys
-payload = {
-    "label": sys.argv[1],
-    "spec": sys.argv[2],
-    "status": sys.argv[3],
-    "job_id": sys.argv[4],
-    "final_state": sys.argv[5],
-    "stats_json": sys.argv[6],
-}
-print(json.dumps(payload))
-' "$label" "$spec_path" "$status" "$job_id" "$final_state" "$stats_json" >"$meta_out"
+  python3 "$repo_root/scripts/benchmark/pilot_report.py" write-smoke-meta \
+    --label "$label" \
+    --spec "$spec_path" \
+    --status "$status" \
+    --job-id "$job_id" \
+    --final-state "$final_state" \
+    --stats-json "$stats_json" \
+    --out "$meta_out"
 }
 
 if (( skip_workload == 0 )); then
@@ -227,189 +206,8 @@ fi
 
 hpc_ver="$("$hpc_bin" --version 2>/dev/null || echo unavailable)"
 
-python3 - "$out_dir" "$hpc_ver" "$nvml_status" "$repo_root" <<'PY'
-import datetime as dt
-import json, math, sys
-from pathlib import Path
-
-out_dir = Path(sys.argv[1])
-hpc_ver = sys.argv[2]
-nvml_status = sys.argv[3]
-repo_root = Path(sys.argv[4])
-
-def pct_linear(vals, p):
-    if not vals:
-        return None
-    s = sorted(float(v) for v in vals)
-    if len(s) == 1:
-        return round(s[0], 2)
-    rank = (p / 100.0) * (len(s) - 1)
-    lo, hi = int(math.floor(rank)), int(math.ceil(rank))
-    return round(s[lo] + (rank - lo) * (s[hi] - s[lo]), 2)
-
-gpu_lines = [l.strip() for l in (out_dir / "gpu_state.csv").read_text(encoding="utf-8").splitlines() if l.strip()]
-gpu_rows = [[col.strip().lower() for col in line.split(",")] for line in gpu_lines]
-persistence_enabled = bool(gpu_rows) and all(len(row) >= 4 and row[3] == "enabled" for row in gpu_rows)
-
-rapl_probe = {}
-if (out_dir / "rapl_probe.json").is_file():
-    try:
-        rapl_probe = json.loads((out_dir / "rapl_probe.json").read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        rapl_probe = {"available": False, "error": "invalid_json"}
-
-acct_lines = [l.strip() for l in (out_dir / "acct_gather_energy_files.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
-has_acct_gpu = any("acct_gather_energy_gpu" in l for l in acct_lines)
-scontrol_lines = [l.strip() for l in (out_dir / "scontrol_energy.txt").read_text(encoding="utf-8").splitlines() if l.strip()]
-acct_energy_cfg = None
-for line in scontrol_lines:
-    if line.lower().startswith("acctgatherenergytype"):
-        parts = line.split("=", 1)
-        if len(parts) == 2:
-            acct_energy_cfg = parts[1].strip()
-acct_gpu_configured = bool(acct_energy_cfg and "gpu" in acct_energy_cfg.lower())
-
-nvml_sum = {"status": nvml_status}
-if nvml_status == "ok" and (out_dir / "nvml_cadence_summary.json").is_file():
-    nvml_sum = {"status": "ok", **json.loads((out_dir / "nvml_cadence_summary.json").read_text(encoding="utf-8"))}
-
-ticks_ms = [
-    int(l.strip())
-    for l in (out_dir / "sampler_tick_ms.txt").read_text(encoding="utf-8").splitlines()
-    if l.strip().isdigit()
-]
-
-def inspect_smoke(label):
-    meta_path = out_dir / f"{label}_meta.json"
-    if not meta_path.is_file():
-        return {"status": "skipped"}
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    stats_path = Path(meta.get("stats_json") or "")
-    out = {
-        "status": meta.get("status"),
-        "job_id": meta.get("job_id") or None,
-        "final_state": meta.get("final_state") or None,
-    }
-    if stats_path.is_file() and stats_path.stat().st_size > 0:
-        try:
-            st = json.loads(stats_path.read_text(encoding="utf-8"))
-            summary = st.get("summary") or {}
-            phases = st.get("phases") or {}
-            phase_rows = phases.get("phases") or []
-            cons = phases.get("conservation") or {}
-            out["wall_seconds"] = summary.get("wall_seconds")
-            out["coverage_ratio"] = summary.get("coverage_ratio")
-            out["conserved_within_tolerance"] = cons.get("conserved_within_tolerance")
-            out["phase_names"] = [r.get("name") for r in phase_rows]
-            out["sub_interval_phases"] = [r.get("name") for r in phase_rows if r.get("sub_interval")]
-            out["app_metrics_count"] = len(st.get("app_metrics") or [])
-        except json.JSONDecodeError:
-            out["stats_parse_error"] = True
-    # Measure actual in-job gpu.jsonl inter-sample cadence by resolving submit_dir from the job record.
-    jid = meta.get("job_id")
-    if jid:
-        specs_dir = repo_root / "scripts" / "benchmark" / "specs"
-        gpu_jsonl = None
-        for rec_path in (
-            specs_dir / ".hpc-compose" / "jobs" / f"{jid}.json",
-            Path.cwd() / ".hpc-compose" / "jobs" / f"{jid}.json",
-        ):
-            if rec_path.is_file():
-                try:
-                    rec = json.loads(rec_path.read_text(encoding="utf-8"))
-                    sdir = rec.get("submit_dir")
-                    if isinstance(sdir, str) and sdir:
-                        cand = Path(sdir) / ".hpc-compose" / str(jid) / "metrics" / "gpu.jsonl"
-                        if cand.is_file():
-                            gpu_jsonl = cand
-                            break
-                except (OSError, json.JSONDecodeError):
-                    pass
-        if gpu_jsonl is None:
-            for cand in (
-                Path.cwd() / ".hpc-compose" / str(jid) / "metrics" / "gpu.jsonl",
-                specs_dir / ".hpc-compose" / str(jid) / "metrics" / "gpu.jsonl",
-            ):
-                if cand.is_file():
-                    gpu_jsonl = cand
-                    break
-        if gpu_jsonl is not None and gpu_jsonl.is_file():
-            ts_vals = []
-            for line in gpu_jsonl.read_text(encoding="utf-8", errors="replace").splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    row = json.loads(line)
-                    raw_ts = row.get("sampled_at")
-                    if raw_ts:
-                        t = dt.datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00")).timestamp()
-                        ts_vals.append(t)
-                except Exception:
-                    continue
-            unique_ts = sorted(set(ts_vals))
-            dts = [b - a for a, b in zip(unique_ts, unique_ts[1:]) if b > a]
-            if dts:
-                out["in_job_gpu_dt_p50_s"] = pct_linear(dts, 50)
-                out["in_job_gpu_dt_p95_s"] = pct_linear(dts, 95)
-                out["in_job_gpu_dt_max_s"] = round(max(dts), 3)
-    return out
-
-vllm_smoke = inspect_smoke("vllm_phase_eval_smoke")
-apptainer_smoke = inspect_smoke("apptainer_portability_smoke")
-
-p50_ms = pct_linear(ticks_ms, 50)
-p95_ms = pct_linear(ticks_ms, 95)
-max_ms = max(ticks_ms) if ticks_ms else None
-# Conservatively require idle probe < 500ms p95 / < 700ms max (reserving headroom for in-job 8-CPU load
-# and full write_metrics_meta forks), plus require in-job smoke overshoot <= 1.0s if observed.
-in_job_ok = True
-if vllm_smoke.get("in_job_gpu_dt_p95_s") is not None:
-    in_job_ok = float(vllm_smoke["in_job_gpu_dt_p95_s"]) <= 6.0
-use_1s = (p95_ms is not None and p95_ms < 500.0) and (max_ms is not None and max_ms < 700.0) and in_job_ok
-recommended_arms = ["1s", "5s", "30s"] if use_1s else ["2s", "5s", "30s"]
-
-report = {
-    "mode": "live",
-    "hpc_compose_version": hpc_ver,
-    "checks": {
-        "persistence_mode": {
-            "pass": persistence_enabled,
-            "raw": gpu_lines,
-            "remediation": None if persistence_enabled else "Run: sudo nvidia-smi -pm 1",
-        },
-        "rapl_access": {
-            **rapl_probe,
-            "remediation": None if rapl_probe.get("available") else "Optional: grant read access via udev rule on /sys/class/powercap/intel-rapl:0/energy_uj (runner degrades gracefully if unavailable)",
-        },
-        "acct_gather_energy_gpu": {
-            "plugin_installed": has_acct_gpu,
-            "configured_in_slurm": acct_gpu_configured,
-            "slurm_config_value": acct_energy_cfg,
-            "available": has_acct_gpu and acct_gpu_configured,
-            "files": acct_lines,
-            "decision": (
-                "include_in_fidelity"
-                if (has_acct_gpu and acct_gpu_configured)
-                else "omit_unconfigured_acct_gather_energy_gpu"
-                if has_acct_gpu
-                else "omit_missing_acct_gather_energy_gpu_plugin"
-            ),
-        },
-        "nvml_1hz_cadence": nvml_sum,
-        "sampler_tick_gate": {
-            "samples": len(ticks_ms),
-            "idle_probe_p50_ms": p50_ms,
-            "idle_probe_p95_ms": p95_ms,
-            "idle_probe_max_ms": max_ms,
-            "in_job_smoke_p95_dt_s": vllm_smoke.get("in_job_gpu_dt_p95_s"),
-            "safe_for_1s_arm": use_1s,
-            "recommended_interval_arms": recommended_arms,
-        },
-        "vllm_phase_eval_smoke": vllm_smoke,
-        "apptainer_portability_smoke": apptainer_smoke,
-    },
-}
-report_path = out_dir / "pilot_report.json"
-report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-print(json.dumps(report, indent=2))
-PY
+python3 "$repo_root/scripts/benchmark/pilot_report.py" summarize \
+  --out-dir "$out_dir" \
+  --hpc-version "$hpc_ver" \
+  --nvml-status "$nvml_status" \
+  --repo-root "$repo_root"

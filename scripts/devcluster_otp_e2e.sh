@@ -231,17 +231,9 @@ sshd_before="$(sshd_log_lines)"
 remote_status_unauth="$work_dir/remote-status-unauth.json"
 "$bin" remote status --remote="$login" --format json >"$remote_status_unauth" \
   || fail "remote status (unauthenticated) failed"
-python3 - "$remote_status_unauth" "$login" <<'PY' || fail "remote status unauth JSON contract failed"
-import json, sys
-data = json.loads(open(sys.argv[1]).read())
-assert data["schema_version"] == 1, data
-assert len(data["sessions"]) == 1, data
-s = data["sessions"][0]
-assert s["login_host"] == sys.argv[2], s
-assert s["authenticated"] is False, s
-assert s["session_state"] == "auth_required", s
-assert s["freshness"] == "auth_required", s
-PY
+python3 "$repo_root/scripts/devcluster_case_assert.py" otp-remote-status-unauth \
+  "$remote_status_unauth" --login "$login" \
+  || fail "remote status unauth JSON contract failed"
 
 mux_settings="$work_dir/settings.toml"
 cat >"$mux_settings" <<TOML
@@ -252,17 +244,8 @@ TOML
 mux_poll_out="$work_dir/mux-poll.json"
 "$bin" jobs list --settings-file "$mux_settings" --all-profiles --mux-only --format json >"$mux_poll_out" \
   || fail "jobs list --all-profiles --mux-only failed"
-python3 - "$mux_poll_out" <<'PY' || fail "mux-only poll JSON contract failed"
-import json, sys
-data = json.loads(open(sys.argv[1]).read())
-assert data["schema_version"] == 1, data
-assert len(data["profile_results"]) == 1, data
-p = data["profile_results"][0]
-assert p["profile"] == "otp", p
-assert p["status"] == "unreachable", p
-assert p["reason_kind"] == "auth_required", p
-assert p["freshness"] == "auth_required", p
-PY
+python3 "$repo_root/scripts/devcluster_case_assert.py" otp-mux-poll "$mux_poll_out" \
+  || fail "mux-only poll JSON contract failed"
 
 bar_bin="$repo_root/companions/hpc-compose-bar/target/debug/hpc-compose-bar"
 if [[ -x "$bar_bin" ]]; then
@@ -283,13 +266,8 @@ TOML
   bar_unauth_json="$work_dir/bar-unauth.json"
   "$bar_bin" --config-dir "$bar_cfg" --state-dir "$bar_state" poll --json >"$bar_unauth_json" \
     || fail "hpc-compose-bar poll (unauthenticated) failed"
-  python3 - "$bar_unauth_json" <<'PY' || fail "hpc-compose-bar unauth snapshot contract failed"
-import json, sys
-data = json.loads(open(sys.argv[1]).read())
-assert data["schema_version"] == 1, data
-assert data["fleet_freshness"] == "auth_required", data
-assert data["sessions"][0]["freshness"] == "auth_required", data
-PY
+  python3 "$repo_root/scripts/devcluster_case_assert.py" otp-bar-unauth "$bar_unauth_json" \
+    || fail "hpc-compose-bar unauth snapshot contract failed"
 fi
 
 sshd_after="$(sshd_log_lines)"
@@ -374,17 +352,9 @@ reach_output="$work_dir/reach.json"
 reach_err="$work_dir/reach.err"
 "$bin" reach --remote="$login" app --port 8080 --job-id "$job2" --format json -f "$spec" >"$reach_output" 2>"$reach_err" \
   || { sed 's/^/    | /' "$reach_err" >&2; sed 's/^/    | /' "$reach_output" >&2; fail "reach --remote failed"; }
-python3 - "$reach_output" "$job2" "$ssh_ctl_dir" "$login" <<'PY' || fail "reach --remote JSON contract failed"
-import json, sys
-
-data = json.loads(open(sys.argv[1]).read())
-assert data["job_id"] == sys.argv[2], data
-assert data["login_host"] == sys.argv[4], data
-assert data["remote_port"] == 8080, data
-assert data.get("compute_node"), f"expected resolved compute_node: {data}"
-assert sys.argv[3] in data["ssh_command"], f"expected ControlPath in ssh_command: {data}"
-assert sys.argv[4] in data["ssh_command"], data
-PY
+python3 "$repo_root/scripts/devcluster_case_assert.py" otp-reach \
+  "$reach_output" --job-id "$job2" --ctl-dir "$ssh_ctl_dir" --login "$login" \
+  || fail "reach --remote JSON contract failed"
 assert_single_otp "command 7 (reach --remote --format json)"
 
 # Command 8: pull --remote --exported --format json -> execute emitted rsync -> sha256sum -c!
@@ -395,15 +365,8 @@ pulled_dir="$work_dir/pulled"
 mkdir -p "$pulled_dir"
 "$bin" pull --remote="$login" --exported --into "$pulled_dir" --job-id "$job2" --format json -f "$spec" >"$pull_output" 2>"$pull_err" \
   || { sed 's/^/    | /' "$pull_err" >&2; sed 's/^/    | /' "$pull_output" >&2; fail "pull --remote --exported failed"; }
-rsync_cmd="$(python3 - "$pull_output" "$job2" <<'PY'
-import json, sys
-data = json.loads(open(sys.argv[1]).read())
-assert data["job_id"] == sys.argv[2], data
-assert data.get("exported") is True, data
-assert data["files"] >= 1, data
-print(data["suggested_command"])
-PY
-)" || fail "pull --remote --exported JSON contract failed"
+rsync_cmd="$(python3 "$repo_root/scripts/devcluster_case_assert.py" otp-pull-exported \
+  "$pull_output" --job-id "$job2")" || fail "pull --remote --exported JSON contract failed"
 assert_single_otp "command 8a (pull --remote --exported --format json)"
 
 # Execute the EXACT suggested rsync command verbatim over the shared ControlMaster!
@@ -429,37 +392,22 @@ note "Command 9: remote status (authenticated), events --remote, and remote logo
 remote_status_auth="$work_dir/remote-status-auth.json"
 "$bin" remote status --remote="$login" --format json >"$remote_status_auth" \
   || fail "remote status (authenticated) failed"
-python3 - "$remote_status_auth" <<'PY' || fail "remote status auth JSON contract failed"
-import json, sys
-data = json.loads(open(sys.argv[1]).read())
-assert data["sessions"][0]["authenticated"] is True, data
-assert data["sessions"][0]["session_state"] == "authenticated", data
-PY
+python3 "$repo_root/scripts/devcluster_case_assert.py" otp-remote-status-auth "$remote_status_auth" \
+  || fail "remote status auth JSON contract failed"
 assert_single_otp "command 9a (remote status authenticated)"
 
 events_output="$work_dir/events.json"
 "$bin" events --remote="$login" -f "$spec" --job-id "$job2" --format json >"$events_output" \
   || fail "events --remote failed"
-python3 - "$events_output" "$job2" <<'PY' || fail "events --remote JSON contract failed"
-import json, sys
-data = json.loads(open(sys.argv[1]).read())
-assert data["schema_version"] == 1, data
-assert data["job_id"] == sys.argv[2], data
-assert data["present"] is True, data
-kinds = [e["kind"] for e in data["events"]]
-assert "job.started" in kinds and "job.finished" in kinds, kinds
-PY
+python3 "$repo_root/scripts/devcluster_case_assert.py" otp-events "$events_output" --job-id "$job2" \
+  || fail "events --remote JSON contract failed"
 assert_single_otp "command 9b (events --remote)"
 
 logout_output="$work_dir/logout.json"
 "$bin" remote logout --remote="$login" --format json >"$logout_output" \
   || fail "remote logout failed"
-python3 - "$logout_output" <<'PY' || fail "remote logout JSON contract failed"
-import json, sys
-data = json.loads(open(sys.argv[1]).read())
-assert data["schema_version"] == 1, data
-assert data["sessions"][0]["closed"] is True, data
-PY
+python3 "$repo_root/scripts/devcluster_case_assert.py" otp-logout "$logout_output" \
+  || fail "remote logout JSON contract failed"
 [[ ! -S "$control_socket" ]] || fail "ControlMaster socket still exists after remote logout"
 assert_single_otp "command 9c (remote logout)"
 

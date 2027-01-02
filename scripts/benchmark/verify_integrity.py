@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,26 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+
+LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "raw_gpu_uuid",
+        re.compile(r"GPU-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"),
+    ),
+    (
+        "raw_linux_home",
+        re.compile(r"/home/(?!researcher\b|user\b|ubuntu\b|hpc\b|runner\b)[a-z][a-z0-9._-]{1,31}"),
+    ),
+    (
+        "raw_macos_home",
+        re.compile(r"/Users/(?!researcher\b|user\b)[A-Za-z][A-Za-z0-9._-]{1,31}"),
+    ),
+    (
+        "raw_lab_workstation",
+        re.compile(r"\b(?:[a-z][0-9]{2}pc[0-9]+|[a-z]{2,4}-ws-[0-9]+)\b"),
+    ),
+)
+LEAK_SKIP_SUFFIXES = frozenset({".png", ".pdf", ".gz", ".tar", ".sshsig"})
 
 
 def _sha256_file(path: Path) -> str:
@@ -653,6 +674,106 @@ def run_canary_and_tamper_audit(hpc_compose_bin: Path) -> dict[str, Any]:
     }
 
 
+def verify_sha256_manifest(
+    base_dir: Path,
+    manifest_file: Path,
+    *,
+    extract_root: Path | None = None,
+) -> int:
+    checked = 0
+    for raw in manifest_file.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        expected, rel = line.split(None, 1)
+        rel = rel.strip().removeprefix("./")
+        if extract_root is not None and rel.startswith("archive/"):
+            target = extract_root / rel
+        else:
+            target = base_dir / rel
+        if not target.is_file():
+            raise RuntimeError(f"MISSING: {rel} (looked at {target})")
+        actual = _sha256_file(target)
+        if actual != expected.lower():
+            raise RuntimeError(f"MISMATCH: {rel} expected={expected} actual={actual}")
+        checked += 1
+    return checked
+
+
+def tamper_last_byte(path: Path) -> None:
+    data = bytearray(path.read_bytes())
+    if not data:
+        raise RuntimeError(f"cannot tamper empty file: {path}")
+    data[-1] ^= 0x01
+    path.write_bytes(bytes(data))
+
+
+def check_offline_replay(job205_path: Path, job194_path: Path, diff_path: Path) -> int:
+    j205 = json.loads(job205_path.read_text(encoding="utf-8"))
+    j194 = json.loads(job194_path.read_text(encoding="utf-8"))
+    diff = json.loads(diff_path.read_text(encoding="utf-8"))
+
+    phases_obj = j205.get("phases") or {}
+    phases_list = phases_obj.get("phases") if isinstance(phases_obj, dict) else phases_obj
+    if not (isinstance(phases_list, list) and len(phases_list) >= 3):
+        raise RuntimeError(
+            f"expected phase breakdown on Job 205, got keys={list(j205.keys())}"
+        )
+    j194_txt = json.dumps(j194)
+    if "lower_bound" not in j194_txt and "outage_excluded" not in j194_txt:
+        raise RuntimeError("expected outage-honest disclosure on Job 194")
+    if len(diff.get("runs", [])) != 2:
+        raise RuntimeError(f"expected 2 runs in diff, got keys={list(diff.keys())}")
+    return len(phases_list)
+
+
+def check_schemas(
+    schema_dir: Path,
+    policy_path: Path,
+    *,
+    expect_outputs: int | None = None,
+    min_outputs: int | None = None,
+) -> int:
+    outputs = sorted((schema_dir / "outputs").glob("*.json"))
+    if expect_outputs is not None and len(outputs) != expect_outputs:
+        raise RuntimeError(f"expected {expect_outputs} output schemas, found {len(outputs)}")
+    if min_outputs is not None and len(outputs) < min_outputs:
+        raise RuntimeError(f"expected at least {min_outputs} output schemas, found {len(outputs)}")
+    for path in outputs + [
+        policy_path,
+        schema_dir / "design-tokens.json",
+        schema_dir / "hpc-compose.schema.json",
+        schema_dir / "hpc-compose-settings.schema.json",
+        schema_dir / "annotations.schema.json",
+    ]:
+        json.loads(path.read_text(encoding="utf-8"))
+    return len(outputs)
+
+
+def scan_for_leaks(paths: Sequence[Path]) -> list[str]:
+    hits: list[str] = []
+    for root in paths:
+        files = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file())
+        for path in files:
+            if path.suffix in LEAK_SKIP_SUFFIXES:
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            for label, pat in LEAK_PATTERNS:
+                if pat.search(text):
+                    hits.append(f"{label} in {path}")
+    return hits
+
+
+def check_drill_report(report_path: Path, *, expect_drills: int = 5) -> dict[str, Any]:
+    doc = json.loads(report_path.read_text(encoding="utf-8"))
+    if doc.get("all_passed") is not True:
+        raise RuntimeError(f"expected all_passed == true: {doc}")
+    drills = doc.get("drills") or []
+    if len(drills) != expect_drills:
+        raise RuntimeError(f"expected {expect_drills} drills, got {len(drills)}")
+    return doc
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="RO-Crate 0.5 & redaction-canary integrity verifier")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -660,10 +781,39 @@ def _build_parser() -> argparse.ArgumentParser:
     rc = sub.add_parser("validate-ro-crate", help="Validate Workflow Run RO-Crate 0.5 bundle & SHA256SUMS")
     rc.add_argument("bundle_dir", type=Path)
     rc.add_argument("--out", type=Path, default=None)
+    rc.add_argument("--expect-file-hashes", type=int, default=None)
+    rc.add_argument("--print-summary", action="store_true")
 
     ca = sub.add_parser("canary-audit", help="Run 15-canary redaction, boundary, tamper & spec-drift audit")
     ca.add_argument("--hpc-compose-bin", type=Path, default=Path("hpc-compose"))
     ca.add_argument("--out", type=Path, default=None)
+    ca.add_argument("--print-summary", action="store_true")
+
+    vm = sub.add_parser("verify-manifest", help="Verify SHA-256 manifest entries against disk")
+    vm.add_argument("--base-dir", type=Path, required=True)
+    vm.add_argument("--manifest", type=Path, required=True)
+    vm.add_argument("--extract-root", type=Path, default=None)
+
+    tb = sub.add_parser("tamper-byte", help="Flip one bit in the last byte of a file for tamper testing")
+    tb.add_argument("path", type=Path)
+
+    rep = sub.add_parser("check-offline-replay", help="Assert offline --archive-root stats and diff outputs")
+    rep.add_argument("--job205", type=Path, required=True)
+    rep.add_argument("--job194", type=Path, required=True)
+    rep.add_argument("--diff", type=Path, required=True)
+
+    cs = sub.add_parser("check-schemas", help="Parse all versioned output schemas and core schema/policy files")
+    cs.add_argument("--schema-dir", type=Path, required=True)
+    cs.add_argument("--policy-file", type=Path, required=True)
+    cs.add_argument("--expect-outputs", type=int, default=None)
+    cs.add_argument("--min-outputs", type=int, default=None)
+
+    sl = sub.add_parser("scan-leaks", help="Scan files/directories for unredacted GPU UUIDs, homes, or hosts")
+    sl.add_argument("paths", type=Path, nargs="+")
+
+    dr = sub.add_parser("check-drill-report", help="Assert a structured live dev-cluster drill report passed")
+    dr.add_argument("path", type=Path)
+    dr.add_argument("--expect-drills", type=int, default=5)
     return parser
 
 
@@ -675,28 +825,113 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.out is not None:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(rendered, encoding="utf-8")
-        else:
+        elif not args.print_summary:
             sys.stdout.write(rendered)
-        return 0 if res["valid"] else 1
+        valid = bool(res["valid"])
+        if args.expect_file_hashes is not None and res.get("file_hashes_verified", 0) != args.expect_file_hashes:
+            print(
+                f"expected {args.expect_file_hashes} verified file hashes, got {res.get('file_hashes_verified')}",
+                file=sys.stderr,
+            )
+            return 1
+        if valid and args.print_summary:
+            print(
+                f"PASS: RO-Crate 1.1 (Process Run Crate 0.5) valid={res['valid']} "
+                f"file_hashes_verified={res['file_hashes_verified']}/{res['file_entities_checked']} "
+                f"warnings={len(res.get('warnings', []))}"
+            )
+        return 0 if valid else 1
     if args.cmd == "canary-audit":
         res = run_canary_and_tamper_audit(args.hpc_compose_bin)
         rendered = json.dumps(res, indent=2) + "\n"
         if args.out is not None:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(rendered, encoding="utf-8")
-        else:
+        elif not args.print_summary:
             sys.stdout.write(rendered)
+        boundaries = res["documented_boundaries"]
+        b_ok = int(bool(boundaries["short_env_value_lt8_preserved"])) + int(
+            bool(boundaries["opt_in_include_artifacts_preserved"])
+        )
         ok = (
             res["verify_clean_passed"]
             and res["ro_crate_valid"]
             and res["required_files_present"]
             and res["in_policy_detected"] == res["in_policy_injected"]
-            and res["documented_boundaries"]["short_env_value_lt8_preserved"]
-            and res["documented_boundaries"]["opt_in_include_artifacts_preserved"]
+            and b_ok == 2
             and res["one_byte_tamper_rejected"]
             and res["single_field_spec_drift_detected"]
         )
+        if ok and args.print_summary:
+            print(
+                f"PASS: canaries={res['in_policy_detected']}/{res['in_policy_injected']} "
+                f"boundaries={b_ok}/2 "
+                f"tamper_rejected={res['one_byte_tamper_rejected']} "
+                f"drift_detected={res['single_field_spec_drift_detected']}"
+            )
         return 0 if ok else 1
+    if args.cmd == "verify-manifest":
+        try:
+            checked = verify_sha256_manifest(
+                args.base_dir, args.manifest, extract_root=args.extract_root
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(f"verified {checked} SHA-256 entries in {args.manifest.name}")
+        return 0
+    if args.cmd == "tamper-byte":
+        try:
+            tamper_last_byte(args.path)
+        except (OSError, RuntimeError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        return 0
+    if args.cmd == "check-offline-replay":
+        try:
+            phase_count = check_offline_replay(args.job205, args.job194, args.diff)
+        except (OSError, RuntimeError, json.JSONDecodeError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(
+            f"PASS: offline --archive-root replay verified "
+            f"(Job 205: {phase_count} phases; Job 194 blackout lower_bound; 2-way phase diff)"
+        )
+        return 0
+    if args.cmd == "check-schemas":
+        try:
+            count = check_schemas(
+                args.schema_dir,
+                args.policy_file,
+                expect_outputs=args.expect_outputs,
+                min_outputs=args.min_outputs,
+            )
+        except (OSError, RuntimeError, json.JSONDecodeError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(f"PASS: parsed {count} output schemas + 5 core schema/policy files")
+        return 0
+    if args.cmd == "scan-leaks":
+        hits = scan_for_leaks(args.paths)
+        if hits:
+            print("ERROR: potential unredacted cluster/user identifier(s) detected:", file=sys.stderr)
+            for hit in hits[:20]:
+                print(f"  - {hit}", file=sys.stderr)
+            return 1
+        print("PASS: 0 raw GPU UUID, user home path, or workstation host leaks detected across bundle")
+        return 0
+    if args.cmd == "check-drill-report":
+        try:
+            doc = check_drill_report(args.path, expect_drills=args.expect_drills)
+        except (OSError, RuntimeError, json.JSONDecodeError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        drills = doc.get("drills") or []
+        print(
+            f"PASS: verified structured drill report ({len(drills)} drills, "
+            f"reps={doc.get('reps')}, all_passed={doc.get('all_passed')})"
+        )
+        return 0
     return 2
 
 

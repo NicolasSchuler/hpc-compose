@@ -84,7 +84,6 @@ inctr_root() { "$engine" exec "${DEVCLUSTER_USER_EXEC[@]}" "$container" "$@"; }
 # inctr CMD...: run inside the owned gitignored work dir so job runtime roots
 # (<submit_dir>/.hpc-compose/<jobid>) never pollute the repo root's `.hpc-compose/`.
 inctr() { "$engine" exec "${DEVCLUSTER_USER_EXEC[@]}" --workdir /workspace/.tmp/devcluster-e2e "$container" "$@"; }
-inctr_i() { "$engine" exec -i "${DEVCLUSTER_USER_EXEC[@]}" --workdir /workspace/.tmp/devcluster-e2e "$container" "$@"; }
 # asroot CMD...: administer the cluster from the login node (reservations).
 asroot() { "$engine" exec --user root "$container" "$@"; }
 # onnode NODE CMD...: administer compute node NODE as root.
@@ -99,14 +98,7 @@ tracked_job_root() {
   local rel="$1" jobid="$2" status_json
   status_json="$(inctr hpc-compose status -f "$rel" --job-id "$jobid" --format json 2>/dev/null)" \
     || return 1
-  python3 - "$status_json" <<'PY'
-import json, pathlib, sys
-data = json.loads(sys.argv[1])
-log_dir = data.get("log_dir") or ""
-if not log_dir:
-    sys.exit(1)
-print(pathlib.Path(log_dir).parent)
-PY
+  python3 "$repo_root/scripts/devcluster_case_assert.py" job-root - <<< "$status_json"
 }
 
 # Job ids submitted with --detach by the dedicated blocks below. The EXIT trap
@@ -166,11 +158,7 @@ debug_diagnosis() {
   local rel="$1" jobid="$2" json
   json="$(inctr hpc-compose debug -f "$rel" --job-id "$jobid" --format json 2>/dev/null)" \
     || return 1
-  python3 - "$json" <<'PY'
-import json, sys
-summary = json.loads(sys.argv[1])["summary"]
-print(f"{summary.get('scheduler_state') or ''}\t{summary.get('likely_cause') or ''}")
-PY
+  python3 "$repo_root/scripts/devcluster_case_assert.py" debug-diagnosis - <<< "$json"
 }
 
 # Polls until `debug` reports the wanted scheduler state with a likely cause
@@ -418,35 +406,8 @@ note "Multi-service complete_on, host.json, and stats --summary deep-check"
 multi_rel="/workspace/.tmp/devcluster-e2e/specs/multi-service.yaml"
 multi_job_root="$(tracked_job_root "$multi_rel" "$multi_jobid")" \
   || fail "could not resolve tracked job root for multi-service job $multi_jobid"
-multi_py_out="$(inctr_i python3 - "$multi_job_root" <<'PY'
-import json, pathlib, sys
-
-root = pathlib.Path(sys.argv[1])
-host = json.loads((root / "host.json").read_text())
-assert host.get("kernel"), f"host.json missing kernel: {host}"
-assert host.get("slurm_version"), f"host.json missing slurm_version: {host}"
-
-state = json.loads((root / "state.json").read_text())
-assert state.get("job_status") == "COMPLETED", f"expected COMPLETED state.json: {state}"
-services = {svc["service_name"]: svc for svc in state.get("services", [])}
-server = services["server"]
-assert server.get("started_at") is not None, f"server missing started_at: {server}"
-assert server.get("ready_at") is not None and server["ready_at"] >= server["started_at"], (
-    f"server ready_at ({server.get('ready_at')}) < started_at ({server.get('started_at')})"
-)
-assert server.get("stop_reason") == "completed_trigger", f"expected completed_trigger stop_reason: {server}"
-assert server.get("first_failure_exit_code") is None, f"unexpected server first_failure: {server}"
-
-metrics_dir = root / "metrics"
-meta = json.loads((metrics_dir / "meta.json").read_text())
-assert meta.get("collectors"), f"metrics/meta.json missing collectors: {meta}"
-cpu_rows = [json.loads(line) for line in (metrics_dir / "cpu.jsonl").read_text().splitlines() if line.strip()]
-assert len(cpu_rows) >= 2, f"expected >=2 cpu.jsonl samples, got {len(cpu_rows)}"
-cov_rows = [json.loads(line) for line in (metrics_dir / "coverage.jsonl").read_text().splitlines() if line.strip()]
-assert len(cov_rows) >= 1, f"expected >=1 coverage.jsonl row, got {len(cov_rows)}"
-print("3a-ok")
-PY
-)" || fail "multi-service state/host/metrics inspection failed for job $multi_jobid"
+multi_py_out="$(inctr python3 /workspace/scripts/devcluster_case_assert.py e2e-multi-service-dir "$multi_job_root")" \
+  || fail "multi-service state/host/metrics inspection failed for job $multi_jobid"
 grep -q '^3a-ok$' <<< "$multi_py_out" \
   || fail "multi-service container python check did not run (output: $multi_py_out)"
 pass "multi-service: host.json, ready_at, complete_on stop_reason, cpu.jsonl, coverage.jsonl verified"
@@ -455,19 +416,8 @@ multi_summary_err="$(mktemp)"
 multi_summary_json="$(inctr hpc-compose stats -f "$multi_rel" --job-id "$multi_jobid" --summary --format json 2>"$multi_summary_err")" \
   || { sed 's/^/    | /' "$multi_summary_err" >&2; rm -f "$multi_summary_err"; fail "stats --summary --format json failed for job $multi_jobid"; }
 rm -f "$multi_summary_err"
-python3 - "$multi_summary_json" <<'PY' || fail "stats --summary JSON assertions failed for job $multi_jobid"
-import json, sys
-
-data = json.loads(sys.argv[1])
-summary = data.get("summary") or {}
-host = data.get("host_facts") or {}
-assert host.get("kernel"), f"stats --summary missing host_facts.kernel: {host}"
-assert host.get("slurm_version"), f"stats --summary missing host_facts.slurm_version: {host}"
-obs = summary.get("observed_seconds")
-assert isinstance(obs, (int, float)) and obs > 0, f"expected observed_seconds > 0, got {summary}"
-cpu = summary.get("cpu_util_pct") or {}
-assert isinstance(cpu.get("mean"), (int, float)), f"expected numeric cpu_util_pct.mean, got {summary}"
-PY
+python3 "$repo_root/scripts/devcluster_case_assert.py" e2e-multi-service-summary - <<< "$multi_summary_json" \
+  || fail "stats --summary JSON assertions failed for job $multi_jobid"
 pass "multi-service: stats --summary reports numeric CPU utilization, observed_seconds > 0, and host_facts"
 
 # --- 3a'. multi-node placement and allocation-wide telemetry -----------------
@@ -479,12 +429,7 @@ mn_rel="/workspace/.tmp/devcluster-e2e/specs/multi-node.yaml"
 [[ -n "${multinode_jobid:-}" ]] || fail "multi-node job id was not captured by the generic loop"
 mn_status="$(inctr hpc-compose status -f "$mn_rel" --job-id "$multinode_jobid" --format json 2>/dev/null)" \
   || fail "multi-node: status --format json failed for job $multinode_jobid"
-mn_placement="$(python3 - "$mn_status" <<'PY'
-import json, sys
-nodes = {s["service_name"]: s.get("nodelist") for s in json.loads(sys.argv[1])["services"]}
-print(f"{nodes.get('server')} {nodes.get('client')}")
-PY
-)"
+mn_placement="$(python3 "$repo_root/scripts/devcluster_case_assert.py" e2e-multinode-placement - <<< "$mn_status")"
 case "$mn_placement" in
   "node1 node2"|"node2 node1") pass "status places server and client on different compute nodes ($mn_placement)" ;;
   *) fail "multi-node: expected server and client on node1/node2, one each; status says '$mn_placement'" ;;
@@ -492,15 +437,8 @@ esac
 mn_root="$(tracked_job_root "$mn_rel" "$multinode_jobid")" \
   || fail "multi-node: could not resolve the job root for job $multinode_jobid"
 mn_coverage="$(inctr cat "$mn_root/metrics/coverage.jsonl" 2>/dev/null || true)"
-python3 - "$mn_coverage" <<'PY' || fail "multi-node: no CPU sampler tick covered both nodes (coverage.jsonl)"
-import json, sys
-rows = [json.loads(line) for line in sys.argv[1].splitlines() if line.strip()]
-complete = [
-    row for row in rows
-    if row.get("collector") == "cpu" and row.get("expected_nodes") == 2 and row.get("observed_nodes") == 2
-]
-sys.exit(0 if complete else 1)
-PY
+python3 "$repo_root/scripts/devcluster_case_assert.py" e2e-multinode-coverage - <<< "$mn_coverage" \
+  || fail "multi-node: no CPU sampler tick covered both nodes (coverage.jsonl)"
 pass "the CPU sampler on the batch node collected from both nodes (coverage.jsonl: 2 of 2)"
 mn_stats="$(inctr hpc-compose stats -f "$mn_rel" --job-id "$multinode_jobid" 2>&1 || true)"
 if ! grep -q 'node1' <<< "$mn_stats" || ! grep -q 'node2' <<< "$mn_stats"; then
@@ -526,43 +464,21 @@ gpu_logs="$(inctr hpc-compose logs -f "$gpu_rel" --job-id "$gpu_jobid" 2>&1 || t
 grep -qF 'Slurm granted GPUs 0,1 on node2' <<< "$gpu_logs" \
   || { printf '%s\n' "$gpu_logs" | sed 's/^/    | /' >&2; fail "simulated GPU: the service did not see CUDA_VISIBLE_DEVICES=0,1"; }
 pass "simulated GPU: the service saw CUDA_VISIBLE_DEVICES=0,1"
-gpu_stats="$(inctr hpc-compose stats -f "$gpu_rel" --job-id "$gpu_jobid" --summary --format json 2>/dev/null)" \
+gpu_stats_file="$work_dir/gpu-stats.json"
+gpu_rows_file="$work_dir/gpu-rows.jsonl"
+gpu_proc_file="$work_dir/gpu-processes.jsonl"
+inctr hpc-compose stats -f "$gpu_rel" --job-id "$gpu_jobid" --summary --format json >"$gpu_stats_file" 2>/dev/null \
   || fail "simulated GPU: stats --summary --format json failed for job $gpu_jobid"
 gpu_root="$(tracked_job_root "$gpu_rel" "$gpu_jobid")" \
   || fail "simulated GPU: could not resolve the job root for job $gpu_jobid"
-gpu_rows="$(inctr cat "$gpu_root/metrics/gpu.jsonl" 2>/dev/null)" \
+inctr cat "$gpu_root/metrics/gpu.jsonl" >"$gpu_rows_file" 2>/dev/null \
   || fail "simulated GPU: the job recorded no gpu.jsonl"
-gpu_process_rows="$(inctr cat "$gpu_root/metrics/gpu_processes.jsonl" 2>/dev/null || true)"
-python3 - "$gpu_stats" "$gpu_rows" "$gpu_process_rows" <<'PY' || fail "simulated GPU: telemetry did not match what the stand-in reported"
-import json, sys
-
-stats = json.loads(sys.argv[1])
-rows = [json.loads(line) for line in sys.argv[2].splitlines() if line.strip()]
-processes = [json.loads(line) for line in sys.argv[3].splitlines() if line.strip()]
-
-# Host facts name both devices.
-facts = [gpu["name"] for gpu in stats["host_facts"]["gpus"]]
-assert facts == ["hpc-compose simulated GPU"] * 2, f"host facts: {facts}"
-
-# The snapshot counts each device of node2 once.
-nodes = stats["sampler"]["gpu"]["nodes"]
-assert [(node["node"], node["gpu_count"]) for node in nodes] == [("node2", 2)], f"gpu nodes: {nodes}"
-
-# The claimed GPU was sampled busy, the other never.
-assert {row["node"] for row in rows} == {"node2"}, "gpu rows from an unexpected node"
-busy = [row for row in rows if row["index"] == "0" and row["utilization_gpu"] == "85"]
-assert busy and all(row["memory_used_mib"] == "6144" for row in busy), "GPU 0 was never sampled as claimed"
-assert all(row["utilization_gpu"] == "0" for row in rows if row["index"] == "1"), "GPU 1 was sampled busy"
-claims = [row for row in processes if row["gpu_uuid"] == "GPU-SIMULATED-node2-0" and row["used_memory_mib"] == "6144"]
-assert claims, f"no process row for the claim on GPU 0: {processes}"
-
-# The summary derives peak memory and idle time from those samples.
-summary = stats["summary"]
-assert summary["peak_gpu_memory_mib"] == 6144, summary
-assert summary["gpu_util_pct"]["max"] == 42.5, summary["gpu_util_pct"]  # (85 + 0) / 2
-assert summary["idle_gpu_seconds"] > 0, summary
-print(f"idle GPU time {summary['idle_gpu_seconds']} s, peak memory {summary['peak_gpu_memory_mib']} MiB")
-PY
+inctr cat "$gpu_root/metrics/gpu_processes.jsonl" >"$gpu_proc_file" 2>/dev/null || : >"$gpu_proc_file"
+python3 "$repo_root/scripts/devcluster_case_assert.py" e2e-simulated-gpu \
+  --stats "$gpu_stats_file" \
+  --gpu-jsonl "$gpu_rows_file" \
+  --gpu-processes "$gpu_proc_file" \
+  || fail "simulated GPU: telemetry did not match what the stand-in reported"
 pass "simulated GPU: host facts, per-device samples, the process row and the summary agree with the stand-in"
 
 # --- 3a'''. degraded telemetry: a node stops answering the sampler -----------
@@ -606,49 +522,19 @@ wait_for_sacct_state "$dg_jobid" COMPLETED 90 \
 pass "job $dg_jobid COMPLETED despite the telemetry gap"
 dg_root="$(tracked_job_root "$mn_rel" "$dg_jobid")" \
   || fail "degraded drill: could not resolve the job root for job $dg_jobid"
-dg_coverage="$(inctr cat "$dg_root/metrics/coverage.jsonl" 2>/dev/null || true)"
-dg_meta="$(inctr cat "$dg_root/metrics/meta.json" 2>/dev/null || true)"
+dg_coverage_file="$work_dir/dg-coverage.jsonl"
+dg_meta_file="$work_dir/dg-meta.json"
+inctr cat "$dg_root/metrics/coverage.jsonl" >"$dg_coverage_file" 2>/dev/null || : >"$dg_coverage_file"
+inctr cat "$dg_root/metrics/meta.json" >"$dg_meta_file" 2>/dev/null || : >"$dg_meta_file"
 # The check prints the warning prefix `stats` must show for this run. A gap the
 # sampler has recovered from (its last three ticks saw every node) is reported
 # as TELEMETRY GAPS; a collector that is still incomplete on one of those ticks
 # is reported as TELEMETRY DEGRADED. The freeze ends well before the client
 # does, so TELEMETRY GAPS is the usual outcome; reading it off the recorded
 # ticks keeps the check exact when a slow host leaves fewer clean ticks.
-dg_stats_flag="$(python3 - "$dg_coverage" "$dg_meta" <<'PY'
-import json, sys
-rows = [json.loads(line) for line in sys.argv[1].splitlines() if line.strip()]
-cpu = [row for row in rows if row.get("collector") == "cpu"]
-gaps = [
-    row for row in cpu
-    if row.get("expected_nodes") == 2 and row.get("observed_nodes") == 1
-    and row.get("degraded") is True and row.get("reason") == "sampler_timeout"
-]
-if not gaps:
-    sys.exit("coverage.jsonl has no tick with 1 of 2 nodes and reason sampler_timeout")
-if not any(row.get("observed_nodes") == 2 for row in cpu):
-    sys.exit("coverage.jsonl has no complete tick; the sampler never saw both nodes")
-collectors = {c["name"]: c for c in json.loads(sys.argv[2])["collectors"]}
-coverage = collectors["cpu"].get("coverage") or {}
-if coverage.get("degraded") is not True or not coverage.get("degraded_ticks"):
-    sys.exit(f"meta.json does not keep the run marked as degraded: {coverage}")
-
-
-def incomplete(row):
-    expected = row.get("expected_nodes") or 0
-    observed = row.get("observed_nodes") or 0
-    scope_unknown = row.get("scope", "unknown") == "unknown"
-    return (
-        row.get("degraded") is True
-        or observed == 0
-        or observed < expected
-        or (scope_unknown and expected > 1)
-    )
-
-
-recovered = not any(incomplete(row) for row in cpu[-3:])
-print("TELEMETRY GAPS" if recovered else "TELEMETRY DEGRADED")
-PY
-)" || fail "degraded drill: the telemetry gap was not recorded as expected"
+dg_stats_flag="$(python3 "$repo_root/scripts/devcluster_case_assert.py" e2e-degraded-telemetry \
+  --coverage "$dg_coverage_file" \
+  --meta "$dg_meta_file")" || fail "degraded drill: the telemetry gap was not recorded as expected"
 case "$dg_stats_flag" in
   "TELEMETRY GAPS" | "TELEMETRY DEGRADED") ;;
   *) fail "degraded drill: could not tell from coverage.jsonl which telemetry warning to expect" ;;
@@ -674,22 +560,21 @@ offline_replay() {
   "$engine" exec "${DEVCLUSTER_USER_EXEC[@]}" --workdir /tmp "$container" \
     env -i PATH=/usr/local/bin HOME=/tmp hpc-compose "$@"
 }
-dg_live_summary="$(inctr hpc-compose stats -f "$mn_rel" --job-id "$dg_jobid" --summary --format json 2>/dev/null)" \
+dg_live_summary_file="$work_dir/dg-live-summary.json"
+bundle_export_file="$work_dir/bundle-export.json"
+bundle_verify_file="$work_dir/bundle-verify.json"
+replay_summary_file="$work_dir/replay-summary.json"
+inctr hpc-compose stats -f "$mn_rel" --job-id "$dg_jobid" --summary --format json >"$dg_live_summary_file" 2>/dev/null \
   || fail "bundle: stats --summary --format json failed for job $dg_jobid"
-bundle_export="$(inctr hpc-compose jobs export -f "$mn_rel" --job-id "$dg_jobid" --out "$bundle_dir" --format json 2>&1)" \
-  || { printf '%s\n' "$bundle_export" | sed 's/^/    | /' >&2; fail "bundle: jobs export failed for job $dg_jobid"; }
-bundle_verify="$(inctr hpc-compose jobs export --offline --verify "$bundle_dir" --format json 2>&1)" \
-  || { printf '%s\n' "$bundle_verify" | sed 's/^/    | /' >&2; fail "bundle: jobs export --verify rejected a bundle it had just written"; }
-python3 - "$bundle_export" "$bundle_verify" "$dg_jobid" <<'PY' || fail "bundle: export or verification did not report what was expected"
-import json, sys
-export, verify, job = json.loads(sys.argv[1]), json.loads(sys.argv[2])["verify"], sys.argv[3]
-receipt = export["export"]["receipt"]
-assert receipt["primary_job_id"] == job and receipt["replay_verified"] is True, receipt
-assert verify["verified"] is True and verify["jobs_replayed"] == [job], verify
-assert verify["files_verified"] == export["export"]["file_count"], (verify["files_verified"], export["export"]["file_count"])
-# Both compute nodes of the allocation were renamed.
-assert verify["redaction"]["hostnames_pseudonymized"] == 2, verify["redaction"]
-PY
+inctr hpc-compose jobs export -f "$mn_rel" --job-id "$dg_jobid" --out "$bundle_dir" --format json >"$bundle_export_file" 2>&1 \
+  || { sed 's/^/    | /' "$bundle_export_file" >&2; fail "bundle: jobs export failed for job $dg_jobid"; }
+inctr hpc-compose jobs export --offline --verify "$bundle_dir" --format json >"$bundle_verify_file" 2>&1 \
+  || { sed 's/^/    | /' "$bundle_verify_file" >&2; fail "bundle: jobs export --verify rejected a bundle it had just written"; }
+python3 "$repo_root/scripts/devcluster_case_assert.py" e2e-bundle-verify \
+  --export "$bundle_export_file" \
+  --verify "$bundle_verify_file" \
+  --job-id "$dg_jobid" \
+  || fail "bundle: export or verification did not report what was expected"
 pass "jobs export wrote a sealed bundle of job $dg_jobid; jobs export --verify accepts it"
 if inctr grep -rqE 'node[12]|researcher' "$bundle_dir"; then
   inctr grep -rlE 'node[12]|researcher' "$bundle_dir" | sed 's/^/    | /' >&2
@@ -701,15 +586,12 @@ inctr sh -c "rm -rf '$moved_bundle' && cp -R '$bundle_dir' '$moved_bundle'" \
 if inctr env -i PATH=/usr/local/bin sacct --version >/dev/null 2>&1; then
   fail "bundle: the replay environment still finds sacct; the offline check would prove nothing"
 fi
-replay_summary="$(offline_replay stats --offline --archive-root "$moved_bundle" --job-id "$dg_jobid" --summary --format json 2>&1)" \
-  || { printf '%s\n' "$replay_summary" | sed 's/^/    | /' >&2; fail "bundle: offline stats --summary failed on the moved bundle"; }
-python3 - "$dg_live_summary" "$replay_summary" <<'PY' || fail "bundle: the offline replay does not reproduce the live run summary"
-import json, sys
-live, replay = json.loads(sys.argv[1])["summary"], json.loads(sys.argv[2])["summary"]
-assert live == replay, f"live {live} != replayed {replay}"
-assert replay["uncovered_seconds"] > 0 and replay["coverage_ratio"] < 1, replay
-print(f"coverage {replay['coverage_ratio']}, {replay['uncovered_seconds']} s uncovered of {replay['observed_seconds'] + replay['uncovered_seconds']} s")
-PY
+offline_replay stats --offline --archive-root "$moved_bundle" --job-id "$dg_jobid" --summary --format json >"$replay_summary_file" 2>&1 \
+  || { sed 's/^/    | /' "$replay_summary_file" >&2; fail "bundle: offline stats --summary failed on the moved bundle"; }
+python3 "$repo_root/scripts/devcluster_case_assert.py" e2e-bundle-replay \
+  --live "$dg_live_summary_file" \
+  --replay "$replay_summary_file" \
+  || fail "bundle: the offline replay does not reproduce the live run summary"
 replay_stats="$(offline_replay stats --offline --archive-root "$moved_bundle" --job-id "$dg_jobid" 2>&1 || true)"
 if ! grep -qF -- "$dg_stats_flag" <<< "$replay_stats" || ! grep -q 'node-01' <<< "$replay_stats" || ! grep -q 'node-02' <<< "$replay_stats"; then
   printf '%s\n' "$replay_stats" | sed 's/^/    | /' >&2
@@ -926,11 +808,7 @@ policy_warnings() {
   local -a files=(-f "$policy_rel/base.yaml")
   [[ -z "$overlay" ]] || files+=(-f "$policy_rel/$overlay.yaml")
   json="$(inctr hpc-compose validate "${files[@]}" --format json 2>/dev/null)" || return 1
-  python3 - "$json" <<'PY'
-import json, sys
-for warning in json.loads(sys.argv[1]).get("cluster_warnings", []):
-    print(warning)
-PY
+  python3 "$repo_root/scripts/devcluster_case_assert.py" validate-cluster-warnings - <<< "$json"
 }
 policy_expect_warning() {
   local overlay="$1" want="$2" warnings

@@ -88,36 +88,16 @@ verify_sha256_manifest() {
   local base_dir="$1"
   local manifest_file="$2"
   local archive_extract_root="${3:-}"
-  python3 - "$base_dir" "$manifest_file" "$archive_extract_root" <<'PY'
-import hashlib, pathlib, sys
-base = pathlib.Path(sys.argv[1])
-manifest = pathlib.Path(sys.argv[2])
-extract_root = pathlib.Path(sys.argv[3]) if sys.argv[3] else None
-checked = 0
-for raw in manifest.read_text(encoding="utf-8").splitlines():
-    line = raw.strip()
-    if not line:
-        continue
-    expected, rel = line.split(None, 1)
-    rel = rel.strip().removeprefix("./")
-    if extract_root is not None and rel.startswith("archive/"):
-        target = extract_root / rel
-    else:
-        target = base / rel
-    if not target.is_file():
-        print(f"MISSING: {rel} (looked at {target})", file=sys.stderr)
-        sys.exit(1)
-    h = hashlib.sha256()
-    with target.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
-    actual = h.hexdigest()
-    if actual != expected.lower():
-        print(f"MISMATCH: {rel} expected={expected} actual={actual}", file=sys.stderr)
-        sys.exit(1)
-    checked += 1
-print(f"verified {checked} SHA-256 entries in {manifest.name}")
-PY
+  local -a args=(
+    "$REPO_ROOT/scripts/benchmark/verify_integrity.py"
+    verify-manifest
+    --base-dir "$base_dir"
+    --manifest "$manifest_file"
+  )
+  if [[ -n "$archive_extract_root" ]]; then
+    args+=(--extract-root "$archive_extract_root")
+  fi
+  python3 "${args[@]}"
 }
 
 step() {
@@ -163,28 +143,15 @@ run_offline() {
 
   step "3/9" "Run independent RO-Crate 1.1 (Process Run Crate 0.5) validator"
   python3 "$REPO_ROOT/scripts/benchmark/verify_integrity.py" validate-ro-crate \
-    "$archive_dir" --out "$tmp_dir/ro_crate_check.json"
-  python3 - "$tmp_dir/ro_crate_check.json" <<'PY'
-import json, pathlib, sys
-res = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-assert res.get("valid") is True, res
-assert res.get("file_hashes_verified", 0) == 764, res
-print(
-    f"PASS: RO-Crate 1.1 (Process Run Crate 0.5) valid={res['valid']} "
-    f"file_hashes_verified={res['file_hashes_verified']}/{res['file_entities_checked']} "
-    f"warnings={len(res.get('warnings', []))}"
-)
-PY
+    "$archive_dir" \
+    --out "$tmp_dir/ro_crate_check.json" \
+    --expect-file-hashes 764 \
+    --print-summary
 
   step "4/9" "Verify 1-byte tamper rejection on a temporary archive copy"
   cp -R "$archive_dir" "$tmp_dir/tampered_archive"
-  python3 - "$tmp_dir/tampered_archive/bundle-receipt.json" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-data = bytearray(p.read_bytes())
-data[-1] ^= 0x01
-p.write_bytes(bytes(data))
-PY
+  python3 "$REPO_ROOT/scripts/benchmark/verify_integrity.py" tamper-byte \
+    "$tmp_dir/tampered_archive/bundle-receipt.json"
   local rc=0
   "$bin" jobs export --verify "$tmp_dir/tampered_archive" >/dev/null 2>&1 || rc=$?
   if [[ "$rc" -ne 1 ]]; then
@@ -195,41 +162,18 @@ PY
 
   step "5/9" "Run live redaction-canary (15/15), boundary (2/2), tamper, and spec-drift audit"
   python3 "$REPO_ROOT/scripts/benchmark/verify_integrity.py" canary-audit \
-    --hpc-compose-bin "$bin" --out "$tmp_dir/canary_audit.json"
-  python3 - "$tmp_dir/canary_audit.json" <<'PY'
-import json, pathlib, sys
-res = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-assert res["in_policy_detected"] == 15 and res["in_policy_injected"] == 15, res
-b = res.get("documented_boundaries", {})
-b_ok = int(bool(b.get("short_env_value_lt8_preserved"))) + int(bool(b.get("opt_in_include_artifacts_preserved")))
-assert b_ok == 2, b
-assert res["one_byte_tamper_rejected"] is True, res
-assert res["single_field_spec_drift_detected"] is True, res
-print(
-    f"PASS: canaries={res['in_policy_detected']}/{res['in_policy_injected']} "
-    f"boundaries={b_ok}/2 "
-    f"tamper_rejected={res['one_byte_tamper_rejected']} "
-    f"drift_detected={res['single_field_spec_drift_detected']}"
-)
-PY
+    --hpc-compose-bin "$bin" \
+    --out "$tmp_dir/canary_audit.json" \
+    --print-summary
 
   step "6/9" "Verify read-only offline --archive-root replay (Job 205 phases, Job 194 blackout, N-way diff)"
   "$bin" stats --archive-root "$archive_dir" --job-id 205 --summary --by-phase --format json > "$tmp_dir/job205.json"
   "$bin" stats --archive-root "$archive_dir" --job-id 194 --summary --format json > "$tmp_dir/job194.json"
   "$bin" diff --archive-root "$archive_dir" --jobs 205,206 --by-phase --format json > "$tmp_dir/diff_205_206.json"
-  python3 - "$tmp_dir/job205.json" "$tmp_dir/job194.json" "$tmp_dir/diff_205_206.json" <<'PY'
-import json, pathlib, sys
-j205 = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-j194 = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
-diff = json.loads(pathlib.Path(sys.argv[3]).read_text(encoding="utf-8"))
-phases_obj = j205.get("phases") or {}
-phases_list = phases_obj.get("phases") if isinstance(phases_obj, dict) else phases_obj
-assert isinstance(phases_list, list) and len(phases_list) >= 3, f"expected phase breakdown on Job 205, got keys={list(j205.keys())}"
-j194_txt = json.dumps(j194)
-assert "lower_bound" in j194_txt or "outage_excluded" in j194_txt, "expected outage-honest disclosure on Job 194"
-assert len(diff.get("runs", [])) == 2, diff.keys()
-print(f"PASS: offline --archive-root replay verified (Job 205: {len(phases_list)} phases; Job 194 blackout lower_bound; 2-way phase diff)")
-PY
+  python3 "$REPO_ROOT/scripts/benchmark/verify_integrity.py" check-offline-replay \
+    --job205 "$tmp_dir/job205.json" \
+    --job194 "$tmp_dir/job194.json" \
+    --diff "$tmp_dir/diff_205_206.json"
 
   step "7/9" "Regenerate Tables 1-2, paper_macros.tex, and Figure 2 SVG offline and diff against expected/"
   mkdir -p "$tmp_dir/regen"
@@ -257,23 +201,11 @@ PY
   done
   echo "PASS: all 9 regenerated paper tables, macros, JSON, and SVG match expected/ byte-for-byte"
 
-  step "8/9" "Validate 53 versioned JSON output schemas, policy file, Listing 1, and Repurpose Exercise specs"
-  python3 - "$REPO_ROOT/schema" "$REPO_ROOT/agent-command-policy.json" <<'PY'
-import json, pathlib, sys
-schema_dir = pathlib.Path(sys.argv[1])
-policy_path = pathlib.Path(sys.argv[2])
-outputs = sorted((schema_dir / "outputs").glob("*.json"))
-assert len(outputs) == 53, f"expected 53 output schemas, found {len(outputs)}"
-for p in outputs + [
-    policy_path,
-    schema_dir / "design-tokens.json",
-    schema_dir / "hpc-compose.schema.json",
-    schema_dir / "hpc-compose-settings.schema.json",
-    schema_dir / "annotations.schema.json",
-]:
-    json.loads(p.read_text(encoding="utf-8"))
-print(f"PASS: parsed {len(outputs)} output schemas + 5 core schema/policy files")
-PY
+  step "8/9" "Validate versioned JSON output schemas, policy file, Listing 1, and Repurpose Exercise specs"
+  python3 "$REPO_ROOT/scripts/benchmark/verify_integrity.py" check-schemas \
+    --schema-dir "$REPO_ROOT/schema" \
+    --policy-file "$REPO_ROOT/agent-command-policy.json" \
+    --min-outputs 53
   local spec_file stem out_sbatch
   local sbatch_files=()
   for spec_file in "$SCRIPT_DIR"/specs/*.yaml; do
@@ -294,7 +226,7 @@ PY
   echo "PASS: all ${#sbatch_files[@]} artifact specs validate, lint, and render cleanly"
 
   step "9/9" "Scan extracted archive and artifact bundle for raw GPU UUIDs, user home paths, or workstation hosts"
-  python3 - \
+  python3 "$REPO_ROOT/scripts/benchmark/verify_integrity.py" scan-leaks \
     "$archive_dir" \
     "$SCRIPT_DIR/truth" \
     "$SCRIPT_DIR/campaign_manifest.json" \
@@ -304,35 +236,7 @@ PY
     "$SCRIPT_DIR/devcluster_extra_metrics.json" \
     "$SCRIPT_DIR/expected" \
     "$SCRIPT_DIR/specs" \
-    "$REPO_ROOT/schema" <<'PY'
-import pathlib, re, sys
-
-PATTERNS = [
-    ("raw_gpu_uuid", re.compile(r"GPU-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")),
-    ("raw_linux_home", re.compile(r"/home/(?!researcher\b|user\b|ubuntu\b|hpc\b|runner\b)[a-z][a-z0-9._-]{1,31}")),
-    ("raw_macos_home", re.compile(r"/Users/(?!researcher\b|user\b)[A-Za-z][A-Za-z0-9._-]{1,31}")),
-    ("raw_lab_workstation", re.compile(r"\b(?:[a-z][0-9]{2}pc[0-9]+|[a-z]{2,4}-ws-[0-9]+)\b")),
-]
-
-hits = []
-for arg in sys.argv[1:]:
-    root = pathlib.Path(arg)
-    files = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file())
-    for path in files:
-        if path.suffix in {".png", ".pdf", ".gz", ".tar", ".sshsig"}:
-            continue
-        text = path.read_text(encoding="utf-8", errors="ignore")
-        for label, pat in PATTERNS:
-            m = pat.search(text)
-            if m:
-                hits.append(f"{label} in {path}")
-if hits:
-    print("ERROR: potential unredacted cluster/user identifier(s) detected:", file=sys.stderr)
-    for h in hits[:20]:
-        print(f"  - {h}", file=sys.stderr)
-    sys.exit(1)
-print("PASS: 0 raw GPU UUID, user home path, or workstation host leaks detected across bundle")
-PY
+    "$REPO_ROOT/schema"
 
   echo ""
   echo "ALL OFFLINE CHECKS PASSED."
@@ -368,18 +272,8 @@ run_slurm() {
     exit 1
   fi
 
-  python3 - "$out_json" <<'PY'
-import json, pathlib, sys
-p = pathlib.Path(sys.argv[1])
-doc = json.loads(p.read_text(encoding="utf-8"))
-assert doc.get("all_passed") is True, f"expected all_passed == true: {doc}"
-drills = doc.get("drills") or []
-assert len(drills) == 5, f"expected 5 drills, got {len(drills)}"
-print(
-    f"PASS: verified structured drill report ({len(drills)} drills, "
-    f"reps={doc.get('reps')}, all_passed={doc.get('all_passed')})"
-)
-PY
+  python3 "$REPO_ROOT/scripts/benchmark/verify_integrity.py" check-drill-report \
+    "$out_json" --expect-drills 5
   echo "Live dev-cluster drill report written to: $out_json"
   echo "ALL SLURM DEV-CLUSTER CHECKS PASSED."
 }

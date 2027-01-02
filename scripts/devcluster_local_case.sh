@@ -145,7 +145,7 @@ run_preemption() {
   fi
   python3 "$repo_root/scripts/devcluster_case_assert.py" preemption "$result" \
     || { sed 's/^/    | /' "$result" >&2; fail "preemption JSON contract failed"; }
-  job_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["job_id"])' "$result")"
+  job_id="$(python3 "$repo_root/scripts/devcluster_case_assert.py" json-field "$result" job_id)"
   [[ -n "$job_id" ]] || fail "preemption result did not include a job id"
   wait_for_sacct_state "$job_id" COMPLETED 30 \
     || fail "sacct did not report COMPLETED for preemption job $job_id"
@@ -154,7 +154,7 @@ run_preemption() {
   checkpoint="$(inctr cat "$resume_dir/preemption.checkpoint" 2>/dev/null || true)"
   [[ "$checkpoint" == "signal=USR1 attempt=0" ]] \
     || fail "signal checkpoint had unexpected contents: $checkpoint"
-  script_path="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["script_path"])' "$result")"
+  script_path="$(python3 "$repo_root/scripts/devcluster_case_assert.py" json-field "$result" script_path)"
   inctr grep -q '^#SBATCH --requeue$' "$script_path" \
     || fail "rendered preemption script is missing #SBATCH --requeue"
   inctr grep -q '^#SBATCH --signal=USR1@30$' "$script_path" \
@@ -258,13 +258,8 @@ run_node_failure() {
   inctr_at "$container_case_dir" hpc-compose debug -f compose.yaml --job-id "$job_id" \
     --format json >"$diagnosis" 2>"$host_case_dir/debug.stderr" \
     || { sed 's/^/    | /' "$host_case_dir/debug.stderr" >&2; fail "debug --format json failed"; }
-  python3 - "$diagnosis" <<'PY' || fail "debug did not diagnose the node failure"
-import json, sys
-summary = json.load(open(sys.argv[1]))["summary"]
-state, cause = summary.get("scheduler_state"), summary.get("likely_cause") or ""
-if state != "NODE_FAIL" or "a node failed" not in cause:
-    sys.exit(f"unexpected diagnosis: state={state!r} likely_cause={cause!r}")
-PY
+  python3 "$repo_root/scripts/devcluster_case_assert.py" node-failure-diagnosis "$diagnosis" \
+    || fail "debug did not diagnose the node failure"
   pass "debug diagnoses NODE_FAIL as a node failure, not a job error"
 
   "$engine" start "$container-$node" >/dev/null || fail "could not restart the container of $node"
@@ -335,14 +330,8 @@ run_partition_preemption() {
   inctr_at "$container_case_dir" hpc-compose status -f compose.yaml --job-id "$job_id" \
     --format json >"$status_json" 2>"$host_case_dir/status.stderr" \
     || { sed 's/^/    | /' "$host_case_dir/status.stderr" >&2; fail "status --format json failed"; }
-  python3 - "$status_json" <<'PY' || fail "status does not report a resumed, completed job"
-import json, sys
-status = json.load(open(sys.argv[1]))
-attempt, is_resume = status.get("attempt"), status.get("is_resume")
-state = (status.get("scheduler") or {}).get("state")
-if not (isinstance(attempt, int) and attempt >= 1 and is_resume is True and state == "COMPLETED"):
-    sys.exit(f"unexpected status: attempt={attempt!r} is_resume={is_resume!r} state={state!r}")
-PY
+  python3 "$repo_root/scripts/devcluster_case_assert.py" resumed-completed-status "$status_json" \
+    || fail "status does not report a resumed, completed job"
   pass "status reports the job as COMPLETED on a resumed attempt"
 }
 
