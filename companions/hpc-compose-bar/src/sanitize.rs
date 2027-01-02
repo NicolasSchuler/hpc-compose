@@ -22,8 +22,9 @@ static REMOTE_HOST_RE: OnceLock<Regex> = OnceLock::new();
 static REMOTE_IPV6_RE: OnceLock<Regex> = OnceLock::new();
 
 pub fn validate_job_id(job_id: &str) -> Result<&str> {
-    let re =
-        JOB_ID_RE.get_or_init(|| Regex::new(r"^([0-9]+(_[0-9]+)?|local-[0-9]+-[0-9]+)$").unwrap());
+    let re = JOB_ID_RE.get_or_init(|| {
+        Regex::new(r"^([0-9]+(_[0-9]+)?|local-[0-9]+-[0-9]+)$").expect("valid static job ID regex")
+    });
     if re.is_match(job_id) {
         Ok(job_id)
     } else {
@@ -32,7 +33,9 @@ pub fn validate_job_id(job_id: &str) -> Result<&str> {
 }
 
 pub fn validate_safe_ident<'a>(kind: &str, value: &'a str) -> Result<&'a str> {
-    let re = IDENT_RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*$").unwrap());
+    let re = IDENT_RE.get_or_init(|| {
+        Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*$").expect("valid static identifier regex")
+    });
     if re.is_match(value) && !value.contains("..") {
         Ok(value)
     } else {
@@ -58,8 +61,9 @@ pub fn validate_remote_host(value: &str) -> Result<&str> {
         None => (None, value),
     };
     if let Some(user) = user_opt {
-        let user_re =
-            REMOTE_USER_RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$").unwrap());
+        let user_re = REMOTE_USER_RE.get_or_init(|| {
+            Regex::new(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$").expect("valid static remote user regex")
+        });
         if !user_re.is_match(user) || user.contains("..") {
             bail!("invalid remote user in '{value}'");
         }
@@ -68,12 +72,15 @@ pub fn validate_remote_host(value: &str) -> Result<&str> {
         .strip_prefix('[')
         .and_then(|rest| rest.strip_suffix(']'))
     {
-        let ipv6_re = REMOTE_IPV6_RE
-            .get_or_init(|| Regex::new(r"^[0-9A-Fa-f:]+(%[A-Za-z0-9._-]+)?$").unwrap());
+        let ipv6_re = REMOTE_IPV6_RE.get_or_init(|| {
+            Regex::new(r"^[0-9A-Fa-f:]+(%[A-Za-z0-9._-]+)?$")
+                .expect("valid static remote IPv6 regex")
+        });
         inner.contains(':') && ipv6_re.is_match(inner)
     } else {
-        let host_re =
-            REMOTE_HOST_RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*$").unwrap());
+        let host_re = REMOTE_HOST_RE.get_or_init(|| {
+            Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*$").expect("valid static remote host regex")
+        });
         host_re.is_match(host_part) && !host_part.contains("..")
     };
     if host_valid {

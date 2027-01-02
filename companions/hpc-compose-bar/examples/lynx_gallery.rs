@@ -56,7 +56,7 @@ fn linux_icon(state: VisualAttention, freshness: Freshness) -> String {
             while x < 24 && row[x * 4] != 0 {
                 x += 1;
             }
-            write!(path, "M{start} {y}H{x}v1H{start}Z").unwrap();
+            let _ = write!(path, "M{start} {y}H{x}v1H{start}Z");
         }
     }
     format!(r#"<path shape-rendering="crispEdges" d="{path}"/>"#)
@@ -82,16 +82,15 @@ fn state_sheet(linux: bool) -> String {
     };
     for (column, (freshness, label)) in COLUMNS.into_iter().enumerate() {
         let x = 213 + 96 * column;
-        writeln!(
+        let _ = writeln!(
             svg,
             r#"<text x="{x}" y="32" text-anchor="middle" font-weight="700">{label}</text>"#
-        )
-        .unwrap();
+        );
         for (row, (state, name)) in STATES.into_iter().enumerate() {
             let y = 78 + 52 * row;
             if column == 0 {
-                writeln!(svg, r#"<text x="20" y="{}">{name}</text>"#, y + 6).unwrap();
-                writeln!(svg, r#"<path d="M18 {}h524v1H18Z" opacity=".14"/>"#, y - 27).unwrap();
+                let _ = writeln!(svg, r#"<text x="20" y="{}">{name}</text>"#, y + 6);
+                let _ = writeln!(svg, r#"<path d="M18 {}h524v1H18Z" opacity=".14"/>"#, y - 27);
             }
             let (icon, half) = if linux {
                 (linux_icon(state, freshness), 12)
@@ -101,13 +100,12 @@ fn state_sheet(linux: bool) -> String {
                     9,
                 )
             };
-            writeln!(
+            let _ = writeln!(
                 svg,
                 r#"<g transform="translate({} {}) scale(2)">{icon}</g>"#,
                 x - half * 2,
                 y - half * 2
-            )
-            .unwrap();
+            );
         }
     }
     svg + "</svg>\n"
@@ -161,27 +159,24 @@ fn poses() -> String {
             "pose {label} label ({x}, {label_y}) overflows viewport {width}x{divider_y}"
         );
         let icon = render_pet_pose_svg(state, Freshness::Live, pose, None);
-        writeln!(
+        let _ = writeln!(
             svg,
             r#"<g transform="translate({icon_x} {icon_y}) scale(2)">{icon}</g>"#,
-        )
-        .unwrap();
-        writeln!(
+        );
+        let _ = writeln!(
             svg,
             r#"<text x="{x}" y="{label_y}" text-anchor="middle">{label}</text>"#
-        )
-        .unwrap();
+        );
     }
     let divider_w = width - 36;
-    writeln!(
+    let _ = writeln!(
         svg,
         r#"<path d="M18 {divider_y}h{divider_w}v1H18Z" opacity=".14"/>
 <text x="24" y="{}" font-weight="700">Blink</text>
 <text x="24" y="{}" font-size="16">30 ms per frame</text>"#,
         divider_y + 34,
         divider_y + 60,
-    )
-    .unwrap();
+    );
     for (i, (frame, state)) in [
         (BlinkFrame::SquashOld, Progressing),
         (BlinkFrame::ClosedNew, Healthy),
@@ -199,18 +194,16 @@ fn poses() -> String {
             "blink frame {} icon ({blink_icon_x}, {blink_icon_y}) overflows viewport {width}x{height}",
             i + 1
         );
-        writeln!(
+        let _ = writeln!(
             svg,
             r#"<text x="{x}" y="{}">{}</text>"#,
             divider_y + 48,
             i + 1
-        )
-        .unwrap();
-        writeln!(
+        );
+        let _ = writeln!(
             svg,
             r#"<g transform="translate({blink_icon_x} {blink_icon_y}) scale(2)">{icon}</g>"#,
-        )
-        .unwrap();
+        );
     }
     svg + "</svg>\n"
 }

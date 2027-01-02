@@ -33,6 +33,7 @@ large_types_passed_by_value = "warn"
 dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"
+unwrap_used = "warn"
 
 [profile.dev]
 debug = "line-tables-only"
