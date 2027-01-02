@@ -1,3 +1,5 @@
+//! Structured compose specification parsing and validation error carriers.
+
 use std::path::PathBuf;
 
 /// Marks a generic parsing or validation failure as originating from a compose

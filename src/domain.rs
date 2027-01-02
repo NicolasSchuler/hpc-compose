@@ -42,7 +42,7 @@ pub fn is_sensitive_name(name: &str) -> bool {
 }
 
 /// The kind of staged input. Used both to pick the on-disk subdirectory and to
-/// stamp the sidecar manifest. Reused by downstream `hf://` staging (#11) — do
+/// stamp the sidecar manifest. Reused by downstream `hf://` staging — do
 /// not introduce a parallel kind enum there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

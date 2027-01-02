@@ -2,7 +2,6 @@
 
 /// YAML Language Server modeline header associating a compose file with the
 /// published hpc-compose JSON Schema in editors (VS Code, JetBrains, Neovim).
-#[allow(dead_code)]
 pub(crate) const SCHEMA_MODELINE: &str = "# yaml-language-server: $schema=https://nicolasschuler.github.io/hpc-compose/schema/hpc-compose.schema.json";
 
 /// Checked-in JSON Schema for the supported hpc-compose spec surface.
@@ -26,7 +25,6 @@ pub(crate) fn settings_schema_json() -> &'static str {
 
 /// Returns the YAML Language Server `$schema` modeline comment for compose files.
 #[must_use]
-#[allow(dead_code)]
 pub(crate) fn schema_modeline() -> &'static str {
     SCHEMA_MODELINE
 }

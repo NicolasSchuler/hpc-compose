@@ -1,3 +1,5 @@
+//! Service, image, mount, resource-profile, and execution normalization.
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -500,7 +502,7 @@ pub(super) fn build_execution(
         }
         (Some(_), Some(_)) => {
             bail!(
-                "service '{service_name}' mixes string and array forms for entrypoint/command; use both strings or both arrays in v1"
+                "service '{service_name}' mixes string and array forms for entrypoint/command; use both strings or both arrays"
             );
         }
     };
@@ -529,7 +531,7 @@ pub(super) fn build_execution(
 
     if matches!(execution, ExecutionSpec::ImageDefault) && working_dir.is_some() {
         bail!(
-            "service '{service_name}' sets working_dir without an explicit command or entrypoint; define one in v1"
+            "service '{service_name}' sets working_dir without an explicit command or entrypoint; define one"
         );
     }
     // An exec-form argv follows the srun options directly, so a leading '-'

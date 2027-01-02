@@ -20,37 +20,56 @@ use crate::spec::{
 };
 
 /// A plan with concrete runtime image paths for every service.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct RuntimePlan {
+    /// Application name derived from the spec or its parent directory.
     pub name: String,
+    /// Shared cache root directory used for imported and prepared artifacts.
     pub cache_dir: PathBuf,
+    /// Resolved container runtime backend and verification settings.
     pub runtime: RuntimeConfig,
+    /// Allocation-level Slurm configuration for the job.
     pub slurm: SlurmConfig,
+    /// Services in topological start order with concrete artifact paths.
     pub ordered_services: Vec<RuntimeService>,
 }
 
 /// A runtime-ready service entry with resolved image artifact paths.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct RuntimeService {
+    /// Service name as declared under `services:`.
     pub name: String,
+    /// Resolved container image artifact path (or host placeholder for host mode).
     pub runtime_image: PathBuf,
+    /// Normalized command or entrypoint execution form.
     pub execution: ExecutionSpec,
+    /// Optional command wrapper prefix argv prepended to the service command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap: Option<Vec<String>>,
+    /// Resolved environment variable key-value pairs passed to the service.
     pub environment: Vec<(String, String)>,
+    /// Normalized bind-mount specifications (`src:dst[:mode]`).
     pub volumes: Vec<String>,
+    /// Optional working directory inside the container or host step.
     pub working_dir: Option<String>,
+    /// Whether the container root filesystem is mounted read-only.
     #[serde(default, skip_serializing_if = "is_false")]
     pub read_only: bool,
+    /// Normalized service startup/readiness/completion dependencies.
     pub depends_on: Vec<ServiceDependency>,
+    /// Optional readiness probe evaluated before downstream services start.
     pub readiness: Option<ReadinessSpec>,
+    /// Optional post-run output assertions for this service.
     pub assertions: Option<ServiceAssertSpec>,
+    /// Normalized failure-handling policy applied when the service exits non-zero.
     pub failure_policy: ServiceFailurePolicy,
+    /// Resolved node placement within the Slurm allocation.
     pub placement: ServicePlacement,
+    /// Per-service Slurm overrides and hooks.
     pub slurm: ServiceSlurmConfig,
+    /// Optional image preparation recipe materialized before job launch.
     pub prepare: Option<PreparedImageSpec>,
+    /// Origin of the base image (remote OCI reference, local artifact, or host).
     pub source: ImageSource,
 }
 

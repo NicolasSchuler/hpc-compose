@@ -1,3 +1,5 @@
+//! Shared memory-size parsing and human-readable binary unit formatting.
+
 /// One gibibyte in bytes, shared by every memory-size parser and formatter.
 pub(crate) const GIB: u64 = 1_024 * 1_024 * 1_024;
 

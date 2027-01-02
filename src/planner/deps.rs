@@ -1,3 +1,5 @@
+//! Topological dependency ordering and failure-mode compatibility checks.
+
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Result, bail};

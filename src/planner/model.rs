@@ -1,3 +1,5 @@
+//! Normalized planner data structures, execution forms, and ceiling estimates.
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

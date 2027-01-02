@@ -183,11 +183,13 @@ pub(crate) enum ArtifactAction {
 }
 
 /// Status for one concrete artifact path produced or reused during prepare.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub(crate) struct ArtifactStatus {
+    /// On-disk path of the materialized container artifact.
     pub(crate) path: PathBuf,
+    /// Whether the artifact was already present, reused from cache, or built.
     pub(crate) action: ArtifactAction,
+    /// Optional human-readable explanation of cache reuse or rebuild reasons.
     pub(crate) note: Option<String>,
     /// Lowercase hex SHA-256 of the materialized artifact file on disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -210,18 +212,20 @@ pub(crate) struct ArtifactStatus {
 }
 
 /// Preparation results for one service.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub(crate) struct ServicePrepareResult {
+    /// Name of the prepared service.
     pub(crate) service_name: String,
+    /// Base image artifact status when a remote base was imported before prepare.
     pub(crate) base_image: Option<ArtifactStatus>,
+    /// Final runtime image artifact status used to launch the service.
     pub(crate) runtime_image: ArtifactStatus,
 }
 
 /// Summary of all service preparations in a runtime plan.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Default, Serialize, schemars::JsonSchema)]
 pub(crate) struct PrepareSummary {
+    /// Per-service preparation outcomes in plan order.
     pub(crate) services: Vec<ServicePrepareResult>,
 }
 

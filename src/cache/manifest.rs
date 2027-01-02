@@ -26,36 +26,48 @@ pub enum CacheEntryKind {
     /// A content-addressed snapshot of a project's working-tree source.
     Source,
     /// A kind produced by a newer (or older) tool version. Kept so that
-    /// [`scan_cache`] never fails on a manifest it does not recognize and the
-    /// entry still round-trips through deserialize/serialize.
-    #[allow(rustdoc::broken_intra_doc_links)]
+    /// [`crate::cache::scan_cache`] never fails on a manifest it does not
+    /// recognize and the entry still round-trips through deserialize/serialize.
     #[serde(other)]
     Unknown,
 }
 
 /// Metadata stored next to a cached artifact.
-#[allow(missing_docs)]
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CacheEntryManifest {
+    /// Category of cached artifact tracked by this sidecar manifest.
     pub kind: CacheEntryKind,
+    /// On-disk path of the cached artifact file or staged directory.
     pub artifact_path: String,
+    /// Names of services that reference this cached artifact.
     pub service_names: Vec<String>,
+    /// Deterministic content-addressed cache key for the artifact.
     pub cache_key: String,
+    /// Original image reference, local image path, or staged input descriptor.
     pub source_image: String,
+    /// Registry hostname extracted from a remote OCI source image, if any.
     pub registry: Option<String>,
-    // Keep these arrays in the wire format for compatibility. Older sidecars
-    // contain executable text and resolved values. Drop them on every read so
-    // inspection, pruning and timestamp refresh cannot replay those values.
+    /// Legacy placeholder kept in the wire format; always cleared on read so
+    /// older sidecars cannot replay plaintext prepare commands.
     #[serde(deserialize_with = "discard_prepare_values")]
     pub prepare_commands: Vec<String>,
+    /// Legacy placeholder kept in the wire format; always cleared on read so
+    /// older sidecars cannot replay resolved prepare environment values.
     #[serde(deserialize_with = "discard_prepare_values")]
     pub prepare_env: Vec<String>,
+    /// Whether the prepare recipe ran as root inside the build container.
     pub prepare_root: Option<bool>,
+    /// Legacy placeholder kept in the wire format; always cleared on read so
+    /// older sidecars cannot replay plaintext prepare mount specs.
     #[serde(deserialize_with = "discard_prepare_values")]
     pub prepare_mounts: Vec<String>,
+    /// Whether unhashable `prepare.mounts` required rebuilding on every prepare.
     pub force_rebuild_due_to_mounts: bool,
+    /// Unix epoch timestamp (seconds) when the manifest was first written.
     pub created_at: u64,
+    /// Unix epoch timestamp (seconds) when the artifact was most recently used.
     pub last_used_at: u64,
+    /// Version of `hpc-compose` that created or last updated this manifest.
     pub tool_version: String,
     /// Source URI of a staged input (e.g. `hf://org/model`). Only set for
     /// `Dataset`/`Model` entries; omitted from image-manifest JSON so existing

@@ -1,3 +1,5 @@
+//! Service node-placement resolution and intra-allocation topology checks.
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use anyhow::{Context, Result, bail};
