@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
+use crate::job::measurements::{SAMPLER_STALL_INTERVAL_MULTIPLIER, credited_stretch_f64};
 use crate::memory::format_memory_mib;
 use crate::time_util::format_duration_human;
 
@@ -695,7 +696,6 @@ impl Context<'_> {
         if observed_ticks < 2 {
             return None;
         }
-        let stall_threshold = 2.0 * self.interval;
         let mut observed_s = 0.0;
         let mut idle_s = 0.0;
         let mut declared_idle_s = 0.0;
@@ -705,15 +705,10 @@ impl Context<'_> {
             let Some(util) = Self::observed_util(left) else {
                 continue;
             };
-            let stretch = (right.rel_s - left.rel_s).max(0.0);
-            if stretch <= 0.0 {
+            let credited = credited_stretch_f64(right.rel_s - left.rel_s, self.interval);
+            if credited <= 0.0 {
                 continue;
             }
-            let credited = if stretch > stall_threshold {
-                self.interval
-            } else {
-                stretch
-            };
             observed_s += credited;
             if util <= self.idle_threshold_pct {
                 idle_s += credited;
@@ -937,7 +932,6 @@ fn detect_gpu_idle_at_end(
         return None;
     }
 
-    let stall_threshold = 2.0 * context.interval;
     let mut idle = 0.0;
     let mut declared = 0.0;
     for pair in context.ticks[first_idle_idx..].windows(2) {
@@ -949,15 +943,10 @@ fn detect_gpu_idle_at_end(
         if util > context.idle_threshold_pct {
             continue;
         }
-        let stretch = (right.rel_s - left.rel_s).max(0.0);
-        if stretch <= 0.0 {
+        let credited = credited_stretch_f64(right.rel_s - left.rel_s, context.interval);
+        if credited <= 0.0 {
             continue;
         }
-        let credited = if stretch > stall_threshold {
-            context.interval
-        } else {
-            stretch
-        };
         idle += credited;
         declared += context.declared_overlap(left.rel_s, left.rel_s + credited);
     }
@@ -1060,7 +1049,6 @@ fn detect_startup_idle(
     // Credit only observed pre-activation intervals under the sampler-stall
     // rule (`dt > 2 * interval` credits at most one interval), so an
     // unobserved gap before activation never reads as startup idle.
-    let stall_threshold = 2.0 * context.interval;
     let mut idle = 0.0;
     let mut declared = 0.0;
     for pair in context.ticks.windows(2) {
@@ -1073,15 +1061,10 @@ fn detect_startup_idle(
             continue;
         }
         let seg_end = right.rel_s.min(activation);
-        let stretch = (seg_end - left.rel_s).max(0.0);
-        if stretch <= 0.0 {
+        let credited = credited_stretch_f64(seg_end - left.rel_s, context.interval);
+        if credited <= 0.0 {
             continue;
         }
-        let credited = if stretch > stall_threshold {
-            context.interval
-        } else {
-            stretch
-        };
         let credited_end = left.rel_s + credited;
         idle += credited;
         declared += context.declared_overlap(left.rel_s, credited_end);
@@ -1203,7 +1186,6 @@ fn detect_periodic_dips(context: &Context<'_>, activation: Option<f64>) -> Optio
     let activation = activation?;
     // Split steady-state ticks into contiguous regular observed runs so missing
     // time across telemetry gaps or declared-idle phases is never compressed.
-    let max_step = 2.0 * context.interval;
     let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut current: Vec<(f64, f64)> = Vec::new();
     for tick in context.ticks.iter().filter(|tick| tick.rel_s >= activation) {
@@ -1224,7 +1206,7 @@ fn detect_periodic_dips(context: &Context<'_>, activation: Option<f64>) -> Optio
             if dt <= 0.0 {
                 continue;
             }
-            if dt > max_step {
+            if credited_stretch_f64(dt, context.interval) < dt {
                 runs.push(std::mem::take(&mut current));
             }
         }
@@ -1294,7 +1276,7 @@ fn detect_periodic_dips(context: &Context<'_>, activation: Option<f64>) -> Optio
     };
     let period = human_duration(period_seconds);
     // The shortest period the sampling interval can resolve (2×Δt).
-    let nyquist = human_duration(2.0 * context.interval);
+    let nyquist = human_duration(SAMPLER_STALL_INTERVAL_MULTIPLIER * context.interval);
     Some(PatternFinding {
         id: "periodic_dips".to_string(),
         severity: PatternSeverity::Warn,
@@ -1663,7 +1645,7 @@ fn detect_vram_growth(context: &Context<'_>) -> Option<PatternFinding> {
 }
 
 fn detect_telemetry_gaps(context: &Context<'_>) -> Option<PatternFinding> {
-    let min_gap = 2.0 * context.interval;
+    let min_gap = SAMPLER_STALL_INTERVAL_MULTIPLIER * context.interval;
     let mut gaps: Vec<(f64, f64)> = Vec::new();
     let mut open: Option<f64> = None;
     let mut previous: Option<&PatternTick> = None;
@@ -1673,9 +1655,11 @@ fn detect_telemetry_gaps(context: &Context<'_>) -> Option<PatternFinding> {
         // `prev.rel_s + interval` and is never hidden by the marker.
         if let Some(prev) = previous
             && !prev.is_gap
-            && tick.rel_s - prev.rel_s > min_gap
         {
-            open.get_or_insert(prev.rel_s + context.interval);
+            let dt = tick.rel_s - prev.rel_s;
+            if dt > 0.0 && credited_stretch_f64(dt, context.interval) < dt {
+                open.get_or_insert(prev.rel_s + context.interval);
+            }
         }
         if tick.is_gap {
             open.get_or_insert(tick.rel_s);

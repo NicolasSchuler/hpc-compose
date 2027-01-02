@@ -21,19 +21,20 @@ use super::patterns::{
     DeviceActiveMean, DevicePoint, PatternFinding, PatternTick, analyze_telemetry_patterns,
     device_active_means, device_listing_order,
 };
-#[cfg(test)]
-use crate::job::read_telemetry_jsonl;
 use crate::job::{
-    AllocationEvidence, CollectorCoverageScope, CoverageEvent, CpuSampleRow,
-    DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, GpuDeviceSampleRow, HostFacts,
-    InventoryPatternFindingBrief, InventoryTelemetryBrief, JobEvent, JobEventsQuery, JobState,
-    MeasuredRun, MetricsTail, MigCoveredParents, PhaseSourceKind, PhaseTelemetryReport,
-    PhaseTelemetryRow, RecordedTelemetry, STATUS_GPU_HISTORY_LEN, ServiceRuntimeStateFile,
-    StatsSnapshot, SubmissionRecord, allocation_totals_evidence, collector_coverage_summaries,
-    coverage_event_credited_seconds, format_uptime_pct_floor, history_slot_seconds,
-    is_mig_slice_row, load_declared_phases_for_record, load_job_events_bounded,
-    parse_scheduler_timestamp, primary_collector_sample_count, stats_from_measurement,
+    AllocationEvidence, CoverageEvent, CpuSampleRow, DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT,
+    GpuDeviceSampleRow, HostFacts, InventoryPatternFindingBrief, InventoryTelemetryBrief, JobEvent,
+    JobEventsQuery, JobState, MeasuredRun, MetricsTail, MigCoveredParents, PhaseSourceKind,
+    PhaseTelemetryReport, PhaseTelemetryRow, RecordedTelemetry, STATUS_GPU_HISTORY_LEN,
+    ServiceRuntimeStateFile, StatsSnapshot, SubmissionRecord, allocation_totals_evidence,
+    collector_coverage_summaries, coverage_event_credited_seconds,
+    coverage_event_observed_fraction, credited_stretch_f64, format_uptime_pct_floor,
+    history_slot_seconds, is_mig_slice_row, load_declared_phases_for_record,
+    load_job_events_bounded, parse_scheduler_timestamp, primary_collector_sample_count,
+    stats_from_measurement, time_weighted_quantile,
 };
+#[cfg(test)]
+use crate::job::{CollectorCoverageScope, read_telemetry_jsonl};
 use crate::spec::{MetricsCollector, PhaseIdleResource};
 use crate::time_util::{format_duration_human, parse_rfc3339_utc_unix};
 
@@ -810,15 +811,7 @@ pub(crate) fn compute_telemetry_uptime(
         // Merge duplicate timestamps conservatively (minimum observed fraction).
         let mut by_ts: BTreeMap<u64, f64> = BTreeMap::new();
         for ev in chosen {
-            let expected = ev.expected_nodes.max(1) as f64;
-            let obs = (ev.observed_nodes as f64).min(expected);
-            let frac = if !ev.degraded && obs >= expected {
-                1.0
-            } else if obs <= 0.0 || ev.scope == CollectorCoverageScope::Unknown {
-                0.0
-            } else {
-                (obs / expected).clamp(0.0, 1.0)
-            };
+            let frac = coverage_event_observed_fraction(ev);
             by_ts
                 .entry(ev.ts)
                 .and_modify(|existing| *existing = existing.min(frac))
@@ -2171,15 +2164,7 @@ fn collector_coverage_windows(
         // an explicit zero-coverage tail window to `t_end_unix`.
         let end_ts = left.ts
             + coverage_event_credited_seconds(stretch_end - left.ts, sampler_interval_seconds);
-        let expected = left.expected_nodes.max(1) as f64;
-        let obs = (left.observed_nodes as f64).min(expected);
-        let frac = if !left.degraded && obs >= expected {
-            1.0
-        } else if obs <= 0.0 || left.scope == CollectorCoverageScope::Unknown {
-            0.0
-        } else {
-            (obs / expected).clamp(0.0, 1.0)
-        };
+        let frac = coverage_event_observed_fraction(left);
         let window = |start_unix: u64, end_unix: u64| CoverageWindow {
             start_unix,
             end_unix,
@@ -2541,23 +2526,9 @@ fn time_weighted_distribution(
     }
 
     if total_weight > 0.0 {
-        weighted.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let pick_weighted = |p: f64| -> f64 {
-            let target = (p / 100.0) * total_weight;
-            let mut acc = 0.0_f64;
-            for &(val, weight) in &weighted {
-                acc += weight;
-                if acc >= target {
-                    return val;
-                }
-            }
-            weighted.last().map_or(peak, |&(v, _)| v)
-        };
-        return [
-            Some(round2(pick_weighted(50.0))),
-            Some(round2(pick_weighted(95.0))),
-            Some(round2(peak)),
-        ];
+        let p50 = time_weighted_quantile(&weighted, 0.50).unwrap_or(peak);
+        let p95 = time_weighted_quantile(&weighted, 0.95).unwrap_or(peak);
+        return [Some(round2(p50)), Some(round2(p95)), Some(round2(peak))];
     }
 
     let mut values: Vec<f64> = observed.into_iter().map(|(_, v)| v).collect();
@@ -2691,8 +2662,7 @@ fn build_sampling_summary(
     let missed_stretch = spacings
         .iter()
         .copied()
-        .filter(|dt| *dt > 2.0 * nominal_f)
-        .map(|dt| dt - nominal_f)
+        .map(|dt| dt - credited_stretch_f64(dt, nominal_f))
         .fold(0.0, f64::max);
     SamplingSummary {
         nominal_dt_s: nominal,

@@ -1008,6 +1008,10 @@ fn telemetry_span_bounds(
     }
 }
 
+/// Multiplier above the nominal sampler interval at which a gap between two
+/// consecutive readings is treated as a sampler stall (`dt > 2 × interval`).
+pub(crate) const SAMPLER_STALL_INTERVAL_MULTIPLIER: f64 = 2.0;
+
 /// Seconds of the stretch between two consecutive readings of one source that
 /// the earlier reading accounts for: two coverage events of one collector, or
 /// two samples of one device.
@@ -1029,6 +1033,70 @@ pub(crate) fn coverage_event_credited_seconds(
         Some(interval) if interval > 0 && stretch_seconds > interval.saturating_mul(2) => interval,
         _ => stretch_seconds,
     }
+}
+
+/// Floating-point counterpart to [`coverage_event_credited_seconds`]: credits
+/// `stretch_seconds` in full when within `2 × sampler_interval_seconds`, or
+/// caps credited observation time at one `sampler_interval_seconds` when a
+/// sampler stall occurred. Non-positive or non-finite stretches yield `0.0`.
+#[must_use]
+pub(crate) fn credited_stretch_f64(stretch_seconds: f64, sampler_interval_seconds: f64) -> f64 {
+    if !stretch_seconds.is_finite() || stretch_seconds <= 0.0 {
+        return 0.0;
+    }
+    if sampler_interval_seconds.is_finite()
+        && sampler_interval_seconds > 0.0
+        && stretch_seconds > SAMPLER_STALL_INTERVAL_MULTIPLIER * sampler_interval_seconds
+    {
+        sampler_interval_seconds
+    } else {
+        stretch_seconds
+    }
+}
+
+/// Observed node fraction `[0.0, 1.0]` represented by one [`CoverageEvent`]:
+/// `1.0` when undegraded and every expected node reported, `0.0` when zero
+/// nodes reported or scope is unknown, otherwise `observed / expected`.
+#[must_use]
+pub(crate) fn coverage_event_observed_fraction(event: &CoverageEvent) -> f64 {
+    let expected = event.expected_nodes.max(1) as f64;
+    let observed = (event.observed_nodes as f64).min(expected);
+    if !event.degraded && observed >= expected {
+        1.0
+    } else if observed <= 0.0 || event.scope == CollectorCoverageScope::Unknown {
+        0.0
+    } else {
+        (observed / expected).clamp(0.0, 1.0)
+    }
+}
+
+/// Weighted step-function quantile over `(value, weight)` pairs (`quantile`
+/// in `0.0..=1.0`), ignoring non-finite values or non-positive weights.
+/// Returns `None` when total positive weight is `<= 0.0`.
+#[must_use]
+pub(crate) fn time_weighted_quantile(weighted: &[(f64, f64)], quantile: f64) -> Option<f64> {
+    let mut pairs: Vec<(f64, f64)> = weighted
+        .iter()
+        .copied()
+        .filter(|&(value, weight)| value.is_finite() && weight.is_finite() && weight > 0.0)
+        .collect();
+    if pairs.is_empty() {
+        return None;
+    }
+    let total_weight: f64 = pairs.iter().map(|&(_, weight)| weight).sum();
+    if !total_weight.is_finite() || total_weight <= 0.0 {
+        return None;
+    }
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let target = quantile.clamp(0.0, 1.0) * total_weight;
+    let mut acc = 0.0_f64;
+    for &(value, weight) in &pairs {
+        acc += weight;
+        if acc >= target {
+            return Some(value);
+        }
+    }
+    pairs.last().map(|&(value, _)| value)
 }
 
 /// `(credited_end, stalled)` for two consecutive readings of one source taken
@@ -1120,15 +1188,7 @@ fn select_coverage(
             }
             let (credited_end, _) =
                 credited_sample_pair(left.ts, right.ts, sampler_interval_seconds);
-            let expected = left.expected_nodes.max(1) as f64;
-            let obs_nodes = (left.observed_nodes as f64).min(expected);
-            let frac = if !left.degraded && obs_nodes >= expected {
-                1.0
-            } else if obs_nodes <= 0.0 || left.scope == CollectorCoverageScope::Unknown {
-                0.0
-            } else {
-                (obs_nodes / expected).clamp(0.0, 1.0)
-            };
+            let frac = coverage_event_observed_fraction(left);
             if let Some((a, b)) = clip_interval(left.ts, credited_end, window) {
                 windows.push((a, b, frac));
                 let dt = (b - a) as f64;
@@ -1309,17 +1369,7 @@ fn summarize_cpu_utilization(
 
     let (mean, p95) = if total_weight > 0.0 {
         let mean = weighted.iter().map(|(v, w)| v * w).sum::<f64>() / total_weight;
-        weighted.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let target = 0.95 * total_weight;
-        let mut acc = 0.0;
-        let mut p95_val = weighted.last().map_or(max, |(v, _)| *v);
-        for (val, weight) in &weighted {
-            acc += weight;
-            if acc >= target {
-                p95_val = *val;
-                break;
-            }
-        }
+        let p95_val = time_weighted_quantile(&weighted, 0.95).unwrap_or(max);
         (mean, p95_val)
     } else {
         let mean = numeric_values.iter().sum::<f64>() / numeric_values.len() as f64;
@@ -1411,17 +1461,7 @@ fn summarize_series(
 
     let (mean, p95) = if total_weight > 0.0 {
         let mean = weighted.iter().map(|(v, w)| v * w).sum::<f64>() / total_weight;
-        weighted.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let target = 0.95 * total_weight;
-        let mut acc = 0.0;
-        let mut p95_val = weighted.last().map_or(max, |(v, _)| *v);
-        for (val, weight) in &weighted {
-            acc += weight;
-            if acc >= target {
-                p95_val = *val;
-                break;
-            }
-        }
+        let p95_val = time_weighted_quantile(&weighted, 0.95).unwrap_or(max);
         (mean, p95_val)
     } else {
         let mean = in_window_values.iter().sum::<f64>() / in_window_values.len() as f64;
@@ -3832,5 +3872,58 @@ mod tests {
             }
         }
         assert_eq!(primary_collector_sample_count(&[], &staggered_cpu), 8);
+    }
+
+    #[test]
+    fn shared_coverage_fraction_quantile_and_stall_helpers_cover_boundary_cases() {
+        let full = CoverageEvent {
+            ts: 100,
+            collector: "gpu".into(),
+            scope: CollectorCoverageScope::Allocation,
+            expected_nodes: 4,
+            observed_nodes: 4,
+            degraded: false,
+            reason: None,
+        };
+        assert_eq!(coverage_event_observed_fraction(&full), 1.0);
+
+        let partial = CoverageEvent {
+            observed_nodes: 2,
+            degraded: true,
+            ..full.clone()
+        };
+        assert_eq!(coverage_event_observed_fraction(&partial), 0.5);
+
+        let unknown_scope = CoverageEvent {
+            scope: CollectorCoverageScope::Unknown,
+            observed_nodes: 2,
+            degraded: true,
+            ..full.clone()
+        };
+        assert_eq!(coverage_event_observed_fraction(&unknown_scope), 0.0);
+
+        let zero_nodes = CoverageEvent {
+            observed_nodes: 0,
+            degraded: true,
+            ..full
+        };
+        assert_eq!(coverage_event_observed_fraction(&zero_nodes), 0.0);
+
+        assert_eq!(time_weighted_quantile(&[], 0.95), None);
+        assert_eq!(
+            time_weighted_quantile(&[(10.0, 0.0), (20.0, -5.0)], 0.5),
+            None
+        );
+        let pairs = [(80.0, 10.0), (20.0, 80.0), (95.0, 10.0)];
+        assert_eq!(time_weighted_quantile(&pairs, 0.50), Some(20.0));
+        assert_eq!(time_weighted_quantile(&pairs, 0.85), Some(80.0));
+        assert_eq!(time_weighted_quantile(&pairs, 0.95), Some(95.0));
+
+        assert_eq!(credited_stretch_f64(0.0, 5.0), 0.0);
+        assert_eq!(credited_stretch_f64(-3.0, 5.0), 0.0);
+        assert_eq!(credited_stretch_f64(10.0, 5.0), 10.0);
+        assert_eq!(credited_stretch_f64(10.01, 5.0), 5.0);
+        assert_eq!(credited_stretch_f64(600.0, 5.0), 5.0);
+        assert_eq!(credited_stretch_f64(600.0, 0.0), 600.0);
     }
 }

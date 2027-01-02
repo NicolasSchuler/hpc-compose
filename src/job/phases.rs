@@ -35,7 +35,7 @@ use super::telemetry_summary::{
     DEFAULT_IDLE_GPU_UTIL_THRESHOLD_PCT, RunTelemetrySummary, TelemetryView, UtilizationSummary,
     all_services_ready_at, coverage_ratio, credited_sample_pair, gpu_node_coverage_gaps,
     has_interior_gap, is_mig_slice_row, node_sample_timestamps_from_gpu_rows,
-    readiness_never_completed, round2, round4,
+    readiness_never_completed, round2, round4, time_weighted_quantile,
 };
 
 /// Default sampler interval fallback (seconds) when `meta.json` is absent.
@@ -2133,7 +2133,7 @@ fn summarize_cpu_in_intervals(
 }
 
 fn summarize_weighted(
-    mut weighted: Vec<(f64, f64)>,
+    weighted: Vec<(f64, f64)>,
     min_v: f64,
     max_v: f64,
     mut sample_values: Vec<f64>,
@@ -2157,17 +2157,7 @@ fn summarize_weighted(
         });
     }
     let mean = weighted.iter().map(|(v, w)| v * w).sum::<f64>() / total_weight;
-    weighted.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let target = 0.95 * total_weight;
-    let mut acc = 0.0;
-    let mut p95 = weighted.last().map_or(max_v, |(v, _)| *v);
-    for (val, weight) in &weighted {
-        acc += weight;
-        if acc >= target {
-            p95 = *val;
-            break;
-        }
-    }
+    let p95 = time_weighted_quantile(&weighted, 0.95).unwrap_or(max_v);
     Some(UtilizationSummary {
         min: Some(round2(min_v)),
         mean: Some(round2(mean)),
